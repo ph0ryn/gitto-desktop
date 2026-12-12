@@ -93,3 +93,11 @@ pub(super) fn code_font(state: &State) -> TextStyle {
     TextStyle::new(state.settings.font_size, 400.0)
         .lh(state.settings.font_size * state.settings.line_height)
 }
+
+pub(super) fn badge_font() -> TextStyle {
+    TextStyle::new(12., 600.)
+}
+
+pub(super) fn neutral_kit(p: &Palette) -> rune_kit::Kit {
+    rune_kit::Kit::neutral(p.dark)
+}

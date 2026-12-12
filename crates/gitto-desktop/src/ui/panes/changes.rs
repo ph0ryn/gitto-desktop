@@ -1,12 +1,12 @@
 //! The Changes pane.
 
-use rune::{El, ScrollSpec, TextStyle, col, el, icon, row, text};
+use rune::{El, ScrollSpec, col, el, icon, row, text};
 use rune_kit::glyphs as g;
 
 use crate::app::State;
 use crate::settings::{CHANGES_WIDTH, Pane};
 
-use super::super::theme::{Palette, small, strong, ui_font};
+use super::super::theme::{Palette, badge_font, small, strong, ui_font};
 use super::super::widgets::{empty_hint, file_symbol, folder_symbol, pane_header};
 
 pub(in crate::ui) fn changes_pane(state: &State, p: &Palette) -> El {
@@ -138,7 +138,7 @@ fn group_row(state: &State, p: &Palette, label: &str, additions: u32, deletions:
         .fill(p.muted.alpha(0.04))
         .child(
             text(label.to_owned())
-                .font(TextStyle::new(12., 600.))
+                .font(badge_font())
                 .color(p.muted)
                 .grow(1.),
         )

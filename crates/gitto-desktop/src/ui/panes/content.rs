@@ -7,7 +7,7 @@ use crate::app::{ImagePair, ImageState, State};
 use crate::session::SourceMode;
 use gitto_core::DiffOutcome;
 
-use super::super::theme::{Palette, SUBROW, code_font, small, strong, ui_font};
+use super::super::theme::{Palette, SUBROW, code_font, neutral_kit, small, strong, ui_font};
 use super::super::widgets::{action_button, empty_hint, header_row, text_notice, tool};
 
 pub(in crate::ui) fn content_pane(state: &State, p: &Palette) -> El {
@@ -261,7 +261,7 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
     let path = side.version.path().display();
     let language = rune_kit::syntax::lang_for_path(&path).map(str::to_owned);
     let wrap = state.settings.wrap;
-    let kit = rune_kit::Kit::neutral(p.dark);
+    let kit = neutral_kit(p);
     let handle = state.code_layout.clone();
     let code = rune_kit::CodeView::new(content)
         .language_opt(language)
@@ -288,7 +288,7 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
 
 /// The Kit diff of the whole comparison or the selected file.
 fn diff_panel(state: &State, p: &Palette) -> El {
-    let kit = rune_kit::Kit::neutral(p.dark);
+    let kit = neutral_kit(p);
     let mut panel = col().key("diff-panel").w_full().grow(1.0).min_h(0.0);
     if let Some(header) = diff_header(state, p) {
         panel = panel.child(header);

@@ -11,7 +11,7 @@ use super::panes::changes::changes_pane;
 use super::panes::commits::commits_pane;
 use super::panes::content::content_pane;
 use super::panes::files::files_pane;
-use super::theme::Palette;
+use super::theme::{Palette, neutral_kit};
 use super::widgets::pane_toggle;
 
 pub(super) fn workspace(state: &State, p: &Palette) -> El {
@@ -32,7 +32,7 @@ pub(super) fn workspace(state: &State, p: &Palette) -> El {
             .handle_size(8.0)
             .on_change(|s: &mut State, ratio| s.set_rail_ratio(ratio))
             .on_double_press(|s: &mut State| s.reset_rail())
-            .build(&rune_kit::Kit::neutral(p.dark))
+            .build(&neutral_kit(p))
     } else {
         viewer
     };
@@ -71,7 +71,7 @@ fn rail(state: &State, p: &Palette, width: f32) -> El {
 }
 
 fn viewer(state: &State, p: &Palette, widths: crate::settings::PaneWidths, stacked: bool) -> El {
-    let kit = rune_kit::Kit::neutral(p.dark);
+    let kit = neutral_kit(p);
     let content = content_pane(state, p);
     let shown = state.layout.shown();
     if state.layout.focus {

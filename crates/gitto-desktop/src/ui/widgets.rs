@@ -6,7 +6,7 @@ use rune_kit::glyphs as g;
 use crate::app::{FOLDED_WIDTH, State};
 use crate::settings::Pane;
 
-use super::theme::{HEADER, Palette, small, strong, ui_font};
+use super::theme::{HEADER, Palette, badge_font, small, strong, ui_font};
 
 pub(super) fn tool(key: &str, label: &str, glyph: &'static rune::Icon, p: &Palette) -> El {
     row()
@@ -121,7 +121,7 @@ pub(super) fn pane_toggle(p: &Palette, pane: Pane, folded: bool) -> El {
             .child(
                 el().size(FOLDED_WIDTH, 76.).center().child(
                     text(title)
-                        .font(TextStyle::new(12., 600.))
+                        .font(badge_font())
                         .color(p.muted)
                         .rotate(std::f32::consts::FRAC_PI_2),
                 ),

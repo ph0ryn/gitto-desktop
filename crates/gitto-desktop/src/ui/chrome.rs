@@ -8,7 +8,7 @@ use crate::app::State;
 use crate::settings::TabPlacement;
 use gitto_core::ViewRequest;
 
-use super::theme::{Palette, TITLEBAR, strong, ui_font};
+use super::theme::{Palette, TITLEBAR, neutral_kit, strong, ui_font};
 use super::widgets::{text_button, tool};
 
 pub(super) fn start_screen(state: &State, p: &Palette) -> El {
@@ -99,7 +99,7 @@ pub(super) fn tab_context_menu(mut root: El, state: &State, p: &Palette) -> El {
             );
         }
         menu.on_close(|s: &mut State| s.tab_context = None)
-            .build_overlay(&rune_kit::Kit::neutral(p.dark), &mut layer);
+            .build_overlay(&neutral_kit(p), &mut layer);
         for child in layer {
             root = root.child(child);
         }
@@ -128,7 +128,7 @@ pub(super) fn tab_strip(
     viewport: Option<f32>,
 ) -> El {
     let horizontal = matches!(orientation, TabOrientation::Horizontal);
-    let mut kit = rune_kit::Kit::neutral(p.dark);
+    let mut kit = neutral_kit(p);
     if horizontal {
         kit.c.pressed = Color::TRANSPARENT;
         kit.c.layer_02 = p.muted.alpha(0.42);
