@@ -411,6 +411,8 @@ pub struct State {
     anchor_wait: u8,
     /// Where the last rebuild intended to put the reading position.
     pub(crate) restore_target: Option<RestoreTarget>,
+    /// The File view was asked for a whole comparison before its view loaded.
+    pending_file_selection: bool,
     /// The window's keyboard bindings, also listed in Settings.
     pub shortcuts: Vec<ShortcutBinding>,
     /// The tab strip's drag gesture, shared by the horizontal and vertical strips.
@@ -471,6 +473,7 @@ impl State {
             pending_anchor: None,
             anchor_wait: 0,
             restore_target: None,
+            pending_file_selection: false,
             shortcuts: shortcut_bindings(),
             drag: TabDragState::default(),
             window_width: 1470.0,
@@ -538,6 +541,41 @@ impl State {
             self.pending_restore = false;
             if let Some(tab) = self.tabs.active() {
                 self.rebuild_diff(tab, Some(tx));
+            }
+        }
+        if self.pending_file_selection {
+            let tab_id = self.tabs.active();
+            if let Some(tab_id) = tab_id
+                && self.tabs.get(tab_id).map(|tab| tab.point().mode) == Some(SourceMode::File)
+            {
+                let target = self.active_view().and_then(|view| {
+                    let change = self
+                        .visible_change
+                        .get(&tab_id)
+                        .copied()
+                        .unwrap_or(0)
+                        .min(view.changes.changes.len().saturating_sub(1));
+                    view.changes
+                        .changes
+                        .get(change)
+                        .and_then(|change| {
+                            change.new_path.clone().or_else(|| change.old_path.clone())
+                        })
+                        .map(|path| (change, path))
+                });
+                self.pending_file_selection = false;
+                if let Some((change, path)) = target {
+                    self.selection.insert(tab_id, Selection::Change(change));
+                    if let Some(tab) = self.tabs.get_mut(tab_id) {
+                        let mut next = tab.point().clone();
+                        next.file = Some(path);
+                        tab.navigation.update_current(next);
+                    }
+                    self.reload(tab_id);
+                    changed = true;
+                }
+            } else if tab_id.is_none() {
+                self.pending_file_selection = false;
             }
         }
         if self.pending_anchor.is_some() {
@@ -989,6 +1027,36 @@ impl State {
             tab.navigation.record(next);
         }
         let tab = self.tabs.active().unwrap();
+        // A whole-comparison diff has no selected file; the File view opens the
+        // change the diff is at.
+        if mode == SourceMode::File
+            && !self.selection.contains_key(&tab)
+            && let Some(view) = self.active_view()
+            && !view.changes.changes.is_empty()
+        {
+            let change = self
+                .visible_change
+                .get(&tab)
+                .copied()
+                .unwrap_or(0)
+                .min(view.changes.changes.len() - 1);
+            let path = view.changes.changes[change]
+                .new_path
+                .clone()
+                .or_else(|| view.changes.changes[change].old_path.clone());
+            if let Some(path) = path {
+                self.selection.insert(tab, Selection::Change(change));
+                if let Some(tab_state) = self.tabs.get_mut(tab) {
+                    let mut next = tab_state.point().clone();
+                    next.file = Some(path);
+                    tab_state.navigation.update_current(next);
+                }
+            }
+        }
+        if mode == SourceMode::File && !self.selection.contains_key(&tab) {
+            // The whole view has not loaded yet; pick a file once it has.
+            self.pending_file_selection = true;
+        }
         if mode == SourceMode::File
             && let Some(selection) = self.selection.get(&tab).cloned()
         {
@@ -3251,6 +3319,16 @@ mod tests {
         state.diff_signature = None;
         state.rebuild_diff(id, None);
         assert_eq!(state.restore_target, Some(RestoreTarget::File { line: 2 }));
+    }
+
+    #[test]
+    fn switching_to_the_file_view_records_the_mode_and_keeps_the_line() {
+        let (mut state, id, _dir) = state_with_file_view(true);
+        state.set_mode(SourceMode::File);
+        let point = state.tabs.get(id).unwrap().point();
+        assert_eq!(point.mode, SourceMode::File);
+        state.set_mode(SourceMode::Diff);
+        assert_eq!(state.tabs.get(id).unwrap().point().mode, SourceMode::Diff);
     }
 
     #[test]

@@ -88,6 +88,9 @@ fn main() {
                 state.find.query.text = "disk".to_owned();
                 state.recompute_find();
             }),
+            ("file", |state: &mut State| {
+                state.set_mode(gitto_desktop::session::SourceMode::File);
+            }),
             ("search", |state: &mut State| {
                 state.open_search();
                 state.search.query.text = "disk".to_owned();

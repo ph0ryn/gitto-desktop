@@ -838,6 +838,14 @@ fn content_body(state: &State, p: &Palette, mode: SourceMode) -> El {
     let Some(view) = state.active_view() else {
         return empty_hint(state, p, "Open a file", "Pick a file in Files or Changes.");
     };
+    if mode == SourceMode::File && view.file.is_none() {
+        return empty_hint(
+            state,
+            p,
+            "Choose a file",
+            "Pick a change in Changes or a file in Files to read it.",
+        );
+    }
     if view.file.is_none() {
         if view.files.is_empty() {
             return empty_hint(
