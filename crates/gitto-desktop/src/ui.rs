@@ -2,7 +2,10 @@
 
 use std::path::PathBuf;
 
-use rune::{Color, Cx, El, ScrollSpec, SystemMaterial, TextStyle, col, el, icon, row, text};
+use rune::{
+    Color, Cx, El, IntersectionSpec, ScrollSpec, SystemMaterial, TextStyle, col, el, icon, row,
+    text,
+};
 use rune_kit::glyphs as g;
 use rune_kit::shell::{TabItem, TabOrientation, TabReorder, TabStrip};
 
@@ -935,12 +938,13 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow) -> El {
         .active_selection()
         .map(|selection| match selection {
             Selection::Path(path) => *path == entry.path,
-            Selection::Change(index) => {
-                state
-                    .active_view()
-                    .and_then(|v| v.changes.changes.get(*index))
-                    .and_then(|c| c.new_path.as_ref().or(c.old_path.as_ref()))
-                    == Some(&entry.path)
+            Selection::Change(_) => {
+                state.selected_change_index().and_then(|index| {
+                    state
+                        .active_view()
+                        .and_then(|v| v.changes.changes.get(index))
+                        .and_then(|c| c.new_path.as_ref().or(c.old_path.as_ref()))
+                }) == Some(&entry.path)
             }
         })
         .unwrap_or(false);
@@ -1070,11 +1074,54 @@ fn content_pane(state: &State, p: &Palette) -> El {
     }
     header = header.child(modes).child(expand);
     pane = pane.child(header);
+    if !state.conflict_sides().is_empty() {
+        pane = pane.child(conflict_bar(state, p));
+    }
     if state.find.open {
         pane = pane.child(find_bar(state, p));
     }
     pane = pane.child(content_body(state, p, mode));
     pane
+}
+
+/// The versions of a conflicted path that can be read (`docs/spec.md:47`).
+fn conflict_bar(state: &State, p: &Palette) -> El {
+    let mut bar = row()
+        .key("conflict-bar")
+        .w_full()
+        .h(SUBROW)
+        .px(8.0)
+        .gap(6.0)
+        .center_y()
+        .fill(p.header)
+        .border_sides([0.0, 1.0, 0.0, 0.0], p.border)
+        .child(text("Conflict").font(small(state)).color(p.muted));
+    for (side, label, selected) in state.conflict_sides() {
+        bar = bar.child(
+            row()
+                .key(format!("conflict-{label}"))
+                .h(22.0)
+                .px(6.0)
+                .center_y()
+                .radius(4.0)
+                .focusable(true)
+                .role("button")
+                .label(label)
+                .checked(selected)
+                .fill(if selected {
+                    p.selection
+                } else {
+                    Color::TRANSPARENT
+                })
+                .on_press(move |s: &mut State| s.set_conflict_side(side))
+                .child(
+                    text(label.to_owned())
+                        .font(small(state))
+                        .color(if selected { p.accent } else { p.text }),
+                ),
+        );
+    }
+    bar
 }
 
 /// The in-content search, inserted under the Content header (`ui.md`: FindBar).
@@ -1179,6 +1226,9 @@ fn content_body(state: &State, p: &Palette, mode: SourceMode) -> El {
     let Some(view) = state.active_view() else {
         return empty_hint(state, p, "Loading…", "Reading the repository");
     };
+    if let Some(error) = &view.file_error {
+        return text_notice(state, p, &format!("The file could not be read: {error}"));
+    }
     if mode == SourceMode::File && view.file.is_none() {
         return empty_hint(
             state,
@@ -1241,11 +1291,14 @@ fn text_notice(state: &State, p: &Palette, message: &str) -> El {
 }
 
 fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> El {
-    let side = if matches!(file.view.new.state, gitto_core::ContentState::Absent) {
-        &file.view.old
-    } else {
-        &file.view.new
-    };
+    let side = crate::app::file_side(
+        file,
+        state
+            .tabs
+            .active_tab()
+            .map(|tab| tab.point().side)
+            .unwrap_or_default(),
+    );
     let Some(content) = crate::load::side_text(side) else {
         return text_notice(state, p, "This version is not text.");
     };
@@ -1287,15 +1340,48 @@ fn diff_panel(state: &State, p: &Palette) -> El {
     if let Some(header) = diff_header(state, p) {
         panel = panel.child(header);
     }
+    if let Some(view) = state.active_view()
+        && let Some((_, error)) = view.file_failures.first()
+    {
+        panel = panel.child(
+            row()
+                .key("diff-failures")
+                .w_full()
+                .px(12.0)
+                .py(4.0)
+                .fill(p.header)
+                .child(
+                    text(format!(
+                        "{} file{} could not be read: {error}",
+                        view.file_failures.len(),
+                        if view.file_failures.len() == 1 {
+                            ""
+                        } else {
+                            "s"
+                        }
+                    ))
+                    .font(small(state))
+                    .color(p.deletion)
+                    .truncate(),
+                ),
+        );
+    }
     panel.child(
-        rune_kit::diff::DiffView::new(|s: &State| &s.diff, |s: &mut State| &mut s.diff)
-            .header_height(if state.diff.only().is_some() { 0. } else { 36. })
-            .key("diff-view")
-            .focusable(true)
-            .scroll_bar(true)
-            .on_visible_file(|s: &mut State, file| s.note_visible_file(file))
-            .on_visible_rows(|s: &mut State, range| s.mark_visible_diff(range))
-            .build(state, &kit),
+        rune_kit::diff::DiffView::new(
+            |s: &State| s.active_diff(),
+            |s: &mut State| s.active_diff_mut(),
+        )
+        .header_height(if state.active_diff().only().is_some() {
+            0.
+        } else {
+            36.
+        })
+        .key("diff-view")
+        .focusable(true)
+        .scroll_bar(true)
+        .on_visible_file(|s: &mut State, file| s.note_visible_file(file))
+        .on_visible_rows(|s: &mut State, range| s.mark_visible_diff(range))
+        .build(state, &kit),
     )
 }
 
@@ -1611,8 +1697,7 @@ fn group_row(state: &State, p: &Palette, label: &str, additions: u32, deletions:
 
 fn change_row(state: &State, p: &Palette, index: usize, change: &gitto_core::FileChange) -> El {
     let read = state.is_row_read(index);
-    let selected =
-        matches!(state.active_selection(), Some(Selection::Change(selected)) if *selected == index);
+    let selected = state.selected_change_index() == Some(index);
     let current = state
         .tabs
         .active()
@@ -1903,7 +1988,55 @@ fn commits_pane(state: &State, p: &Palette) -> El {
                 },
             ),
     );
+    list = list.child(el().key("commits-end").w_full().h(0.0).on_intersection(
+        IntersectionSpec::new(),
+        |s: &mut State, entry, _| {
+            if entry.is_intersecting {
+                s.load_more_history();
+            }
+        },
+    ));
     pane = pane.child(list);
+    let loading = state
+        .tabs
+        .active()
+        .and_then(|id| state.tab_data(id))
+        .is_some_and(|data| data.history_loading);
+    let more = state.history_for_active().and_then(|page| page.next_offset);
+    if loading {
+        pane = pane.child(
+            row()
+                .key("commits-more-loading")
+                .w_full()
+                .h(30.0)
+                .px(12.0)
+                .center_y()
+                .child(
+                    text("Loading older commits…")
+                        .font(small(state))
+                        .color(p.muted),
+                ),
+        );
+    } else if more.is_some() {
+        pane = pane.child(
+            row()
+                .key("commits-more")
+                .w_full()
+                .h(30.0)
+                .px(12.0)
+                .center_y()
+                .focusable(true)
+                .role("button")
+                .label("Load older commits")
+                .hover_fill(p.muted.alpha(0.08))
+                .on_press(|s: &mut State| s.load_more_history())
+                .child(
+                    text("Load older commits")
+                        .font(small(state))
+                        .color(p.accent),
+                ),
+        );
+    }
     pane
 }
 
@@ -2490,7 +2623,7 @@ fn search_panel(state: &State, p: &Palette) -> El {
             .color(p.muted),
     );
     panel = panel.child(
-        rune::text_input(&state.search.query, ui_font(state))
+        rune::text_input(&state.search().query, ui_font(state))
             .key("search-query")
             .label("Search the browsed version")
             .placeholder("Search the browsed version", p.muted)
@@ -2500,7 +2633,7 @@ fn search_panel(state: &State, p: &Palette) -> El {
             .px(8.0)
             .radius(6.0)
             .fill(p.code.alpha(0.5))
-            .on_edit(|s: &mut State| &mut s.search.query)
+            .on_edit(|s: &mut State| &mut s.search_mut().query)
             .on_submit(|s: &mut State, _| s.run_search()),
     );
     let mut results = col()
@@ -2509,14 +2642,14 @@ fn search_panel(state: &State, p: &Palette) -> El {
         .gap(2.0)
         .max_h(320.0)
         .scroll(ScrollSpec::default());
-    if let Some(failure) = &state.search.failure {
+    if let Some(failure) = &state.search().failure {
         results = results.child(
             text(failure.clone())
                 .font(small(state))
                 .color(p.deletion)
                 .wrap(),
         );
-    } else if let Some(found) = &state.search.results {
+    } else if let Some(found) = &state.search().results {
         results = results.child(
             text(if found.truncated {
                 format!("{} matches (more not shown)", found.hits.len())
@@ -3189,8 +3322,7 @@ mod headless {
             root.to_path_buf(),
             ViewRequest::WorkingTree,
             None,
-            Vec::new(),
-            gitto_core::ReadLimits::default(),
+            crate::load::ReadContext::default(),
         )
         .unwrap();
         let index = if image {
@@ -3208,16 +3340,23 @@ mod headless {
         } else {
             0
         };
-        let selection = single.then_some(Selection::Change(index));
-        let view = crate::load::load_view(
-            1,
-            root.to_path_buf(),
-            ViewRequest::WorkingTree,
-            selection.clone(),
-            Vec::new(),
-            gitto_core::ReadLimits::default(),
-        )
-        .unwrap();
+        let selection = single.then(|| {
+            Selection::Change(crate::load::change_id(
+                &changes.comparison,
+                &changes.changes.changes[index],
+            ))
+        });
+        let view = match &selection {
+            Some(selection) => crate::load::load_view(
+                1,
+                root.to_path_buf(),
+                ViewRequest::WorkingTree,
+                Some(selection.clone()),
+                crate::load::ReadContext::default(),
+            )
+            .unwrap(),
+            None => changes,
+        };
         let mut state = State::new(Prefs::memory(), Arc::new(Shared::default()), None);
         let id = state.tabs.open(
             1,
@@ -3228,13 +3367,7 @@ mod headless {
         if let Some(selection) = selection {
             state.selection.insert(id, selection);
         }
-        state.views.insert(
-            id,
-            crate::app::TabData {
-                view: Some(view),
-                loading: false,
-            },
-        );
+        state.views.insert(id, crate::app::TabData::loaded(view));
         state.rebuild_diff(id, None);
         state.window_width = 1200.0;
         (state, id, dir)
@@ -3268,8 +3401,7 @@ mod headless {
             dir.path().to_owned(),
             ViewRequest::WorkingTree,
             None,
-            vec![],
-            gitto_core::ReadLimits::default(),
+            crate::load::ReadContext::default(),
         )
         .unwrap();
         let index = data
@@ -3555,7 +3687,7 @@ mod headless {
             rt.find("diff-summary").is_some(),
             "the whole comparison has a header"
         );
-        assert_eq!(rt.state.diff.mode(), DiffMode::Split);
+        assert_eq!(rt.state.active_diff().mode(), DiffMode::Split);
         rt.state.find.open = true;
         rt.frame(1.0 / 60.0);
         assert!(rt.find("find-bar").is_some());

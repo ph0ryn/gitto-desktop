@@ -93,7 +93,7 @@ fn main() {
             }),
             ("search", |state: &mut State| {
                 state.open_search();
-                state.search.query.text = "disk".to_owned();
+                state.search_mut().query.text = "disk".to_owned();
                 state.run_search();
             }),
             ("shortcuts", |state: &mut State| {

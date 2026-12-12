@@ -15,7 +15,7 @@ use gitto_core::{
 use rune::prefs::{Prefs, PrefsError};
 use serde::{Deserialize, Serialize};
 
-use crate::session::SourceMode;
+use crate::session::{SourceMode, VersionSide};
 use crate::settings::PaneLayout;
 
 /// Preference key of the session snapshot.
@@ -152,8 +152,29 @@ pub struct StoredTab {
     #[serde(default)]
     pub mode: Option<SourceMode>,
     #[serde(default)]
+    pub side: VersionSide,
+    #[serde(default)]
     pub line: u32,
     /// The file a whole-comparison line belongs to, when `line` is a diff row.
+    #[serde(default)]
+    pub line_file: Option<String>,
+}
+
+/// The last point of a closed tab, kept so reopening restores it
+/// (`docs/spec.md:12`, `docs/spec.md:84`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StoredClosedTab {
+    pub registration: u64,
+    pub worktree: PathBuf,
+    pub view: StoredView,
+    #[serde(default)]
+    pub file: Option<String>,
+    #[serde(default)]
+    pub mode: Option<SourceMode>,
+    #[serde(default)]
+    pub side: VersionSide,
+    #[serde(default)]
+    pub line: u32,
     #[serde(default)]
     pub line_file: Option<String>,
 }
@@ -163,6 +184,10 @@ pub struct StoredTab {
 pub struct SessionSnapshot {
     #[serde(default)]
     pub tabs: Vec<StoredTab>,
+    /// Points of tabs the user closed. The registrations stay, so opening one
+    /// again returns to where it was.
+    #[serde(default)]
+    pub closed: Vec<StoredClosedTab>,
     #[serde(default)]
     pub active: Option<u64>,
     #[serde(default)]

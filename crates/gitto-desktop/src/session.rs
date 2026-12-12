@@ -8,8 +8,8 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use gitto_core::browse::read_state::{ReadKey, ReadStamp};
-use gitto_core::{RepoPath, ViewRequest};
+use gitto_core::browse::read_state::{ComparisonKey, ReadKey, ReadStamp};
+use gitto_core::{Endpoint, RepoPath, ViewRequest};
 use serde::{Deserialize, Serialize};
 
 /// Which kind of source the Content pane shows.
@@ -21,6 +21,41 @@ pub enum SourceMode {
     File,
 }
 
+/// Which version the File view shows when both sides exist.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VersionSide {
+    /// The comparison target: the working file, index, or new commit.
+    #[default]
+    New,
+    /// The comparison source: the old commit or index.
+    Old,
+}
+
+/// One version of a conflicted path the user can read (`docs/spec.md:47`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ConflictSide {
+    /// Stage 1, the common ancestor.
+    Base,
+    /// Stage 2, our side.
+    Ours,
+    /// Stage 3, their side.
+    Theirs,
+    /// The working file.
+    Worktree,
+}
+
+/// Stable identity of one change row.
+///
+/// A change list index shifts when a file is added or removed above it, so the
+/// selection keeps the comparison kind and both paths instead (`docs/spec.md:80`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ChangeId {
+    /// The comparison the row belongs to, narrowed for working-tree rows.
+    pub comparison: ComparisonKey,
+    pub old_path: Option<RepoPath>,
+    pub new_path: Option<RepoPath>,
+}
+
 /// One place in a tab: the comparison, the file, the source mode and a line.
 ///
 /// A history entry restores all four, which is what Back and Forward promise
@@ -30,6 +65,9 @@ pub struct ViewPoint {
     pub request: ViewRequest,
     pub file: Option<RepoPath>,
     pub mode: SourceMode,
+    /// Which version the File view shows (`docs/spec.md:57`: deleted lines keep
+    /// the version they came from).
+    pub side: VersionSide,
     /// First visible line of the file or diff row, one-based.
     pub line: u32,
     /// In a whole-comparison diff, the file whose line `line` is: restoring a
@@ -43,6 +81,7 @@ impl ViewPoint {
             request,
             file: None,
             mode: SourceMode::Diff,
+            side: VersionSide::New,
             line: 1,
             line_file: None,
         }
@@ -207,6 +246,9 @@ pub struct Tab {
     pub pinned: bool,
     pub navigation: Navigation,
     pub reads: ReadTracker,
+    /// The commit the history list starts from. Selecting a commit changes the
+    /// view, not this anchor (`docs/spec.md:74`).
+    pub history_from: Endpoint,
     pub generation: Generation,
     /// The tab shows retained content while it re-checks the latest state.
     pub rechecking: bool,
@@ -297,6 +339,7 @@ impl Tabs {
                 pinned: false,
                 navigation: Navigation::new(point),
                 reads: ReadTracker::default(),
+                history_from: Endpoint::Head,
                 generation: Generation::default(),
                 rechecking: false,
                 failure: None,
@@ -548,6 +591,7 @@ mod tests {
             request: ViewRequest::Unstaged,
             file: Some(path.clone()),
             mode: SourceMode::File,
+            side: VersionSide::New,
             line: 7,
             line_file: None,
         };
