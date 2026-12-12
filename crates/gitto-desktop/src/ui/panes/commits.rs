@@ -1,0 +1,246 @@
+//! The Commits pane.
+
+use rune::{Color, El, ScrollSpec, col, el, icon, row, text};
+use rune_kit::glyphs as g;
+
+use crate::app::State;
+use crate::settings::{COMMITS_WIDTH, Pane};
+use gitto_core::ViewRequest;
+
+use super::super::theme::{Palette, SUBROW, small, strong, ui_font};
+use super::super::widgets::pane_header;
+
+pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
+    let mut pane = col()
+        .key("commits-pane")
+        .w(COMMITS_WIDTH)
+        .h_full()
+        .fill(p.side);
+    let commits = state.commits();
+    let header = pane_header(state, p, "Commits", commits.len(), Pane::Commits);
+    pane = pane.child(header);
+    let mut toolbar = row()
+        .key("commits-toolbar")
+        .w_full()
+        .h(SUBROW)
+        .px(8.0)
+        .gap(6.0)
+        .center_y();
+    toolbar = toolbar.child(
+        rune::text_input(&state.commit_filter, small(state))
+            .key("commit-filter")
+            .label("Filter commits")
+            .placeholder("Filter commits", p.muted)
+            .pt(7.)
+            .color(p.text)
+            .grow(1.0)
+            .h(SUBROW - 8.0)
+            .radius(5.0)
+            .px(6.0)
+            .fill(p.code.alpha(0.35))
+            .on_edit(|s: &mut State| &mut s.commit_filter),
+    );
+    toolbar = toolbar.child(
+        row()
+            .key("commit-scope")
+            .h(22.0)
+            .px(6.0)
+            .center_y()
+            .radius(4.0)
+            .fill(if state.commit_for_file {
+                p.selection
+            } else {
+                Color::TRANSPARENT
+            })
+            .focusable(true)
+            .role("button")
+            .label("Limit history to the selected file")
+            .on_press(|s: &mut State| s.set_commit_for_file(!s.commit_for_file))
+            .child(
+                text("This file")
+                    .font(small(state))
+                    .color(if state.commit_for_file {
+                        p.text
+                    } else {
+                        p.muted
+                    }),
+            ),
+    );
+    pane = pane.child(toolbar);
+    let query = state.commit_filter.text.to_lowercase();
+    let working = matches!(
+        state.tabs.active_tab().map(|tab| &tab.point().request),
+        Some(ViewRequest::WorkingTree)
+    );
+    pane = pane.child(
+        row()
+            .key("back-to-work")
+            .w_full()
+            .h(34.)
+            .px(12.)
+            .gap(8.)
+            .center_y()
+            .focusable(true)
+            .role("button")
+            .label("Working Tree")
+            .checked(working)
+            .fill(if working {
+                p.selection
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover_fill(p.muted.alpha(0.08))
+            .on_press(|s: &mut State| s.select_commit(None))
+            .child(icon(&g::FOLDER_OPEN, 16.).color(if working { p.accent } else { p.muted }))
+            .child(text("Working Tree").font(strong(state)).color(p.text)),
+    );
+    let filtered: Vec<CommitRow> = commits
+        .iter()
+        .map(|commit| CommitRow {
+            oid: commit.id.to_hex(),
+            summary: commit.summary.clone(),
+            author: commit.author_name.clone(),
+            time: commit.authored_at,
+        })
+        .filter(|row| {
+            query.is_empty()
+                || row.summary.to_lowercase().contains(&query)
+                || row.author.to_lowercase().contains(&query)
+        })
+        .collect();
+    let p2 = *p;
+    let selected_commit = state
+        .tabs
+        .active_tab()
+        .map(|tab| match tab.point().request {
+            ViewRequest::Commit(oid) => Some(oid.to_hex()),
+            _ => None,
+        })
+        .unwrap_or(None);
+    let mut list = col()
+        .key("commits-list")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default());
+    list = list.child(
+        col()
+            .key("commit-rows")
+            .w_full()
+            .growth(rune::GrowthSpec::default())
+            .virtual_rows(
+                filtered.len(),
+                74.0,
+                move |_: &State, i| format!("commit-row-{i}").into(),
+                move |state: &State, i| {
+                    let Some(CommitRow {
+                        oid,
+                        summary,
+                        author,
+                        time,
+                    }) = filtered.get(i).cloned()
+                    else {
+                        return el();
+                    };
+                    let selected = selected_commit.as_ref() == Some(&oid);
+                    let meta = format!("{}   {}   {}", &oid[..8], author, relative_time(time));
+                    let marker = el()
+                        .size(7., 7.)
+                        .radius(4.)
+                        .border_sides(
+                            [1.; 4],
+                            if selected {
+                                p2.accent
+                            } else {
+                                p2.muted.alpha(0.6)
+                            },
+                        )
+                        .fill(if selected {
+                            p2.accent
+                        } else {
+                            Color::TRANSPARENT
+                        });
+                    row()
+                        .key(format!("commit-{i}"))
+                        .w_full()
+                        .h(74.)
+                        .px(12.)
+                        .gap(9.)
+                        .center_y()
+                        .focusable(true)
+                        .role("row")
+                        .label(summary.clone())
+                        .help(format!(
+                            "{}\n{} · {}",
+                            summary,
+                            author,
+                            crate::app::format_time(time)
+                        ))
+                        .fill(if selected {
+                            p2.selection
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .hover_fill(p2.muted.alpha(0.07))
+                        .on_press(move |s: &mut State| s.select_commit_index(Some(&oid)))
+                        .child(marker)
+                        .child(
+                            col()
+                                .grow(1.)
+                                .shrink()
+                                .min_w(0.)
+                                .gap(5.)
+                                .child(
+                                    text(summary)
+                                        .font(if selected {
+                                            strong(state)
+                                        } else {
+                                            ui_font(state)
+                                        })
+                                        .color(p2.text)
+                                        .w_full()
+                                        .wrap()
+                                        .max_lines(2),
+                                )
+                                .child(
+                                    text(meta)
+                                        .font(small(state))
+                                        .color(p2.muted)
+                                        .w_full()
+                                        .truncate(),
+                                ),
+                        )
+                },
+            ),
+    );
+    pane = pane.child(list);
+    pane
+}
+
+/// One matching commit.
+#[derive(Clone)]
+struct CommitRow {
+    oid: String,
+    summary: String,
+    author: String,
+    time: i64,
+}
+
+pub(in crate::ui) fn relative_time(at: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+    let delta = (now - at).max(0);
+    if delta < 60 {
+        format!("{delta}s")
+    } else if delta < 3600 {
+        format!("{}m", delta / 60)
+    } else if delta < 86_400 {
+        format!("{}h", delta / 3600)
+    } else {
+        format!("{}d", delta / 86_400)
+    }
+}
+
+// ----- status bar --------------------------------------------------------------

@@ -1,0 +1,487 @@
+//! The Content pane: file text, diffs and image comparison.
+
+use rune::{Color, El, ScrollSpec, col, el, row, text};
+use rune_kit::glyphs as g;
+
+use crate::app::{ImagePair, ImageState, State};
+use crate::session::SourceMode;
+use gitto_core::DiffOutcome;
+
+use super::super::theme::{Palette, SUBROW, code_font, small, strong, ui_font};
+use super::super::widgets::{action_button, empty_hint, header_row, text_notice, tool};
+
+pub(in crate::ui) fn content_pane(state: &State, p: &Palette) -> El {
+    let mut pane = col()
+        .key("content-pane")
+        .grow(1.0)
+        .min_w(360.0)
+        .h_full()
+        .fill(p.code);
+    let tab = state.tabs.active_tab();
+    let can_back = tab.map(|tab| tab.navigation.can_back()).unwrap_or(false);
+    let can_forward = tab.map(|tab| tab.navigation.can_forward()).unwrap_or(false);
+    let mode = tab.map(|tab| tab.point().mode).unwrap_or(SourceMode::Diff);
+    let path = state
+        .active_view()
+        .and_then(|v| v.file.as_ref())
+        .and_then(|file| {
+            file.versions
+                .new_path
+                .as_ref()
+                .or(file.versions.old_path.as_ref())
+        });
+    let mut header = header_row("content-header", p)
+        .gap(2.)
+        .child(
+            tool("nav-back", "Back", &g::CHEVRON_LEFT, p)
+                .opacity(if can_back { 1. } else { 0.35 })
+                .on_press(|s: &mut State| s.back()),
+        )
+        .child(
+            tool("nav-forward", "Forward", &g::CHEVRON_RIGHT, p)
+                .opacity(if can_forward { 1. } else { 0.35 })
+                .on_press(|s: &mut State| s.forward()),
+        );
+    let mut crumb = row().grow(1.).min_w(0.).center_y().px(4.);
+    if let Some(path) = path {
+        crumb = crumb.help(path.display());
+        if let Some(parent) = path.parent() {
+            crumb = crumb.child(
+                text(format!("{parent}/"))
+                    .font(ui_font(state))
+                    .color(p.muted)
+                    .truncate()
+                    .shrink()
+                    .min_w(0.),
+            );
+        }
+        crumb = crumb.child(
+            text(path.name_display())
+                .font(strong(state))
+                .color(p.text)
+                .truncate()
+                .shrink()
+                .min_w(0.),
+        );
+    } else {
+        crumb = crumb.child(text("Overview").font(strong(state)).color(p.text));
+    }
+    let modes = row()
+        .padding(2.)
+        .radius(7.)
+        .fill(p.muted.alpha(0.09))
+        .child(segment(state, p, "Diff", mode == SourceMode::Diff, |s| {
+            s.set_mode(SourceMode::Diff)
+        }))
+        .child(segment(state, p, "File", mode == SourceMode::File, |s| {
+            s.set_mode(SourceMode::File)
+        }));
+    let expand = if state.layout.focus {
+        action_button("toggle-focus", "Restore panes", p, |s| s.toggle_focus()).fill(p.selection)
+    } else {
+        tool("toggle-focus", "Expand content", &g::FIT, p)
+            .on_press(|s: &mut State| s.toggle_focus())
+    };
+    header = header.child(crumb);
+    if state.viewer_layout().0.content >= 550. {
+        header = header.child(
+            tool("find-content", "Find in content", &g::SEARCH, p).on_press(|s: &mut State| {
+                if s.find.open {
+                    s.close_find()
+                } else {
+                    s.open_find()
+                }
+            }),
+        );
+    }
+    header = header.child(modes).child(expand);
+    pane = pane.child(header);
+    if state.find.open {
+        pane = pane.child(find_bar(state, p));
+    }
+    pane = pane.child(content_body(state, p, mode));
+    pane
+}
+
+/// The in-content search, inserted under the Content header (`ui.md`: FindBar).
+fn find_bar(state: &State, p: &Palette) -> El {
+    let count = if state.find.matches.is_empty() {
+        "No matches".to_owned()
+    } else {
+        format!("{} of {}", state.find.current + 1, state.find.matches.len())
+    };
+    row()
+        .key("find-bar")
+        .w_full()
+        .h(SUBROW)
+        .px(8.0)
+        .gap(6.0)
+        .center_y()
+        .fill(p.header)
+        .border_sides([0.0, 1.0, 0.0, 0.0], p.border)
+        .child(
+            rune::text_input(&state.find.query, small(state))
+                .key("find-query")
+                .label("Find in the open content")
+                .placeholder("Find in the open content", p.muted)
+                .color(p.text)
+                .h(SUBROW - 8.0)
+                .px(6.0)
+                .radius(5.0)
+                .fill(p.code.alpha(0.35))
+                .on_edit(|s: &mut State| &mut s.find.query)
+                .on_submit(|s: &mut State, tx: &mut rune::Tx| s.find_next(true, tx)),
+        )
+        .child(
+            text(count)
+                .key("find-count")
+                .font(small(state))
+                .color(p.muted),
+        )
+        .child(
+            text("‹")
+                .key("find-prev")
+                .font(ui_font(state))
+                .color(p.text)
+                .px(3.0)
+                .on_press(|s: &mut State, tx: &mut rune::Tx| s.find_next(false, tx)),
+        )
+        .child(
+            text("›")
+                .key("find-next")
+                .font(ui_font(state))
+                .color(p.text)
+                .px(3.0)
+                .on_press(|s: &mut State, tx: &mut rune::Tx| s.find_next(true, tx)),
+        )
+        .child(
+            text("×")
+                .key("find-close")
+                .font(ui_font(state))
+                .color(p.muted)
+                .px(3.0)
+                .on_press(|s: &mut State| s.close_find()),
+        )
+}
+
+fn segment(
+    state: &State,
+    p: &Palette,
+    label: &str,
+    active: bool,
+    on_press: impl Fn(&mut State) + 'static,
+) -> El {
+    let mut el = row()
+        .key(format!("segment-{}", label.to_lowercase()))
+        .h(24.0)
+        .px(8.0)
+        .center_y()
+        .radius(5.0)
+        .focusable(true)
+        .role("button")
+        .label(label.to_owned())
+        .checked(active)
+        .fill(if active {
+            p.selection
+        } else {
+            Color::TRANSPARENT
+        })
+        .on_press(on_press);
+    el = el.child(text(label.to_owned()).font(small(state)).color(p.text));
+    el
+}
+
+fn content_body(state: &State, p: &Palette, mode: SourceMode) -> El {
+    if state.active_view().is_none()
+        && let Some(tab) = state.tabs.active_tab()
+        && let Some(failure) = &tab.failure
+    {
+        return text_notice(
+            state,
+            p,
+            &format!("This comparison cannot be shown: {failure}"),
+        );
+    }
+    let Some(view) = state.active_view() else {
+        return empty_hint(state, p, "Loading…", "Reading the repository");
+    };
+    if mode == SourceMode::File && view.file.is_none() {
+        return empty_hint(
+            state,
+            p,
+            "Choose a file",
+            "Pick a change in Changes or a file in Files to read it.",
+        );
+    }
+    if view.file.is_none() {
+        if view.files.is_empty() {
+            return empty_hint(
+                state,
+                p,
+                if view.changes.changes.is_empty() {
+                    "No changes"
+                } else {
+                    "No preview available"
+                },
+                "Select a file to read its contents.",
+            );
+        }
+        return diff_panel(state, p);
+    }
+    let Some(file) = &view.file else {
+        return empty_hint(
+            state,
+            p,
+            "No file selected",
+            "Choose a change in Changes or a file in Files.",
+        );
+    };
+    match (&file.diff, mode) {
+        (DiffOutcome::Text(_), SourceMode::Diff) => diff_panel(state, p),
+        (DiffOutcome::Text(_), SourceMode::File) => file_surface(state, p, file),
+        (DiffOutcome::NotText { .. }, mode) => image_panel(state, p, mode == SourceMode::Diff),
+        (DiffOutcome::Unavailable { failure, .. }, _) => {
+            text_notice(state, p, &format!("The file could not be read: {failure}"))
+        }
+    }
+}
+
+fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> El {
+    let side = if matches!(file.view.new.state, gitto_core::ContentState::Absent) {
+        &file.view.old
+    } else {
+        &file.view.new
+    };
+    let Some(content) = crate::load::side_text(side) else {
+        return text_notice(state, p, "This version is not text.");
+    };
+    if content.is_empty() {
+        return text_notice(state, p, "Empty file.");
+    }
+    let path = side.version.path().display();
+    let language = rune_kit::syntax::lang_for_path(&path).map(str::to_owned);
+    let wrap = state.settings.wrap;
+    let kit = rune_kit::Kit::neutral(p.dark);
+    let handle = state.code_layout.clone();
+    let code = rune_kit::CodeView::new(content)
+        .language_opt(language)
+        .wrap(wrap)
+        .wrap_anywhere(wrap)
+        .by_line(wrap)
+        .style(code_font(state))
+        .active_line(
+            state
+                .find_current_line()
+                .map(|line| line.saturating_sub(1) as usize),
+        )
+        .layout_handle(&handle)
+        .build(&kit);
+    let mut body = col().key("file-body").w_full().grow(1.0).min_h(0.0);
+    body = if wrap {
+        body.scroll(ScrollSpec::default())
+    } else {
+        body.scroll_xy()
+    };
+    body.child(code)
+        .on_scroll_offset(move |pos| handle.set_scroll_offset(pos.offset))
+}
+
+/// The Kit diff of the whole comparison or the selected file.
+fn diff_panel(state: &State, p: &Palette) -> El {
+    let kit = rune_kit::Kit::neutral(p.dark);
+    let mut panel = col().key("diff-panel").w_full().grow(1.0).min_h(0.0);
+    if let Some(header) = diff_header(state, p) {
+        panel = panel.child(header);
+    }
+    panel.child(
+        rune_kit::diff::DiffView::new(
+            |s: &State| s.active_diff(),
+            |s: &mut State| s.active_diff_mut(),
+        )
+        .header_height(if state.active_diff().only().is_some() {
+            0.
+        } else {
+            36.
+        })
+        .key("diff-view")
+        .focusable(true)
+        .scroll_bar(true)
+        .on_visible_file(|s: &mut State, file| s.note_visible_file(file))
+        .on_visible_rows(|s: &mut State, range| s.mark_visible_diff(range))
+        .build(state, &kit),
+    )
+}
+
+/// The subject, author, date and totals shown above a whole-comparison diff
+/// (`ui.md`, "Content": コミット全体).
+fn diff_header(state: &State, p: &Palette) -> Option<El> {
+    let view = state.active_view()?;
+    if view.file.is_some() {
+        return None;
+    }
+    let (title, meta) = match &view.comparison.kind {
+        gitto_core::ComparisonKind::Commit { commit } => {
+            let oid = *commit;
+            let info = state.commits().into_iter().find(|info| info.id == oid);
+            match info {
+                Some(info) => (
+                    info.summary,
+                    format!(
+                        "{} · {} · +{} −{}",
+                        info.author_name,
+                        crate::app::format_time(info.authored_at),
+                        view.changes.total_additions,
+                        view.changes.total_deletions
+                    ),
+                ),
+                None => (
+                    oid.to_hex().chars().take(8).collect::<String>(),
+                    format!(
+                        "+{} −{}",
+                        view.changes.total_additions, view.changes.total_deletions
+                    ),
+                ),
+            }
+        }
+        _ => (
+            state.comparison_label(),
+            format!(
+                "{} files · +{} −{}",
+                view.changes.changes.len(),
+                view.changes.total_additions,
+                view.changes.total_deletions
+            ),
+        ),
+    };
+    Some(
+        col()
+            .key("diff-summary")
+            .w_full()
+            .px(12.0)
+            .py(6.0)
+            .gap(2.0)
+            .fill(p.header)
+            .border_sides([0.0, 0.0, 1.0, 0.0], p.border)
+            .child(text(title).font(strong(state)).color(p.text).truncate())
+            .child(text(meta).font(small(state)).color(p.muted).truncate()),
+    )
+}
+
+/// Images before and after, side by side at the same magnification
+/// (`docs/spec.md:59`, `ui.md`: 変更前後を同じ倍率で並べる).
+fn image_panel(state: &State, p: &Palette, compare: bool) -> El {
+    let Some(pair) = state.active_image_pair() else {
+        return text_notice(state, p, "The binary content is not available.");
+    };
+    let (left, right) = if compare {
+        (
+            Some(("Before", &pair.old, pair.old_image.as_ref())),
+            Some(("After", &pair.new, pair.new_image.as_ref())),
+        )
+    } else if pair.new_image.is_some() || matches!(pair.new, ImageState::Bytes(_)) {
+        (None, Some(("After", &pair.new, pair.new_image.as_ref())))
+    } else {
+        (Some(("Before", &pair.old, pair.old_image.as_ref())), None)
+    };
+    let scale = image_scale(state, compare, pair);
+    let mut row = row()
+        .key("image-compare")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .padding(12.0)
+        .gap(12.0)
+        .center();
+    for side in [left, right].into_iter().flatten() {
+        row = row.child(image_side(state, p, side.0, side.1, side.2, scale));
+    }
+    row
+}
+
+/// One magnification for both sides, so their pixels stay comparable.
+fn image_scale(state: &State, compare: bool, pair: &ImagePair) -> f32 {
+    let sizes = [pair.old_image.as_ref(), pair.new_image.as_ref()]
+        .into_iter()
+        .flatten()
+        .filter_map(|image| image.intrinsic_size())
+        .collect::<Vec<_>>();
+    let max_w = sizes
+        .iter()
+        .map(|size| size[0])
+        .fold(0.0_f32, f32::max)
+        .max(1.0);
+    let max_h = sizes
+        .iter()
+        .map(|size| size[1])
+        .fold(0.0_f32, f32::max)
+        .max(1.0);
+    let content = state.viewer_layout().0.content;
+    let available = if compare {
+        (content - 72.0) / 2.0
+    } else {
+        content - 48.0
+    };
+    (available.max(80.0) / max_w).min(420.0 / max_h).min(1.0)
+}
+
+fn image_side(
+    state: &State,
+    p: &Palette,
+    label: &str,
+    side: &ImageState,
+    image: Option<&rune::Image>,
+    scale: f32,
+) -> El {
+    let mut column = col().key(format!("image-side-{label}")).gap(6.0).center();
+    column = column.child(text(label).font(strong(state)).color(p.text));
+    if let ImageState::Bytes(_) = side {
+        if let Some(image) = image {
+            if let Some(error) = image.error() {
+                column = column.child(
+                    text(format!("The image could not be decoded: {}", error.0))
+                        .font(small(state))
+                        .color(p.deletion)
+                        .wrap(),
+                );
+            } else if let Some(size) = image.intrinsic_size() {
+                let [width, height] = size;
+                column = column.child(
+                    el().key(format!("image-{label}"))
+                        .w(width * scale)
+                        .h(height * scale)
+                        .radius(6.0)
+                        .pixels(image.pixels()),
+                );
+            } else {
+                column = column.child(
+                    el().key(format!("image-{label}"))
+                        .w(220.0)
+                        .h(160.0)
+                        .radius(6.0)
+                        .pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
+                );
+            }
+        } else {
+            column = column.child(
+                text("The image is still decoding.")
+                    .font(small(state))
+                    .color(p.muted),
+            );
+        }
+    } else {
+        let reason = crate::app::image_state_label(side)
+            .unwrap_or_else(|| "This image is not shown.".to_owned());
+        column = column.child(
+            col()
+                .key(format!("image-note-{label}"))
+                .w(220.0)
+                .h(120.0)
+                .center()
+                .padding(8.0)
+                .radius(6.0)
+                .fill(p.header)
+                .child(text(reason).font(small(state)).color(p.muted).wrap()),
+        );
+    }
+    column
+}
