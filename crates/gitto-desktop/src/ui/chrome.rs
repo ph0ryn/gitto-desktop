@@ -96,17 +96,51 @@ pub(super) fn titlebar(state: &State, p: &Palette, left_width: Option<f32>) -> E
     left = left
         .child(picker("tab-new", repo, &g::FOLDER, state, p).on_press(State::open_new_tab_overlay));
     if let Some(tab) = active {
-        let revision = match &tab.point().request {
-            ViewRequest::Compare(spec) => crate::app::endpoint_label(&spec.to),
-            ViewRequest::Revision(_) | ViewRequest::Commit(_) => state.comparison_label(),
-            _ => match state.active_view() {
-                Some(view) => view.branch.as_deref().unwrap_or("Detached HEAD").to_owned(),
-                None => "…".to_owned(),
-            },
-        };
-        left = left.child(
-            picker("branch-open", &revision, &BRANCH, state, p).on_press(State::open_revisions),
-        );
+        if let ViewRequest::Compare(spec) = &tab.point().request {
+            let end = |key, endpoint, from| {
+                let name = crate::app::endpoint_label(endpoint);
+                button(key, &name, p)
+                    .max_w(112.)
+                    .h(32.)
+                    .px(10.)
+                    .gap(4.)
+                    .help(name.clone())
+                    .child(
+                        text(name)
+                            .font(strong(state))
+                            .color(p.text)
+                            .shrink()
+                            .min_w(0.)
+                            .truncate(),
+                    )
+                    .child(icon(&g::CHEVRON_DOWN, 12.).color(p.muted))
+                    .on_press(move |s: &mut State| s.pick_compare_side(from))
+            };
+            left = left
+                .child(end("header-from", &spec.from, true))
+                .child(text("→").font(strong(state)).color(p.muted))
+                .child(end("header-to", &spec.to, false))
+                .child(
+                    text_button("header-swap", "⇄", p)
+                        .help("Swap revisions")
+                        .on_press(|s: &mut State| {
+                            s.open_compare();
+                            s.compare_swap();
+                            s.compare_submit();
+                        }),
+                );
+        } else {
+            let revision = match &tab.point().request {
+                ViewRequest::Revision(_) | ViewRequest::Commit(_) => state.comparison_label(),
+                _ => match state.active_view() {
+                    Some(view) => view.branch.as_deref().unwrap_or("Detached HEAD").to_owned(),
+                    None => "…".to_owned(),
+                },
+            };
+            left = left.child(
+                picker("branch-open", &revision, &BRANCH, state, p).on_press(State::open_revisions),
+            );
+        }
     }
     // Both sides get the same space, including the inset and drag handle.
     // The traffic lights and pickers are wider than the right toolbar.

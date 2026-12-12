@@ -901,28 +901,16 @@ fn the_other_overlay_queries_keep_the_fields_their_top_padding_was_measured_for(
         (field[3] - 32.).abs() < 1. && (field[2] - 520.).abs() < 1.,
         "revision-query keeps the h32/520 field: {field:?}"
     );
-    // The 6pt top padding in `compare_side` was measured for these
-    // h28 small-font fields.
-    let (mut state, _id, _dir) = loaded_state(false, false);
-    state.open_compare();
-    state.compare_set_kind(true, crate::app::CompareKind::Branch);
-    state.compare_set_kind(false, crate::app::CompareKind::Branch);
-    let mut rt = Runtime::new(
-        state,
-        view,
-        (1200.0, 800.0),
-        Env {
-            system_dark: false,
-            scale: 2.0,
-        },
-    );
-    rt.frame(0.0);
-    for key in ["compare-from-name", "compare-to-name"] {
-        let (field, _) = rt.presented(key).unwrap_or_else(|| panic!("{key} draws"));
-        assert!(
-            (field[3] - 28.).abs() < 1.,
-            "{key} keeps the h28 field: {field:?}"
-        );
+    let mut rt = overlay_runtime(State::open_compare);
+    for key in ["compare-from", "compare-to"] {
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1. / 60.);
+        let (field, _) = rt
+            .presented("compare-query")
+            .expect("search the selected endpoint");
+        assert!((field[3] - 32.).abs() < 1.);
     }
 }
 
@@ -1147,12 +1135,15 @@ fn the_compare_overlay_draws_and_submits() {
     assert!(rt.find("compare").is_some());
     assert!(rt.find("compare-from").is_some());
     assert!(rt.find("compare-to").is_some());
+    assert!(rt.find("compare-query").is_none());
     assert!(rt.find("compare-reason").is_none(), "the default is valid");
     let (x, y) = rt.find("compare-run").expect("the Compare button");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(1.0 / 60.0);
     assert!(matches!(rt.state.overlay, Overlay::None));
+    assert!(rt.find("header-from").is_some());
+    assert!(rt.find("header-to").is_some());
     assert!(matches!(
         rt.state.tabs.active_tab().unwrap().point().request,
         ViewRequest::Compare(_)
@@ -1160,7 +1151,7 @@ fn the_compare_overlay_draws_and_submits() {
 }
 
 #[test]
-fn the_compare_footer_buttons_do_not_overlap_and_clear_the_commit_arrows() {
+fn the_compare_footer_buttons_do_not_overlap_and_clear_the_revision_picker() {
     let (mut state, _id, _dir) = loaded_state(false, false);
     state.open_compare();
     let mut rt = Runtime::new(
@@ -1173,6 +1164,10 @@ fn the_compare_footer_buttons_do_not_overlap_and_clear_the_commit_arrows() {
         },
     );
     rt.frame(0.0);
+    let (x, y) = rt.find("compare-from").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
     let (close, _) = rt.presented("compare-close").expect("Close");
     let (run, _) = rt.presented("compare-run").expect("Compare");
     assert!(
@@ -1183,10 +1178,10 @@ fn the_compare_footer_buttons_do_not_overlap_and_clear_the_commit_arrows() {
         (close[1] - run[1]).abs() < 0.5,
         "both actions share one row"
     );
-    let (commits, _) = rt.presented("compare-commits").expect("commit picks");
+    let (commits, _) = rt.presented("compare-choices").expect("revision choices");
     assert!(
         commits[1] + commits[3] <= close[1] - 4.0,
-        "the footer clears the arrow buttons: {commits:?} {close:?}"
+        "the footer clears the revision choices: {commits:?} {close:?}"
     );
 }
 

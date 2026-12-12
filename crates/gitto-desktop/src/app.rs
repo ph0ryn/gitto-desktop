@@ -147,8 +147,33 @@ impl Default for CompareSide {
     }
 }
 
+impl From<&Endpoint> for CompareSide {
+    fn from(end: &Endpoint) -> Self {
+        let mut side = Self::default();
+        side.kind = match end {
+            Endpoint::Head => CompareKind::Head,
+            Endpoint::Branch(name) => {
+                side.name.text = name.clone();
+                CompareKind::Branch
+            }
+            Endpoint::Tag(name) => {
+                side.name.text = name.clone();
+                CompareKind::Tag
+            }
+            Endpoint::Commit(id) => {
+                side.commit = Some(*id);
+                CompareKind::Commit
+            }
+            Endpoint::Index => CompareKind::Index,
+            Endpoint::Worktree => CompareKind::Worktree,
+            Endpoint::Empty => CompareKind::Empty,
+        };
+        side
+    }
+}
+
 impl CompareSide {
-    fn endpoint(&self) -> Option<Endpoint> {
+    pub(crate) fn endpoint(&self) -> Option<Endpoint> {
         let name = self.name.text.trim().to_owned();
         Some(match self.kind {
             CompareKind::Head => Endpoint::Head,
@@ -209,6 +234,7 @@ pub struct CompareDraft {
     pub from: CompareSide,
     pub to: CompareSide,
     pub mode: CompareMode,
+    pub picker: Option<(bool, RevisionPicker)>,
 }
 
 impl Default for CompareDraft {
@@ -222,6 +248,7 @@ impl Default for CompareDraft {
                 kind: CompareKind::Worktree,
                 ..CompareSide::default()
             },
+            picker: None,
             mode: CompareMode::Direct,
         }
     }
@@ -700,7 +727,12 @@ impl State {
                 }
             }
         }
-        if let Overlay::Revisions(picker) = &mut self.overlay {
+        let picker = match &mut self.overlay {
+            Overlay::Revisions(picker) => Some(picker.as_mut()),
+            Overlay::Compare { draft } => draft.picker.as_mut().map(|(_, picker)| picker),
+            _ => None,
+        };
+        if let Some(picker) = picker {
             if Some(picker.tab) != self.tabs.active() {
                 self.close_overlay();
                 changed = true;
@@ -2468,20 +2500,24 @@ impl State {
     // ----- commands used by the view -------------------------------------------
 
     pub fn open_revisions(&mut self) {
-        let Some(tab) = self.tabs.active_tab() else {
-            return;
-        };
+        if let Some(picker) = self.revision_picker() {
+            self.overlay = Overlay::Revisions(Box::new(picker));
+        }
+    }
+
+    fn revision_picker(&self) -> Option<RevisionPicker> {
+        let tab = self.tabs.active_tab()?;
         let worktree = tab.worktree.clone();
         let waker = self.waker.clone();
         let (tx, rx) = std::sync::mpsc::channel();
-        self.overlay = Overlay::Revisions(Box::new(RevisionPicker {
+        let picker = RevisionPicker {
             tab: tab.id,
             query: TextEdit::default(),
             filter: None,
             choices: Vec::new(),
             hash_len: None,
             pending: Some(rx),
-        }));
+        };
         std::thread::spawn(move || {
             let result = Repository::discover(worktree)
                 .map_err(|e| e.to_string())
@@ -2496,6 +2532,7 @@ impl State {
                 wake();
             }
         });
+        Some(picker)
     }
 
     pub fn submit_revision(&mut self) {
@@ -2541,11 +2578,51 @@ impl State {
         self.overlay = Overlay::Settings;
     }
 
-    /// Opens Compare with HEAD to the working tree as a starting point.
     pub fn open_compare(&mut self) {
+        let mut draft = CompareDraft::default();
+        if let Some(tab) = self.tabs.active_tab()
+            && let ViewRequest::Compare(spec) = &tab.point().request
+        {
+            draft.from = (&spec.from).into();
+            draft.to = (&spec.to).into();
+            draft.mode = spec.mode;
+        }
         self.overlay = Overlay::Compare {
-            draft: Box::new(CompareDraft::default()),
+            draft: Box::new(draft),
         };
+    }
+
+    pub fn pick_compare_side(&mut self, from: bool) {
+        if self.compare_draft().is_none() {
+            self.open_compare();
+        }
+        if let Some(draft) = self.compare_draft_mut()
+            && let Some((active, picker)) = &mut draft.picker
+        {
+            if *active == from {
+                draft.picker = None;
+            } else {
+                *active = from;
+                picker.query = TextEdit::default();
+            }
+            return;
+        }
+        let picker = self.revision_picker();
+        if let Some(draft) = self.compare_draft_mut() {
+            draft.picker = picker.map(|picker| (from, picker));
+        }
+    }
+
+    pub fn choose_compare_endpoint(&mut self, end: &Endpoint) {
+        if let Some(draft) = self.compare_draft_mut()
+            && let Some((from, _)) = draft.picker.take()
+        {
+            let side = if from { &mut draft.from } else { &mut draft.to };
+            *side = end.into();
+            if !side.is_commitish() {
+                draft.mode = CompareMode::Direct;
+            }
+        }
     }
 
     pub fn compare_draft(&self) -> Option<&CompareDraft> {
@@ -2601,6 +2678,7 @@ impl State {
     /// Swaps the two sides, keeping their names and commits with them.
     pub fn compare_swap(&mut self) {
         if let Some(draft) = self.compare_draft_mut() {
+            draft.picker = None;
             std::mem::swap(&mut draft.from, &mut draft.to);
         }
     }
@@ -4919,6 +4997,42 @@ mod tests {
                 to: Endpoint::Index,
                 mode: CompareMode::Direct,
             })
+        );
+    }
+
+    #[test]
+    fn editing_a_comparison_keeps_the_other_side_and_compatible_mode() {
+        let (mut state, _, _dir) = state_with_file_view(false);
+        let spec = CompareSpec {
+            from: Endpoint::Branch("release".into()),
+            to: Endpoint::Tag("release".into()),
+            mode: CompareMode::FromMergeBase,
+        };
+        state.navigate(ViewRequest::Compare(spec.clone()));
+        state.pick_compare_side(false);
+        assert_eq!(state.compare_draft().unwrap().request(), Ok(spec.clone()));
+        state.choose_compare_endpoint(&Endpoint::Head);
+        assert_eq!(
+            state.compare_draft().unwrap().request(),
+            Ok(CompareSpec {
+                to: Endpoint::Head,
+                ..spec.clone()
+            })
+        );
+        state.pick_compare_side(false);
+        state.choose_compare_endpoint(&Endpoint::Index);
+        assert_eq!(
+            state.compare_draft().unwrap().request(),
+            Ok(CompareSpec {
+                to: Endpoint::Index,
+                mode: CompareMode::Direct,
+                ..spec.clone()
+            })
+        );
+        state.close_overlay();
+        assert_eq!(
+            state.tabs.active_tab().unwrap().point().request,
+            ViewRequest::Compare(spec)
         );
     }
 

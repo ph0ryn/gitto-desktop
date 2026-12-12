@@ -5,11 +5,11 @@ use std::path::PathBuf;
 use rune::{Color, El, ScrollSpec, TextStyle, col, el, icon, row, text};
 use rune_kit::glyphs as g;
 
-use crate::app::{CompareDraft, CompareKind, CompareSide, Overlay, State};
-use gitto_core::CompareMode;
+use crate::app::{CompareDraft, CompareKind, Overlay, RevisionPicker, State, endpoint_label};
+use gitto_core::{CompareMode, Endpoint};
 
 use super::settings::settings_panel;
-use super::theme::{Palette, small, strong, ui_font};
+use super::theme::{Palette, heading, small, strong, ui_font};
 use super::widgets::{PIN, action_button, button, close_footer, tool};
 
 pub(super) fn overlay(state: &State, p: &Palette) -> Option<El> {
@@ -360,260 +360,266 @@ fn revision_kind(end: &gitto_core::Endpoint, current: bool) -> &'static str {
     }
 }
 
-/// Compare: a side for each end, a swap button between them, the mode below
-/// (`ui.md`, "補助画面と操作").
 fn compare_panel(state: &State, p: &Palette, draft: &CompareDraft) -> El {
-    let mut panel = col().key("compare").w(640.0).gap(10.0);
-    panel = panel.child(text("Compare").font(strong(state)).color(p.text));
-    let p2 = *p;
-    panel = panel.child(
-        row()
-            .key("compare-sides")
-            .w_full()
-            .gap(10.0)
-            .child(compare_side(state, &p2, true, &draft.from))
+    let selector = |from: bool, label: String| {
+        let (key, title) = if from {
+            ("compare-from", "From")
+        } else {
+            ("compare-to", "To")
+        };
+        let active = draft.picker.as_ref().is_some_and(|(side, _)| *side == from);
+        col()
+            .w(234.)
+            .gap(5.)
+            .child(text(title).font(small(state)).color(p.muted))
             .child(
-                col()
-                    .key("compare-swap-box")
-                    .w(48.0)
-                    .center()
-                    .gap(6.0)
+                button(key, &format!("{title}: {label}"), p)
+                    .w_full()
+                    .h(38.)
+                    .px(12.)
+                    .radius(10.)
+                    .fill(if active { p.selection } else { p.field })
+                    .help(label.clone())
                     .child(
-                        text("⇄")
-                            .key("compare-swap")
-                            .font(TextStyle::new(18.0, 500.0))
-                            .color(p.accent)
-                            .px(6.0)
-                            .on_press(|s: &mut State| s.compare_swap()),
-                    ),
+                        text(label)
+                            .font(strong(state))
+                            .color(p.text)
+                            .grow(1.)
+                            .min_w(0.)
+                            .truncate(),
+                    )
+                    .child(icon(&g::CHEVRON_DOWN, 14.).color(p.muted))
+                    .on_press(move |s: &mut State| s.pick_compare_side(from)),
             )
-            .child(compare_side(state, &p2, false, &draft.to)),
-    );
-    let mut modes = row().key("compare-modes").w_full().gap(8.0).center_y();
-    modes = modes.child(text("Mode").font(small(state)).color(p.muted));
-    for (label, mode) in [
-        ("Direct", CompareMode::Direct),
-        ("From common ancestor", CompareMode::FromMergeBase),
-    ] {
-        let selected = draft.mode == mode;
-        let mut option = row()
-            .key(format!("compare-mode-{label}"))
-            .h(26.0)
-            .px(9.0)
-            .center_y()
-            .radius(11.)
-            .cursor(rune::Cursor::Pointer)
-            .hover(p.hover)
-            .press(p.selection)
+    };
+    let mut panel = col()
+        .key("compare")
+        .w(520.)
+        .gap(12.)
+        .child(text("Compare").font(heading(state)).color(p.text))
+        .child(
+            row()
+                .gap(10.)
+                .child(selector(true, draft.from.label()))
+                .child(
+                    col().pt(22.).child(
+                        button("compare-swap", "Swap revisions", p)
+                            .size(32., 32.)
+                            .help("Swap revisions")
+                            .child(text("⇄").font(heading(state)).color(p.accent))
+                            .on_press(State::compare_swap),
+                    ),
+                )
+                .child(selector(false, draft.to.label())),
+        );
+    if let Some((from, picker)) = &draft.picker {
+        panel = panel.child(compare_choices(state, p, *from, picker));
+    }
+    let mut footer = row()
+        .key(if draft.picker.is_some() {
+            "compare-select-actions"
+        } else {
+            "compare-actions"
+        })
+        .w_full()
+        .center_y()
+        .gap(8.)
+        .justify_end();
+    if draft.from.is_commitish() && draft.to.is_commitish() {
+        let checked = draft.mode == CompareMode::FromMergeBase;
+        let mut check = row()
+            .size(16., 16.)
+            .center()
+            .radius(4.)
             .border(1., p.border)
-            .fill(if selected { p.selection } else { p.control })
-            .focusable(true)
-            .role("button")
-            .label(label.to_owned())
-            .checked(selected)
-            .on_press(move |s: &mut State| s.compare_set_mode(mode));
-        option = option.child(
-            text(label.to_owned())
-                .font(small(state))
-                .color(if selected { p.text } else { p.muted }),
+            .fill(p.field);
+        if checked {
+            check = check
+                .fill(p.selection)
+                .child(icon(&g::CHECK_SMALL, 14.).color(p.text));
+        }
+        footer = footer.child(
+            row()
+                .key("compare-ancestor")
+                .center_y()
+                .gap(7.)
+                .grow(1.)
+                .h(30.)
+                .focusable(true)
+                .role("checkbox")
+                .checked(checked)
+                .label("Compare from common ancestor")
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |s: &mut State| {
+                    s.compare_set_mode(if checked {
+                        CompareMode::Direct
+                    } else {
+                        CompareMode::FromMergeBase
+                    })
+                })
+                .child(check)
+                .child(
+                    text("Compare from common ancestor")
+                        .font(small(state))
+                        .color(p.text),
+                ),
         );
-        modes = modes.child(option);
     }
-    panel = panel.child(modes);
-    if let Err(reason) = draft.request() {
-        panel = panel.child(
-            text(reason)
-                .key("compare-reason")
-                .font(small(state))
-                .color(p.deletion)
-                .wrap(),
-        );
-    }
-    panel = panel.child(compare_commit_picks(state, p, draft));
-    panel = panel.child(
-        row()
-            .key("compare-actions")
-            .w_full()
-            .pt(8.0)
-            .gap(8.0)
-            .justify_end()
-            .child(action_button("compare-run", "Compare", p, |s| {
-                s.compare_submit();
-            }))
-            .child(action_button("compare-close", "Close", p, |s| {
-                s.close_overlay();
-            })),
-    );
-    panel
+    panel.child(
+        footer
+            .child(
+                action_button("compare-run", "Compare", p, State::compare_submit).fill(p.selection),
+            )
+            .child(action_button(
+                "compare-close",
+                "Cancel",
+                p,
+                State::close_overlay,
+            )),
+    )
 }
 
-/// One end of Compare: the endpoint kinds and, when needed, a ref name.
-fn compare_side(state: &State, p: &Palette, from: bool, side: &CompareSide) -> El {
-    let mut column = col()
-        .key(if from { "compare-from" } else { "compare-to" })
-        .w(240.0)
-        .gap(6.0);
-    column = column.child(
-        text(if from { "From" } else { "To" })
-            .font(strong(state))
-            .color(p.text),
-    );
-    let kinds: &[&[(CompareKind, &str)]] = &[
-        &[(CompareKind::Head, "HEAD"), (CompareKind::Branch, "Branch")],
-        &[(CompareKind::Tag, "Tag"), (CompareKind::Commit, "Commit")],
-        &[
-            (CompareKind::Index, "Index"),
-            (CompareKind::Worktree, "Worktree"),
-        ],
-        &[(CompareKind::Empty, "Empty")],
-    ];
-    let mut rows = col()
-        .key(if from {
-            "compare-from-kinds"
+fn compare_choices(state: &State, p: &Palette, from: bool, picker: &RevisionPicker) -> El {
+    let hint = "Search branches, tags and recent commits";
+    let query = rune::text_input(&picker.query, ui_font(state))
+        .key("compare-query")
+        .autofocus()
+        .label(hint)
+        .placeholder(hint, p.muted)
+        .w_full()
+        .h(32.)
+        .pt(8.)
+        .px(10.)
+        .radius(8.)
+        .fill(p.field)
+        .color(p.text)
+        .on_edit(|s: &mut State| {
+            let Some(CompareDraft {
+                picker: Some((_, picker)),
+                ..
+            }) = s.compare_draft_mut()
+            else {
+                unreachable!("the search field belongs to an open Compare picker");
+            };
+            &mut picker.query
+        });
+    let selected = state.compare_draft().and_then(|draft| {
+        if from {
+            draft.from.endpoint()
         } else {
-            "compare-to-kinds"
-        })
-        .gap(4.0);
-    for group in kinds {
-        let mut line = row().key(format!(
-            "compare-kinds-{}{}",
-            if from { "from" } else { "to" },
-            group.len()
-        ));
-        line = line.gap(4.0);
-        for (kind, label) in *group {
-            let selected = side.kind == *kind;
-            let mut option = row()
-                .key(format!(
-                    "compare-{}-{label}",
-                    if from { "from" } else { "to" }
-                ))
-                .h(24.0)
-                .px(7.0)
-                .center_y()
-                .radius(11.)
-                .cursor(rune::Cursor::Pointer)
-                .hover(p.hover)
-                .press(p.selection)
-                .border(1., p.border)
-                .fill(if selected { p.selection } else { p.control })
-                .focusable(true)
-                .role("button")
-                .label((*label).to_owned())
-                .checked(selected)
-                .on_press(move |s: &mut State| s.compare_set_kind(from, *kind));
-            option = option.child(
-                text((*label).to_owned())
-                    .font(small(state))
-                    .color(if selected { p.text } else { p.muted }),
-            );
-            line = line.child(option);
+            draft.to.endpoint()
         }
-        rows = rows.child(line);
+    });
+    let search = picker.query.text.trim().to_lowercase();
+    let mut entries = Vec::new();
+    let mut add = |end: Endpoint, kind: &'static str, name: String| {
+        if search.is_empty()
+            || kind.to_lowercase().contains(&search)
+            || name.to_lowercase().contains(&search)
+        {
+            entries.push((end, kind, name));
+        }
+    };
+    for end in [
+        Endpoint::Worktree,
+        Endpoint::Index,
+        Endpoint::Head,
+        Endpoint::Empty,
+    ] {
+        let label = endpoint_label(&end);
+        add(end, "", label);
     }
-    column = column.child(rows);
-    if matches!(side.kind, CompareKind::Branch | CompareKind::Tag) {
-        let placeholder = if side.kind == CompareKind::Branch {
-            "Branch name"
+    for (end, _) in &picker.choices {
+        let kind = if matches!(end, Endpoint::Branch(_)) {
+            "Branch"
         } else {
-            "Tag name"
+            "Tag"
         };
-        column = column.child(
-            rune::text_input(&side.name, small(state))
-                .key(if from {
-                    "compare-from-name"
-                } else {
-                    "compare-to-name"
-                })
-                .label(placeholder)
-                .placeholder(placeholder, p.muted)
-                // Centre the glyphs in the h28 small-font field
-                // (measured ~6pt above centre before this, where the
-                // h30 pane filters need 7pt).
-                .pt(6.)
-                .color(p.text)
-                .w_full()
-                .h(28.0)
-                .px(6.0)
-                .radius(9.)
-                .fill(p.field)
-                .on_edit(move |s: &mut State| s.compare_name_mut(from)),
-        );
+        add(end.clone(), kind, endpoint_label(end));
     }
-    column = column.child(
-        text(side.label())
-            .key(if from {
-                "compare-from-label"
+    if let Some(page) = state.history_for_active() {
+        for info in page.commits.iter().take(12) {
+            let end = Endpoint::Commit(info.id);
+            let short = endpoint_label(&end);
+            add(end, "Commit", format!("{short}  {}", info.summary));
+        }
+    }
+    let unique = match entries.as_slice() {
+        [(end, _, _)] => Some(end.clone()),
+        _ => None,
+    };
+    let mut list = col()
+        .key("compare-choices")
+        .w_full()
+        .h(160.)
+        .scroll(ScrollSpec::default());
+    if entries.is_empty() {
+        list = list.child(
+            text(if picker.hash_len.is_none() {
+                "Loading…"
             } else {
-                "compare-to-label"
+                "No matching revisions"
             })
             .font(small(state))
-            .color(p.muted)
-            .truncate(),
-    );
-    column
-}
-
-/// Recent commits with a button for each side, so Commit endpoints need no OID typing.
-fn compare_commit_picks(state: &State, p: &Palette, draft: &CompareDraft) -> El {
-    let mut list = col()
-        .key("compare-commits")
-        .w_full()
-        .gap(2.0)
-        .max_h(170.0)
-        .scroll(ScrollSpec::default())
-        .child(text("Recent commits").font(small(state)).color(p.muted));
-    let commits = state.commits();
-    if commits.is_empty() {
+            .color(p.muted),
+        );
+    } else {
+        let entries = std::rc::Rc::new(entries);
+        let keys = entries.clone();
+        let colors = *p;
         list = list.child(
-            text("The history is still loading.")
-                .font(small(state))
-                .color(p.muted),
+            col()
+                .key(if from { "from-rows" } else { "to-rows" })
+                .w_full()
+                .growth(rune::GrowthSpec::default())
+                .virtual_rows(
+                    entries.len(),
+                    REVISION_ROW,
+                    move |_: &State, i| format!("compare-choice-{:?}", keys[i].0).into(),
+                    move |s: &State, i| {
+                        let (end, kind, label) = entries[i].clone();
+                        let checked = selected.as_ref() == Some(&end);
+                        row()
+                            .checked(checked)
+                            .child(icon(&g::CHECK_SMALL, 14.).color(if checked {
+                                colors.accent
+                            } else {
+                                rune::Color::TRANSPARENT
+                            }))
+                            .w_full()
+                            .h(REVISION_ROW)
+                            .px(10.)
+                            .gap(10.)
+                            .center_y()
+                            .radius(7.)
+                            .cursor(rune::Cursor::Pointer)
+                            .hover(colors.selection)
+                            .focusable(true)
+                            .role("button")
+                            .label(format!("{kind} {label}"))
+                            .on_press(move |s: &mut State| s.choose_compare_endpoint(&end))
+                            .child(
+                                text(label)
+                                    .font(ui_font(s))
+                                    .color(colors.text)
+                                    .grow(1.)
+                                    .min_w(0.)
+                                    .truncate(),
+                            )
+                            .child(text(kind).font(small(s)).color(colors.muted))
+                    },
+                ),
         );
     }
-    for info in commits.into_iter().take(12) {
-        let oid = info.id;
-        let short: String = oid.to_hex().chars().take(8).collect();
-        let from_selected = draft.from.commit == Some(oid);
-        let to_selected = draft.to.commit == Some(oid);
-        let mut line = row()
-            .key(format!("compare-commit-{short}"))
-            .w_full()
-            .h(24.0)
-            .gap(6.0)
-            .center_y()
-            .child(
-                text(format!("{short} {}", info.summary))
-                    .font(small(state))
-                    .color(p.text)
-                    .truncate()
-                    .grow(1.0),
-            );
-        for (label, from, selected) in [("←", true, from_selected), ("→", false, to_selected)] {
-            let mut pick = row()
-                .key(format!(
-                    "compare-commit-{short}-{}",
-                    if from { "from" } else { "to" }
-                ))
-                .h(20.0)
-                .px(6.0)
-                .center()
-                .radius(11.)
-                .cursor(rune::Cursor::Pointer)
-                .hover(p.hover)
-                .press(p.selection)
-                .border(1., p.border)
-                .fill(if selected { p.selection } else { p.control })
-                .focusable(true)
-                .role("button")
-                .label(format!("{label} {short}"))
-                .on_press(move |s: &mut State| s.compare_set_commit(from, oid));
-            pick = pick.child(text(label).font(small(state)).color(p.accent));
-            line = line.child(pick);
-        }
-        list = list.child(line);
-    }
-    list
+    col()
+        .w_full()
+        .gap(4.)
+        .child(query.on_submit(move |s: &mut State, _| {
+            if let Some(end) = &unique {
+                s.choose_compare_endpoint(end);
+            }
+        }))
+        .child(list)
 }
 
 /// Search: a query over the browsed version and the hits it found
