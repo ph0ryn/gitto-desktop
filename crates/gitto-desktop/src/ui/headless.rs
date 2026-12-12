@@ -1140,20 +1140,20 @@ fn the_compare_footer_buttons_do_not_overlap_and_clear_the_commit_arrows() {
         },
     );
     rt.frame(0.0);
-    let (cancel, _) = rt.presented("compare-cancel").expect("Cancel");
+    let (close, _) = rt.presented("compare-close").expect("Close");
     let (run, _) = rt.presented("compare-run").expect("Compare");
     assert!(
-        cancel[0] + cancel[2] <= run[0] - 4.0,
-        "Cancel ends before Compare starts, with a gap: {cancel:?} {run:?}"
+        run[0] + run[2] <= close[0] - 4.0,
+        "Compare ends before Close starts, with a gap: {run:?} {close:?}"
     );
     assert!(
-        (cancel[1] - run[1]).abs() < 0.5,
+        (close[1] - run[1]).abs() < 0.5,
         "both actions share one row"
     );
     let (commits, _) = rt.presented("compare-commits").expect("commit picks");
     assert!(
-        commits[1] + commits[3] <= cancel[1] - 4.0,
-        "the footer clears the arrow buttons: {commits:?} {cancel:?}"
+        commits[1] + commits[3] <= close[1] - 4.0,
+        "the footer clears the arrow buttons: {commits:?} {close:?}"
     );
 }
 
@@ -2418,14 +2418,86 @@ fn pressing_inside_a_panel_never_closes_it_and_a_drag_out_does_not_either() {
         "Escape dismisses the overlay even while its text field is focused"
     );
 
-    // Inside controls keep their behaviour: Cancel still closes.
+    // Inside controls keep their behaviour: Close still closes.
     let mut rt = overlay_runtime(State::open_new_tab_overlay);
-    let (x, y) = rt.find("new-tab-close").expect("the Cancel button");
+    let (x, y) = rt.find("new-tab-close").expect("the Close button");
     click(&mut rt, x, y);
     assert!(
         matches!(rt.state.overlay, Overlay::None),
-        "Cancel inside the panel still closes it"
+        "Close inside the panel still closes it"
     );
+}
+
+#[test]
+fn every_overlay_panel_carries_its_close_button_at_the_bottom_right() {
+    fn assert_close_at_bottom_right(rt: &mut Runtime<State>, name: &str, key: &str) {
+        let (panel, _) = rt.presented("overlay-panel").expect("the panel");
+        let (close, _) = rt
+            .presented(key)
+            .unwrap_or_else(|| panic!("{name} draws its Close button"));
+        // `overlay-panel` pads its content by 16 on every side and the
+        // panel's own footer is its last row, so the Close button's
+        // right and bottom edges sit 16pt inside the panel's.
+        let right_gap = (panel[0] + panel[2]) - (close[0] + close[2]);
+        let bottom_gap = (panel[1] + panel[3]) - (close[1] + close[3]);
+        assert!(
+            (right_gap - 16.).abs() < 2.,
+            "{name}: Close hugs the panel's right edge: {close:?} in {panel:?} (gap {right_gap})"
+        );
+        assert!(
+            (bottom_gap - 16.).abs() < 2.,
+            "{name}: Close hugs the panel's bottom edge: {close:?} in {panel:?} (gap {bottom_gap})"
+        );
+        click(rt, close[0] + close[2] / 2., close[1] + close[3] / 2.);
+        assert!(
+            matches!(rt.state.overlay, Overlay::None),
+            "{name}: Close closes the overlay"
+        );
+    }
+    for (name, open, key) in [
+        (
+            "new tab",
+            State::open_new_tab_overlay as fn(&mut State),
+            "new-tab-close",
+        ),
+        ("revisions", State::open_revisions, "revision-close"),
+        ("settings", State::open_settings, "settings-close"),
+        ("compare", State::open_compare, "compare-close"),
+        ("search", State::open_search, "search-close"),
+    ] {
+        let mut rt = overlay_runtime(open);
+        assert_close_at_bottom_right(&mut rt, name, key);
+    }
+    // The two dialogs share `dialog_panel`.
+    for (name, overlay) in [
+        (
+            "confirm worktree",
+            Overlay::ConfirmWorktree {
+                tab: 1,
+                registration: 1,
+                current: PathBuf::from("/repos/current"),
+                candidate: PathBuf::from("/repos/candidate"),
+            },
+        ),
+        (
+            "missing repository",
+            Overlay::MissingRepository { registration: 1 },
+        ),
+    ] {
+        let mut state = state_with_tabs();
+        state.overlay = overlay;
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (1200.0, 800.0),
+            Env {
+                system_dark: false,
+                scale: 1.,
+            },
+        );
+        rt.frame(0.0);
+        assert_close_at_bottom_right(&mut rt, name, "dialog-Close");
+    }
 }
 
 #[test]

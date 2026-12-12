@@ -85,6 +85,18 @@ pub(super) fn text_button(key: impl Into<String>, label: &str, p: &Palette) -> E
     )
 }
 
+/// The footer every modal overlay panel ends with: its Close button at
+/// the panel's bottom-right corner, in the shared action-button style.
+/// Panels with their own actions (Compare, the dialogs, Search) keep
+/// those buttons in their footer row and place this same Close beside
+/// them; the button itself always closes the overlay.
+pub(super) fn close_footer(button_key: &str, p: &Palette) -> El {
+    row()
+        .w_full()
+        .justify_end()
+        .child(action_button(button_key, "Close", p, State::close_overlay))
+}
+
 /// A button that sizes to its label, for dialog actions.
 pub(super) fn action_button(
     key: impl Into<String>,

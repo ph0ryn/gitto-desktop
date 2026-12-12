@@ -10,7 +10,7 @@ use gitto_core::CompareMode;
 
 use super::settings::settings_panel;
 use super::theme::{Palette, small, strong, ui_font};
-use super::widgets::{PIN, action_button, button, tool};
+use super::widgets::{PIN, action_button, button, close_footer, tool};
 
 pub(super) fn overlay(state: &State, p: &Palette) -> Option<El> {
     match &state.overlay {
@@ -36,7 +36,7 @@ pub(super) fn overlay(state: &State, p: &Palette) -> Option<El> {
                 ),
                 &[
                     ("Switch", DialogAction::ConfirmWorktree),
-                    ("Cancel", DialogAction::Cancel),
+                    ("Close", DialogAction::Cancel),
                 ],
             ),
         )),
@@ -51,7 +51,7 @@ pub(super) fn overlay(state: &State, p: &Palette) -> Option<El> {
                 &[
                     ("Locate…", DialogAction::Relocate(*registration)),
                     ("Remove", DialogAction::Remove(*registration)),
-                    ("Cancel", DialogAction::Cancel),
+                    ("Close", DialogAction::Cancel),
                 ],
             ),
         )),
@@ -221,14 +221,7 @@ fn new_tab_panel(state: &State, p: &Palette, query: &rune::TextEdit) -> El {
                 ),
         );
     }
-    panel
-        .child(list)
-        .child(row().w_full().justify_end().child(action_button(
-            "new-tab-close",
-            "Cancel",
-            p,
-            State::close_overlay,
-        )))
+    panel.child(list).child(close_footer("new-tab-close", p))
 }
 
 static TRASH: rune::Icon = rune::Icon {
@@ -328,6 +321,7 @@ fn revisions_panel(state: &State, p: &Palette, picker: &crate::app::RevisionPick
         .child(input)
         .child(filters)
         .child(list)
+        .child(close_footer("revision-close", p))
 }
 
 /// Compare: a side for each end, a swap button between them, the mode below
@@ -407,11 +401,11 @@ fn compare_panel(state: &State, p: &Palette, draft: &CompareDraft) -> El {
             .pt(8.0)
             .gap(8.0)
             .justify_end()
-            .child(action_button("compare-cancel", "Cancel", p, |s| {
-                s.close_overlay();
-            }))
             .child(action_button("compare-run", "Compare", p, |s| {
                 s.compare_submit();
+            }))
+            .child(action_button("compare-close", "Close", p, |s| {
+                s.close_overlay();
             })),
     );
     panel
@@ -727,7 +721,7 @@ fn dialog_panel(
                 .color(p.muted)
                 .wrap(),
         );
-    let mut buttons = row().key("dialog-actions").gap(8.0).justify_end();
+    let mut buttons = row().key("dialog-actions").w_full().gap(8.0).justify_end();
     for (label, action) in actions {
         let label_owned = label.to_string();
         let (confirm, relocate, remove) = match action {

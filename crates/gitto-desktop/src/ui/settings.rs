@@ -6,7 +6,7 @@ use crate::app::State;
 use crate::settings::{CodeColors, ThemeChoice, Transparency};
 
 use super::theme::{Palette, neutral_kit, small, strong, ui_font};
-use super::widgets::{action_button, wide_button};
+use super::widgets::{close_footer, wide_button};
 
 pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
     let categories = ["Appearance", "Text & Code", "Launcher", "Shortcuts"];
@@ -211,15 +211,7 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
                 .child(left)
                 .child(right),
         )
-        .child(
-            row().key("settings-footer").w_full().justify_end().child(
-                action_button("settings-close", "Close", p, |s: &mut State| {
-                    s.close_overlay()
-                })
-                .fill(p.field)
-                .border(1.0, p.border),
-            ),
-        )
+        .child(close_footer("settings-close", p))
 }
 
 fn transparency_slider(
