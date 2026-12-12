@@ -593,6 +593,89 @@ fn secondary_click_on_a_commit_row_copies_its_full_sha() {
 }
 
 #[test]
+fn load_more_button_sits_below_the_last_row_and_hides_on_the_last_page() {
+    let (mut state, id, dir) = loaded_state(false, false);
+    let page = gitto_core::Repository::discover(dir.path())
+        .unwrap()
+        .history(
+            &gitto_core::HistoryRequest::default(),
+            &gitto_core::ReadOptions::default(),
+        )
+        .unwrap();
+    let commit = page.commits[0].clone();
+    // One row loaded of a two-commit total, with a next page pending.
+    state.history.insert(
+        id,
+        gitto_core::HistoryPage {
+            commits: vec![commit.clone()],
+            next_offset: Some(1),
+            total: 2,
+        },
+    );
+    assert_eq!(state.commit_count(), 2);
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200., 800.),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    for _ in 0..20 {
+        rt.frame(1. / 60.);
+    }
+    let (_, row_y) = rt.find("commit-row-0").expect("the loaded commit row");
+    let (_, button_y) = rt
+        .find("commit-load-more")
+        .expect("the load-more button below the last row");
+    assert!(button_y > row_y, "the button hangs below the last row");
+
+    let (click_x, click_y) = rt
+        .find("commit-load-more-btn")
+        .expect("the load-more button itself");
+    rt.pointer_down(click_x, click_y);
+    rt.pointer_up(click_x, click_y);
+    rt.frame(1. / 60.);
+    assert!(
+        rt.state.views.get(&id).unwrap().history_loading,
+        "pressing the button requests the next page"
+    );
+
+    // The last page arrives appended, with no next page left. A fresh
+    // Runtime over the same state draws it from scratch.
+    let mut state = rt.state;
+    state.views.get_mut(&id).unwrap().history_loading = false;
+    state.history.insert(
+        id,
+        gitto_core::HistoryPage {
+            commits: vec![commit.clone(), commit],
+            next_offset: None,
+            total: 2,
+        },
+    );
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200., 800.),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    for _ in 0..20 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.find("commit-row-1").is_some(), "the appended row draws");
+    assert!(
+        rt.find("commit-load-more").is_none(),
+        "no button on the last page"
+    );
+}
+
+#[test]
 fn clicking_a_pin_selects_it() {
     let mut state = state_with_tabs();
     state.toggle_pin(1);

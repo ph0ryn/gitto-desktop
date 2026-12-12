@@ -32,7 +32,10 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
         .fill(p.side)
         .gap(3.);
     let commits = state.commits();
-    let header = pane_header(state, p, "Commits", commits.len());
+    // The header count is the exact total for the endpoint and path, not
+    // the loaded rows; the text filter below only narrows the displayed
+    // rows, as in the Files pane.
+    let header = pane_header(state, p, "Commits", state.commit_count());
     pane = pane.child(header);
     let mut toolbar = filter_toolbar(
         "commits-toolbar",
@@ -120,6 +123,21 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
             _ => None,
         })
         .unwrap_or(None);
+    // The load-more button is one extra virtual row below the last commit
+    // row: the growth stack must stay the scroll viewport's only child, so
+    // a sibling below it would overlap its rows. As a row it keeps the
+    // shown rows, selection and scroll position when a page appends, and
+    // it vanishes on the last page (`next_offset` is `None`).
+    let has_more = state
+        .history_for_active()
+        .is_some_and(|page| page.next_offset.is_some());
+    let loading = state
+        .tabs
+        .active()
+        .and_then(|id| state.views.get(&id))
+        .is_some_and(|data| data.history_loading);
+    let filtered_len = filtered.len();
+    let row_count = filtered_len + usize::from(has_more);
     let mut list = col()
         .key("commits-list")
         .w_full()
@@ -132,9 +150,15 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
             .w_full()
             .growth(rune::GrowthSpec::default())
             .virtual_rows(
-                filtered.len(),
+                row_count,
                 COMMIT_ROW,
-                move |_: &State, i| format!("commit-row-{i}").into(),
+                move |_: &State, i| {
+                    if i < filtered_len {
+                        format!("commit-row-{i}").into()
+                    } else {
+                        "commit-load-more".into()
+                    }
+                },
                 move |state: &State, i| {
                     let Some(CommitRow {
                         oid,
@@ -143,6 +167,22 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
                         time,
                     }) = filtered.get(i).cloned()
                     else {
+                        if has_more && i == filtered_len {
+                            let label = if loading { "Loading…" } else { "Load more" };
+                            return row()
+                                .key("commit-load-more-button")
+                                .w_full()
+                                .h(COMMIT_ROW)
+                                .px(9.)
+                                .center_y()
+                                .child(
+                                    button("commit-load-more-btn", label, &p2)
+                                        .w_full()
+                                        .h(34.)
+                                        .on_press(|s: &mut State| s.load_more_history())
+                                        .child(text(label).font(ui_font(state)).color(p2.text)),
+                                );
+                        }
                         return el();
                     };
                     let selected = selected_commit.as_ref() == Some(&oid);

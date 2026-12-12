@@ -58,6 +58,9 @@ pub struct HistoryPage {
     pub commits: Vec<CommitInfo>,
     /// Offset for the next page, `None` when this is the last page.
     pub next_offset: Option<usize>,
+    /// Exact number of commits matching the endpoint and path, on every
+    /// page, regardless of `limit` and `offset`.
+    pub total: usize,
 }
 
 /// Failure reading history.
@@ -127,12 +130,15 @@ impl Repository {
             return Ok(HistoryPage {
                 commits: Vec::new(),
                 next_offset: None,
+                total: 0,
             });
         };
+        let total = log::count(&self.runner(), &commit.to_hex(), request.path.as_ref())?;
         if request.limit == 0 {
             return Ok(HistoryPage {
                 commits: Vec::new(),
                 next_offset: None,
+                total,
             });
         }
         let mut commits = log::log(
@@ -147,6 +153,7 @@ impl Repository {
         Ok(HistoryPage {
             commits,
             next_offset: has_more.then_some(request.offset + request.limit),
+            total,
         })
     }
 }

@@ -45,6 +45,37 @@ pub(crate) fn log(
     parse_log(&stdout.stdout)
 }
 
+/// Counts the commits `log` would list for the same revision and path,
+/// including Git's history simplification for a pathspec.
+pub(crate) fn count(
+    runner: &GitRunner,
+    revision: &str,
+    path: Option<&RepoPath>,
+) -> Result<usize, GitError> {
+    let mut args: Vec<OsString> = vec![
+        OsString::from("rev-list"),
+        OsString::from("--count"),
+        OsString::from(revision),
+    ];
+    if let Some(path) = path {
+        args.push(OsString::from("--"));
+        args.push(path.to_os_string());
+    }
+    let arg_refs: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
+    let stdout = runner.run_os(&arg_refs)?;
+    if !stdout.success() {
+        return Err(GitError::Failed {
+            status: stdout.status,
+            stderr: stdout.stderr.trim().to_owned(),
+        });
+    }
+    let text = std::str::from_utf8(&stdout.stdout)
+        .map_err(|error| GitError::parse(format!("invalid rev-list count: {error}")))?;
+    text.trim()
+        .parse()
+        .map_err(|_| GitError::parse("invalid rev-list count"))
+}
+
 fn parse_log(stdout: &[u8]) -> Result<Vec<CommitInfo>, GitError> {
     let mut fields = stdout.split(|byte| *byte == 0).peekable();
     let mut commits = Vec::new();

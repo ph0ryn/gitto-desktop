@@ -1030,9 +1030,11 @@ impl State {
                 let entry = self.history.entry(tab).or_insert(HistoryPage {
                     commits: Vec::new(),
                     next_offset: None,
+                    total: 0,
                 });
                 entry.commits.extend(page.commits);
                 entry.next_offset = page.next_offset;
+                entry.total = page.total;
             }
             Err(error) => {
                 self.notify_error(error);
@@ -2274,6 +2276,12 @@ impl State {
             .and_then(|id| self.history.get(&id))
             .map(|page| page.commits.clone())
             .unwrap_or_default()
+    }
+
+    /// Exact commit total for the active tab's endpoint and path, even
+    /// when only the first pages are loaded.
+    pub fn commit_count(&self) -> usize {
+        self.history_for_active().map_or(0, |page| page.total)
     }
 
     pub fn file_changed_list(&self) -> Vec<FileChange> {
@@ -5558,7 +5566,14 @@ mod tests {
             HistoryPage {
                 commits: vec![oid.clone()],
                 next_offset: Some(1),
+                total: 2,
             },
+        );
+        assert_eq!(state.commits().len(), 1);
+        assert_eq!(
+            state.commit_count(),
+            2,
+            "the count is the total, not the loaded rows"
         );
         state.apply_history(
             id,
@@ -5569,11 +5584,14 @@ mod tests {
             Ok(HistoryPage {
                 commits: vec![oid.clone()],
                 next_offset: None,
+                total: 2,
             }),
         );
         let page = &state.history[&id];
         assert_eq!(page.commits.len(), 2);
         assert_eq!(page.next_offset, None);
+        assert_eq!(page.total, 2);
+        assert_eq!(state.commit_count(), 2);
     }
 
     #[cfg(unix)]

@@ -208,6 +208,7 @@ fn history_pages_in_git_log_order() {
         )
         .unwrap();
     assert_eq!(first.commits.len(), 2);
+    assert_eq!(first.total, 5, "total is the full count, not the page size");
     assert_eq!(first.commits[0].id.to_hex(), expected[0]);
     assert_eq!(first.commits[1].id.to_hex(), expected[1]);
     assert_eq!(first.next_offset, Some(2));
@@ -225,6 +226,7 @@ fn history_pages_in_git_log_order() {
         )
         .unwrap();
     assert_eq!(second.commits.len(), 2);
+    assert_eq!(second.total, 5);
     assert_eq!(second.next_offset, Some(4));
     assert_eq!(second.commits[0].id.to_hex(), expected[2]);
 
@@ -239,6 +241,7 @@ fn history_pages_in_git_log_order() {
         )
         .unwrap();
     assert_eq!(last.commits.len(), 1);
+    assert_eq!(last.total, 5);
     assert_eq!(last.next_offset, None);
 
     let all = repository
@@ -252,6 +255,7 @@ fn history_pages_in_git_log_order() {
         )
         .unwrap();
     assert_eq!(all.commits.len(), 5);
+    assert_eq!(all.total, 5);
     assert_eq!(all.next_offset, None);
 }
 
@@ -290,6 +294,63 @@ fn history_can_be_filtered_by_path() {
         .collect();
     assert_eq!(actual, expected);
     assert_eq!(actual.len(), 2);
+    assert_eq!(page.total, 2, "total follows the path restriction");
+}
+
+#[test]
+fn history_pages_past_one_hundred_cover_the_total_without_gaps() {
+    let repo = TestRepo::new();
+    for index in 0..150 {
+        repo.run(&["commit", "--allow-empty", "-q", "-m", &format!("c{index}")]);
+    }
+
+    let repository = repo.open();
+    let options = ReadOptions::default();
+    let expected: Vec<String> = repo
+        .run(&["log", "--format=%H"])
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(expected.len(), 150);
+
+    let first = repository
+        .history(
+            &HistoryRequest {
+                limit: 100,
+                offset: 0,
+                ..HistoryRequest::default()
+            },
+            &options,
+        )
+        .unwrap();
+    assert_eq!(first.commits.len(), 100);
+    assert_eq!(first.total, 150);
+    assert_eq!(first.next_offset, Some(100));
+
+    let second = repository
+        .history(
+            &HistoryRequest {
+                limit: 100,
+                offset: first.next_offset.unwrap(),
+                ..HistoryRequest::default()
+            },
+            &options,
+        )
+        .unwrap();
+    assert_eq!(second.commits.len(), 50);
+    assert_eq!(second.total, 150);
+    assert_eq!(second.next_offset, None);
+
+    let concatenated: Vec<String> = first
+        .commits
+        .iter()
+        .chain(second.commits.iter())
+        .map(|commit| commit.id.to_hex())
+        .collect();
+    assert_eq!(
+        concatenated, expected,
+        "pages join with no gap or duplicate"
+    );
 }
 
 #[test]
