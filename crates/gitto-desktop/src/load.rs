@@ -658,23 +658,37 @@ fn load_all_files(
     snapshot: &ReadSnapshot<'_>,
     options: &ReadOptions,
 ) -> (LoadedFiles, FileFailures) {
-    let mut files = Vec::new();
     let mut failures = Vec::new();
+    // Resolve every pair first so the contents can be read in one batch
+    // instead of one Git process group per file.
+    let mut resolved: Vec<(usize, FileVersions, ReadKey)> = Vec::new();
     for (index, change) in snapshot.changes.changes.iter().enumerate() {
         if options.is_cancelled() {
             break;
         }
-        let loaded = snapshot
-            .repo
-            .change_versions(snapshot.comparison, change)
-            .map_err(describe)
-            .and_then(|versions| {
+        match snapshot.repo.change_versions(snapshot.comparison, change) {
+            Ok(versions) => {
                 let key = snapshot.row_key(change);
-                load_versions(snapshot.repo, versions, key, &options.limits)
-            });
-        match loaded {
-            Ok(file) => files.push((index, file)),
-            Err(error) => failures.push((index, error)),
+                resolved.push((index, versions, key));
+            }
+            Err(error) => failures.push((index, describe(error))),
+        }
+    }
+    let mut files = Vec::new();
+    if !options.is_cancelled() && !resolved.is_empty() {
+        let pairs: Vec<gitto_core::VersionPair> = resolved
+            .iter()
+            .map(|(_, versions, _)| versions.pair.clone())
+            .collect();
+        let views = snapshot.repo.file_views(&pairs, &options.limits);
+        for ((index, versions, key), view) in resolved.into_iter().zip(views) {
+            match view {
+                Ok(view) => match finish_loaded_file(snapshot.repo, versions, key, view) {
+                    Ok(file) => files.push((index, file)),
+                    Err(error) => failures.push((index, error)),
+                },
+                Err(error) => failures.push((index, describe(error))),
+            }
         }
     }
     (files, failures)
@@ -844,6 +858,16 @@ fn load_versions(
     limits: &ReadLimits,
 ) -> Result<LoadedFile, String> {
     let view = repo.file_view(&versions.pair, limits).map_err(describe)?;
+    finish_loaded_file(repo, versions, key, view)
+}
+
+/// Builds the diff and read identity of an already-read pair of versions.
+fn finish_loaded_file(
+    repo: &Repository,
+    versions: FileVersions,
+    key: ReadKey,
+    view: FileView,
+) -> Result<LoadedFile, String> {
     let diff = line_diff(&view.old, &view.new, DiffOptions::default());
     let stamp = ReadStamp {
         old: repo.side_stamp(&view.old),

@@ -583,6 +583,112 @@ fn empty_and_absent_are_distinct() {
 }
 
 #[test]
+fn batched_views_match_single_views_across_kinds_and_limit_bands() {
+    let repo = TestRepo::new();
+    repo.write("text.txt", "one\ntwo\n");
+    repo.write("bin.dat", [0u8, 1, 2, 3]);
+    repo.write("bigtext.txt", "0123456789abcdef");
+    repo.write("bigbin.dat", [0u8; 30]);
+    repo.commit_all("initial");
+    repo.write("text.txt", "one\nTWO\n");
+    repo.write("bin.dat", [0u8, 9, 9]);
+    #[cfg(unix)]
+    repo.symlink("link", Path::new("text.txt"));
+    repo.commit_all("second");
+
+    let repository = repo.open();
+    let paths = ["text.txt", "bin.dat", "bigtext.txt", "bigbin.dat"];
+    let mut pairs: Vec<gitto_core::VersionPair> = paths
+        .iter()
+        .map(|path| gitto_core::VersionPair {
+            old: VersionRef::Commit {
+                commit: repo.oid("HEAD^"),
+                path: gitto_core::RepoPath::parse(path.as_bytes()).unwrap(),
+            },
+            new: VersionRef::Commit {
+                commit: repo.oid("HEAD"),
+                path: gitto_core::RepoPath::parse(path.as_bytes()).unwrap(),
+            },
+        })
+        .collect();
+    pairs.push(gitto_core::VersionPair {
+        old: VersionRef::Commit {
+            commit: repo.oid("HEAD^"),
+            path: gitto_core::RepoPath::parse(b"text.txt").unwrap(),
+        },
+        new: VersionRef::Worktree {
+            path: gitto_core::RepoPath::parse(b"text.txt").unwrap(),
+        },
+    });
+    pairs.push(gitto_core::VersionPair {
+        old: VersionRef::Empty {
+            path: gitto_core::RepoPath::parse(b"absent.txt").unwrap(),
+        },
+        new: VersionRef::Commit {
+            commit: repo.oid("HEAD"),
+            path: gitto_core::RepoPath::parse(b"absent.txt").unwrap(),
+        },
+    });
+    #[cfg(unix)]
+    pairs.push(gitto_core::VersionPair {
+        old: VersionRef::Empty {
+            path: gitto_core::RepoPath::parse(b"link").unwrap(),
+        },
+        new: VersionRef::Commit {
+            commit: repo.oid("HEAD"),
+            path: gitto_core::RepoPath::parse(b"link").unwrap(),
+        },
+    });
+    // Default limits and a tight limit set forcing every size band.
+    for limits in [
+        ReadLimits::default(),
+        ReadLimits {
+            max_text_bytes: 10,
+            max_raw_bytes: 20,
+            binary_probe: 4,
+        },
+    ] {
+        let singles: Vec<_> = pairs
+            .iter()
+            .map(|pair| repository.file_view(pair, &limits).unwrap())
+            .collect();
+        let batched: Vec<_> = repository
+            .file_views(&pairs, &limits)
+            .into_iter()
+            .map(|view| view.unwrap())
+            .collect();
+        assert_eq!(batched, singles, "batched views equal per-pair views");
+        // A second pass reuses a fresh batch child over the same pairs.
+        let again: Vec<_> = repository
+            .file_views(&pairs, &limits)
+            .into_iter()
+            .map(|view| view.unwrap())
+            .collect();
+        assert_eq!(again, singles);
+    }
+
+    // A locally missing object is unreadable in batch reads too.
+    let blob = repo.run(&["rev-parse", "HEAD:text.txt"]).trim().to_owned();
+    let object_path = Path::new(repo.path())
+        .join(".git/objects")
+        .join(&blob[..2])
+        .join(&blob[2..]);
+    std::fs::remove_file(&object_path).expect("remove loose object");
+    let limits = ReadLimits::default();
+    let pair = &pairs[0];
+    let single = repository.file_view(pair, &limits).unwrap();
+    let batched = repository.file_views(std::slice::from_ref(pair), &limits);
+    let batched = batched.into_iter().next().unwrap().unwrap();
+    assert_eq!(batched, single);
+    assert!(matches!(
+        batched.new.state,
+        ContentState::Unreadable {
+            failure: ReadFailure::ObjectMissing
+        }
+    ));
+}
+
+#[test]
 fn default_limits_are_published() {
     assert_eq!(DEFAULT_MAX_TEXT_BYTES, 4 * 1024 * 1024);
     assert_eq!(DEFAULT_MAX_RAW_BYTES, 16 * 1024 * 1024);
