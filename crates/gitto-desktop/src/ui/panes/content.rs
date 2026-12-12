@@ -227,8 +227,9 @@ fn showing_diff(state: &State) -> bool {
     }
 }
 
-/// The unified/split toggle floating at the content's bottom-right while
-/// a text diff shows (`docs/spec.md:57`). Line wrapping lives in Settings.
+/// The Unified/Split switch floating at the content's bottom-right while
+/// a text diff shows: both layouts side by side, the active one
+/// highlighted (`docs/spec.md:57`). Line wrapping lives in Settings.
 fn diff_tools(state: &State, p: &Palette) -> Option<El> {
     if !showing_diff(state) {
         return None;
@@ -236,39 +237,68 @@ fn diff_tools(state: &State, p: &Palette) -> Option<El> {
     let split = state.settings.diff_layout == DiffLayout::Split;
     Some(
         row()
-            .key("diff-tools-layout")
+            .key("diff-tools")
             .pin(None, None, Some(12.0), Some(12.0))
-            .h(30.0)
-            .px(10.0)
-            .center_y()
+            .gap(2.0)
+            .padding(3.0)
             .radius(8.0)
             .fill(p.menu)
             .backdrop_blur(12.0)
             .border(1.0, p.border)
             .shadow(6.0, 12.0, Color::BLACK.alpha(0.20))
-            .focusable(true)
-            .role("button")
-            .label("Switch diff layout")
-            .help(if split {
-                "Switch to unified diff"
-            } else {
-                "Switch to split diff"
-            })
-            .hover_fill(p.selection)
-            .on_press(move |s: &mut State| {
-                s.settings.diff_layout = if split {
-                    DiffLayout::Unified
-                } else {
-                    DiffLayout::Split
-                };
-                s.save_settings();
-            })
-            .child(
-                text(if split { "Split" } else { "Unified" })
-                    .font(small(state))
-                    .color(p.text),
-            ),
+            .child(layout_segment(
+                state,
+                p,
+                "diff-tools-unified",
+                "Unified",
+                DiffLayout::Unified,
+                !split,
+            ))
+            .child(layout_segment(
+                state,
+                p,
+                "diff-tools-split",
+                "Split",
+                DiffLayout::Split,
+                split,
+            )),
     )
+}
+
+/// One side of the floating Unified/Split switch.
+fn layout_segment(
+    state: &State,
+    p: &Palette,
+    key: &str,
+    label: &str,
+    layout: DiffLayout,
+    active: bool,
+) -> El {
+    row()
+        .key(key.to_owned())
+        .h(24.0)
+        .px(8.0)
+        .center_y()
+        .radius(5.0)
+        .focusable(true)
+        .role("button")
+        .label(format!("Show {label} diff"))
+        .checked(active)
+        .fill(if active {
+            p.selection
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(p.selection)
+        .on_press(move |s: &mut State| {
+            s.settings.diff_layout = layout;
+            s.save_settings();
+        })
+        .child(text(label.to_owned()).font(small(state)).color(if active {
+            p.accent
+        } else {
+            p.text
+        }))
 }
 
 fn content_body(state: &State, p: &Palette, mode: SourceMode) -> El {

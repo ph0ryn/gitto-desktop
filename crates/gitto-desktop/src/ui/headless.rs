@@ -458,23 +458,31 @@ fn the_mode_button_and_floating_diff_tools_switch_the_content() {
     assert!(rt.find("segment-file").is_none());
     assert!(rt.find("mode-diff").is_some());
     assert!(rt.find("mode-file").is_none());
-    // Only the unified/split toggle floats over the diff; wrap lives in
-    // Settings, and neither switch stays in the status bar.
-    assert!(rt.find("diff-tools-layout").is_some());
+    // Only the Unified/Split switch floats over the diff, both layouts
+    // shown side by side; wrap lives in Settings, and neither switch
+    // stays in the status bar.
+    assert!(rt.find("diff-tools-unified").is_some());
+    assert!(rt.find("diff-tools-split").is_some());
     assert!(rt.find("diff-tools-wrap").is_none());
     assert!(rt.find("diff-layout").is_none());
     assert!(rt.find("wrap-lines").is_none());
-    let (tools, _) = rt.presented("diff-tools-layout").unwrap();
+    let (tools, _) = rt.presented("diff-tools").unwrap();
     assert!(
         tools[1] + tools[3] > 700.0,
-        "the toggle hugs the bottom of the content: {tools:?}"
+        "the switch hugs the bottom of the content: {tools:?}"
     );
 
-    let (x, y) = rt.find("diff-tools-layout").expect("the layout toggle");
+    let (x, y) = rt.find("diff-tools-split").expect("the Split segment");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.settings.diff_layout, DiffLayout::Split);
+
+    let (x, y) = rt.find("diff-tools-unified").expect("the Unified segment");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.settings.diff_layout, DiffLayout::Unified);
 
     let (x, y) = rt.find("mode-diff").expect("the Diff button");
     rt.pointer_down(x, y);
@@ -485,8 +493,8 @@ fn the_mode_button_and_floating_diff_tools_switch_the_content() {
         SourceMode::File
     );
     assert!(
-        rt.find("diff-tools-layout").is_none(),
-        "the toggle leaves with the diff"
+        rt.find("diff-tools-unified").is_none(),
+        "the switch leaves with the diff"
     );
     assert!(
         rt.find("mode-diff").is_some(),
