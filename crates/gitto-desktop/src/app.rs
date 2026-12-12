@@ -682,6 +682,10 @@ impl State {
                             tab.rechecking = false;
                             tab.failure = Some(error.clone());
                         }
+                        // A failed read never marks what it could not show
+                        // (`docs/spec.md:67-70`).
+                        self.mark_reads = false;
+                        self.mark_on_load = false;
                         self.status.rechecking = false;
                         self.status.failure = Some(error);
                     }
