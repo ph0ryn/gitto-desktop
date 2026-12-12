@@ -872,3 +872,42 @@ fn dragging_a_tab_past_its_neighbour_reorders_the_strip() {
         "the dragged tab moved past its neighbour"
     );
 }
+
+#[test]
+fn tree_rows_carry_each_files_change_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("a.txt"), "one\n").unwrap();
+    std::fs::write(root.join("c.txt"), "gone\n").unwrap();
+    git(root, &["init", "-q"]);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "first"]);
+    std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+    std::fs::remove_file(root.join("c.txt")).unwrap();
+    std::fs::write(root.join("b.txt"), "new\n").unwrap();
+    std::fs::write(root.join("d.txt"), "staged\n").unwrap();
+    git(root, &["add", "d.txt"]);
+    let view = crate::load::load_view(
+        1,
+        root.to_path_buf(),
+        ViewRequest::WorkingTree,
+        None,
+        crate::load::ReadContext::default(),
+    )
+    .unwrap();
+    let mut state = State::new(Prefs::memory(), Arc::new(Shared::default()), None);
+    let id = state.tabs.open(
+        1,
+        root.to_path_buf(),
+        "repo".into(),
+        ViewPoint::diff(ViewRequest::WorkingTree),
+    );
+    state.views.insert(id, crate::app::TabData::loaded(view));
+    let rows = state.tree_rows();
+    let status = |name: &str| rows.iter().find(|r| r.name == name).map(|r| r.status);
+    use gitto_core::ChangeStatus as S;
+    assert_eq!(status("a.txt"), Some(Some(S::Modified)));
+    assert_eq!(status("b.txt"), Some(Some(S::Untracked)));
+    assert_eq!(status("c.txt"), Some(Some(S::Deleted)));
+    assert_eq!(status("d.txt"), Some(Some(S::Added)));
+}

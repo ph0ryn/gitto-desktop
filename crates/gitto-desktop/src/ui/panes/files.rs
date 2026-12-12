@@ -1,6 +1,7 @@
 //! The File Tree pane.
 
-use rune::{El, ScrollSpec, col, el, icon, row, text};
+use gitto_core::ChangeStatus;
+use rune::{Color, El, ScrollSpec, col, el, icon, row, text};
 use rune_kit::glyphs as g;
 
 use crate::app::{State, TreeRow};
@@ -145,7 +146,7 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow) -> El {
             } else {
                 ui_font(state)
             })
-            .color(if entry.changed {
+            .color(if entry.status.is_some() {
                 p.text
             } else {
                 p.text.alpha(0.85)
@@ -153,10 +154,33 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow) -> El {
             .truncate()
             .grow(1.0),
     );
-    if entry.changed {
-        item = item.child(el().size(6., 6.).radius(3.).fill(p.accent));
+    if let Some(status) = entry.status {
+        item = item.child(
+            el().size(6., 6.)
+                .radius(3.)
+                .fill(status_dot_color(status, p)),
+        );
     }
     item
+}
+
+/// The status dot's colour for one change kind.
+///
+/// Every colour is a palette token the app already uses for that kind:
+/// `addition`/`deletion` are the +N/−N stat colours of the Changes pane,
+/// `muted` is the colour the diff view gives a Renamed/Copied status label,
+/// and `accent` is the modified colour the dot had for every kind before.
+/// Conflicted has no token of its own; it reuses `deletion`, the palette's
+/// danger colour for failures, as the state that needs attention. A
+/// type-only change is a modification of the file itself, so it keeps
+/// `accent` like `Modified`.
+pub(in crate::ui) fn status_dot_color(status: ChangeStatus, p: &Palette) -> Color {
+    match status {
+        ChangeStatus::Added | ChangeStatus::Untracked => p.addition,
+        ChangeStatus::Deleted | ChangeStatus::Conflicted => p.deletion,
+        ChangeStatus::Renamed | ChangeStatus::Copied => p.muted,
+        ChangeStatus::Modified | ChangeStatus::TypeChanged => p.accent,
+    }
 }
 
 const TREE_ROW: f32 = 28.0;

@@ -13,8 +13,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gitto_core::browse::search::{SearchRequest, SearchResults, SearchScope};
 use gitto_core::browse::tree::{NodeKind, TreeNode};
 use gitto_core::{
-    CompareMode, CompareSpec, Endpoint, FileChange, HistoryPage, ReadLimits, RepoPath, Repository,
-    ViewRequest, WatchEvent, WatchOptions, Watcher,
+    ChangeMark, ChangeStatus, CompareMode, CompareSpec, Endpoint, FileChange, HistoryPage,
+    ReadLimits, RepoPath, Repository, ViewRequest, WatchEvent, WatchOptions, Watcher,
 };
 use rune::prefs::Prefs;
 use rune::{KeyEvent, TextEdit, Tx, Waker};
@@ -3471,8 +3471,28 @@ pub struct TreeRow {
     pub name: String,
     pub depth: usize,
     pub is_dir: bool,
-    pub changed: bool,
+    /// The change kind the row's status dot takes its colour from, if the
+    /// path changed at all. See `mark_status` for how a mark that carries
+    /// several kinds (staged and unstaged, or a whole folder) reduces to one.
+    pub status: Option<ChangeStatus>,
     pub unread: bool,
+}
+
+/// The one status a tree row's dot shows for a node's mark.
+///
+/// A mark can hold a staged and an unstaged status at once (a file staged
+/// then edited again), and a folder's mark merges its descendants'
+/// (`gitto-core` keeps the first status seen in each slot). The dot shows,
+/// in order: a conflict, then the unstaged status — index against disk, the
+/// side the tree itself displays — then the staged one. `None` exactly when
+/// the mark is not changed, so who shows a dot is unchanged.
+fn mark_status(mark: Option<&ChangeMark>) -> Option<ChangeStatus> {
+    let mark = mark?;
+    if mark.conflicted {
+        Some(ChangeStatus::Conflicted)
+    } else {
+        mark.unstaged.or(mark.staged)
+    }
 }
 
 fn folders_first(nodes: &[TreeNode]) -> impl Iterator<Item = &TreeNode> {
@@ -3503,7 +3523,7 @@ fn push_tree(
             name: node.name.clone(),
             depth,
             is_dir,
-            changed: node.mark.as_ref().is_some_and(|mark| mark.is_changed()),
+            status: mark_status(node.mark.as_ref()),
             unread: subtree_unread(node, state),
         });
         if open {
@@ -3520,7 +3540,7 @@ fn push_tree(
             name: node.name.clone(),
             depth,
             is_dir,
-            changed: node.mark.as_ref().is_some_and(|mark| mark.is_changed()),
+            status: mark_status(node.mark.as_ref()),
             unread: state.tree_unread(&node.path),
         });
     }
@@ -4710,6 +4730,62 @@ mod tests {
         assert_eq!(format_time(0), "1970-01-01 00:00");
         assert_eq!(format_time(1_704_067_200), "2024-01-01 00:00");
         assert_eq!(format_time(1_704_067_200 + 3_661), "2024-01-01 01:01");
+    }
+
+    #[test]
+    fn a_mark_reduces_to_one_dot_status_by_precedence() {
+        let mark = |staged, unstaged, conflicted| ChangeMark {
+            staged,
+            unstaged,
+            conflicted,
+        };
+        // No mark, or an empty one, is exactly "not changed".
+        assert_eq!(mark_status(None), None);
+        assert_eq!(mark_status(Some(&mark(None, None, false))), None);
+        // Conflict outranks both slots; unstaged outranks staged.
+        assert_eq!(
+            mark_status(Some(&mark(
+                Some(ChangeStatus::Added),
+                Some(ChangeStatus::Modified),
+                true
+            ))),
+            Some(ChangeStatus::Conflicted)
+        );
+        assert_eq!(
+            mark_status(Some(&mark(
+                Some(ChangeStatus::Added),
+                Some(ChangeStatus::Deleted),
+                false
+            ))),
+            Some(ChangeStatus::Deleted)
+        );
+        assert_eq!(
+            mark_status(Some(&mark(Some(ChangeStatus::Added), None, false))),
+            Some(ChangeStatus::Added)
+        );
+        assert_eq!(
+            mark_status(Some(&mark(None, Some(ChangeStatus::Untracked), false))),
+            Some(ChangeStatus::Untracked)
+        );
+        // The reduction must not change who counts as changed.
+        let kinds = [
+            None,
+            Some(ChangeStatus::Added),
+            Some(ChangeStatus::Deleted),
+            Some(ChangeStatus::Modified),
+        ];
+        for staged in kinds {
+            for unstaged in kinds {
+                for conflicted in [false, true] {
+                    let m = mark(staged, unstaged, conflicted);
+                    assert_eq!(
+                        mark_status(Some(&m)).is_some(),
+                        m.is_changed(),
+                        "mark {m:?} changed who shows a dot"
+                    );
+                }
+            }
+        }
     }
 
     fn repo_named(name: &str) -> tempfile::TempDir {

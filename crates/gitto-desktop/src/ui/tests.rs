@@ -1,9 +1,11 @@
 use rune::Color;
 
 use super::panes::commits::relative_time;
+use super::panes::files::status_dot_color;
 use super::theme::palette;
 use crate::settings::Settings;
 use crate::settings::ThemeChoice;
+use gitto_core::ChangeStatus;
 
 #[test]
 fn palettes_follow_the_theme_and_transparency_choice() {
@@ -36,4 +38,23 @@ fn relative_times_read_as_durations() {
     assert_eq!(relative_time(now - 120), "2m");
     assert_eq!(relative_time(now - 7200), "2h");
     assert_eq!(relative_time(now - 172_800), "2d");
+}
+
+#[test]
+fn file_tree_dots_reuse_the_palette_tokens_for_each_kind() {
+    use ChangeStatus as S;
+    for system_dark in [false, true] {
+        let p = palette(&Settings::default(), system_dark, false);
+        // Added/untracked reuse the "+N" addition colour, deleted the "−N"
+        // deletion colour, renamed/copied the muted diff-status colour, and
+        // modified keeps the accent the dot had for every kind before.
+        assert_eq!(status_dot_color(S::Added, &p), p.addition);
+        assert_eq!(status_dot_color(S::Untracked, &p), p.addition);
+        assert_eq!(status_dot_color(S::Deleted, &p), p.deletion);
+        assert_eq!(status_dot_color(S::Renamed, &p), p.muted);
+        assert_eq!(status_dot_color(S::Copied, &p), p.muted);
+        assert_eq!(status_dot_color(S::Modified, &p), p.accent);
+        assert_eq!(status_dot_color(S::TypeChanged, &p), p.accent);
+        assert_eq!(status_dot_color(S::Conflicted, &p), p.deletion);
+    }
 }
