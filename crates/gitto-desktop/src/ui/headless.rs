@@ -894,6 +894,51 @@ fn the_search_query_keeps_the_h32_field_its_top_padding_was_measured_for() {
 }
 
 #[test]
+fn the_other_overlay_queries_keep_the_fields_their_top_padding_was_measured_for() {
+    // The 8pt top padding in `new_tab_panel` was measured for this h32
+    // field at the default 13pt UI font (the same baseline offset as
+    // the search query); changing the height without it would
+    // re-shift the glyphs to the top of the box.
+    let rt = overlay_runtime(State::open_new_tab_overlay);
+    let (field, _) = rt.presented("new-tab-query").expect("the new tab query");
+    assert!(
+        (field[3] - 32.).abs() < 1.,
+        "new-tab-query keeps the h32 field: {field:?}"
+    );
+    // The 8pt top padding in `revisions_panel` was measured for this
+    // h32 field at the default 13pt UI font.
+    let rt = overlay_runtime(State::open_revisions);
+    let (field, _) = rt.presented("revision-query").expect("the revision query");
+    assert!(
+        (field[3] - 32.).abs() < 1. && (field[2] - 520.).abs() < 1.,
+        "revision-query keeps the h32/520 field: {field:?}"
+    );
+    // The 6pt top padding in `compare_side` was measured for these
+    // h28 small-font fields.
+    let (mut state, _id, _dir) = loaded_state(false, false);
+    state.open_compare();
+    state.compare_set_kind(true, crate::app::CompareKind::Branch);
+    state.compare_set_kind(false, crate::app::CompareKind::Branch);
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200.0, 800.0),
+        Env {
+            system_dark: false,
+            scale: 2.0,
+        },
+    );
+    rt.frame(0.0);
+    for key in ["compare-from-name", "compare-to-name"] {
+        let (field, _) = rt.presented(key).unwrap_or_else(|| panic!("{key} draws"));
+        assert!(
+            (field[3] - 28.).abs() < 1.,
+            "{key} keeps the h28 field: {field:?}"
+        );
+    }
+}
+
+#[test]
 fn the_mode_button_and_floating_diff_tools_switch_the_content() {
     // A single file is open: the Diff button belongs to that file's view.
     let (state, _id, _dir) = loaded_state(false, true);

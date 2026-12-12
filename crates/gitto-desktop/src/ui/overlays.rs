@@ -117,6 +117,10 @@ fn new_tab_panel(state: &State, p: &Palette, query: &rune::TextEdit) -> El {
                     .autofocus()
                     .label("Search repositories")
                     .placeholder("Search repositories", p.muted)
+                    // Centre the glyphs in the h32 field, as the search
+                    // query does: same UI font and height, measured at
+                    // the same baseline offset from the field centre.
+                    .pt(8.)
                     .color(p.text)
                     .grow(1.)
                     .min_w(0.)
@@ -234,6 +238,10 @@ fn revisions_panel(state: &State, p: &Palette, picker: &crate::app::RevisionPick
     let input = rune::text_input(&picker.query, ui_font(state))
         .key("revision-query")
         .autofocus()
+        // Centre the glyphs in the h32 field, as the search query
+        // does: same UI font and height, measured at the same
+        // baseline offset from the field centre.
+        .pt(8.)
         .w_full()
         .h(32.)
         .px(8.)
@@ -491,6 +499,10 @@ fn compare_side(state: &State, p: &Palette, from: bool, side: &CompareSide) -> E
                 })
                 .label(placeholder)
                 .placeholder(placeholder, p.muted)
+                // Centre the glyphs in the h28 small-font field
+                // (measured ~6pt above centre before this, where the
+                // h30 pane filters need 7pt).
+                .pt(6.)
                 .color(p.text)
                 .w_full()
                 .h(28.0)
