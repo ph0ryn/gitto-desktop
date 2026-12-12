@@ -458,27 +458,23 @@ fn the_mode_button_and_floating_diff_tools_switch_the_content() {
     assert!(rt.find("segment-file").is_none());
     assert!(rt.find("mode-diff").is_some());
     assert!(rt.find("mode-file").is_none());
-    // The layout and wrap switches float over the diff, not in the status bar.
-    assert!(rt.find("diff-tools").is_some());
+    // Only the unified/split toggle floats over the diff; wrap lives in
+    // Settings, and neither switch stays in the status bar.
+    assert!(rt.find("diff-tools-layout").is_some());
+    assert!(rt.find("diff-tools-wrap").is_none());
     assert!(rt.find("diff-layout").is_none());
     assert!(rt.find("wrap-lines").is_none());
-    let (tools, _) = rt.presented("diff-tools").unwrap();
+    let (tools, _) = rt.presented("diff-tools-layout").unwrap();
     assert!(
         tools[1] + tools[3] > 700.0,
-        "the tools hug the bottom of the content: {tools:?}"
+        "the toggle hugs the bottom of the content: {tools:?}"
     );
 
-    let (x, y) = rt.find("diff-tools-layout").expect("the layout switch");
+    let (x, y) = rt.find("diff-tools-layout").expect("the layout toggle");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.settings.diff_layout, DiffLayout::Split);
-
-    let (x, y) = rt.find("diff-tools-wrap").expect("the wrap switch");
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    rt.frame(1.0 / 60.0);
-    assert!(rt.state.settings.wrap);
 
     let (x, y) = rt.find("mode-diff").expect("the Diff button");
     rt.pointer_down(x, y);
@@ -489,8 +485,8 @@ fn the_mode_button_and_floating_diff_tools_switch_the_content() {
         SourceMode::File
     );
     assert!(
-        rt.find("diff-tools").is_none(),
-        "the tools leave with the diff"
+        rt.find("diff-tools-layout").is_none(),
+        "the toggle leaves with the diff"
     );
     assert!(
         rt.find("mode-diff").is_some(),

@@ -227,78 +227,47 @@ fn showing_diff(state: &State) -> bool {
     }
 }
 
-/// The diff display switches floating at the content's bottom-right:
-/// the unified/split layout and line wrapping (`docs/spec.md:57`).
+/// The unified/split toggle floating at the content's bottom-right while
+/// a text diff shows (`docs/spec.md:57`). Line wrapping lives in Settings.
 fn diff_tools(state: &State, p: &Palette) -> Option<El> {
     if !showing_diff(state) {
         return None;
     }
     let split = state.settings.diff_layout == DiffLayout::Split;
-    let layout = row()
-        .key("diff-tools-layout")
-        .h(24.0)
-        .px(8.0)
-        .center_y()
-        .radius(5.0)
-        .focusable(true)
-        .role("button")
-        .label("Switch diff layout")
-        .help(if split {
-            "Switch to unified diff"
-        } else {
-            "Switch to split diff"
-        })
-        .hover_fill(p.selection)
-        .on_press(move |s: &mut State| {
-            s.settings.diff_layout = if split {
-                DiffLayout::Unified
-            } else {
-                DiffLayout::Split
-            };
-            s.save_settings();
-        })
-        .child(
-            text(if split { "Split" } else { "Unified" })
-                .font(small(state))
-                .color(p.text),
-        );
-    let wrap = state.settings.wrap;
-    let wrap_button = row()
-        .key("diff-tools-wrap")
-        .h(24.0)
-        .px(8.0)
-        .center_y()
-        .radius(5.0)
-        .focusable(true)
-        .role("button")
-        .label("Wrap lines")
-        .checked(wrap)
-        .help("Toggle line wrapping")
-        .fill(if wrap {
-            p.selection
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover_fill(p.selection)
-        .on_press(|s: &mut State| s.toggle_wrap())
-        .child(
-            text("Wrap")
-                .font(small(state))
-                .color(if wrap { p.accent } else { p.text }),
-        );
     Some(
         row()
-            .key("diff-tools")
+            .key("diff-tools-layout")
             .pin(None, None, Some(12.0), Some(12.0))
-            .gap(2.0)
-            .padding(3.0)
+            .h(30.0)
+            .px(10.0)
+            .center_y()
             .radius(8.0)
             .fill(p.menu)
             .backdrop_blur(12.0)
             .border(1.0, p.border)
             .shadow(6.0, 12.0, Color::BLACK.alpha(0.20))
-            .child(layout)
-            .child(wrap_button),
+            .focusable(true)
+            .role("button")
+            .label("Switch diff layout")
+            .help(if split {
+                "Switch to unified diff"
+            } else {
+                "Switch to split diff"
+            })
+            .hover_fill(p.selection)
+            .on_press(move |s: &mut State| {
+                s.settings.diff_layout = if split {
+                    DiffLayout::Unified
+                } else {
+                    DiffLayout::Split
+                };
+                s.save_settings();
+            })
+            .child(
+                text(if split { "Split" } else { "Unified" })
+                    .font(small(state))
+                    .color(p.text),
+            ),
     )
 }
 
