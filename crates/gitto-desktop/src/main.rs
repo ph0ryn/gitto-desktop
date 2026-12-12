@@ -107,5 +107,11 @@ fn main() {
         ..AppSpec::without_init("gitto", (1470.0, 900.0), ui::view)
     };
     let application = App::new(spec).with_state(state).transparent(true);
+    // macOS only: Rune centres the native traffic lights in this titlebar
+    // band unless it places them (see `ui::base_titlebar`), and the view
+    // re-places them per tab placement. Other platforms keep their native
+    // frame, which already positions its own controls.
+    #[cfg(target_os = "macos")]
+    let application = application.titlebar(ui::base_titlebar());
     application.run();
 }

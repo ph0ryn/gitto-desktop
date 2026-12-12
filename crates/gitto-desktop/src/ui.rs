@@ -3,7 +3,8 @@
 use rune::{Cx, El, SystemMaterial, col, el};
 
 use crate::app::State;
-use chrome::{start_screen, tab_context_menu, titlebar};
+use crate::settings::TabPlacement;
+use chrome::{start_screen, tab_context_menu, titlebar, window_titlebar};
 use overlays::overlay;
 use status::{status_bar, toast_stack};
 use theme::palette;
@@ -25,8 +26,16 @@ mod tests;
 
 pub use theme::Palette;
 
+/// The titlebar the window opens with, before the view sets its own: tabs on
+/// top, the default placement.
+pub fn base_titlebar() -> rune::Titlebar {
+    window_titlebar(true)
+}
+
 /// The window view.
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
+    let tabs_on_top = state.settings.tab_placement == TabPlacement::Top && !state.tabs.is_empty();
+    cx.set_titlebar(window_titlebar(tabs_on_top));
     let opaque = cx.system_reduced_transparency();
     let p = palette(&state.settings, cx.system_dark(), opaque);
     let root =

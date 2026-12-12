@@ -233,6 +233,7 @@ pub(super) fn titlebar(state: &State, p: &Palette, viewport: Option<f32>) -> El 
             .pt(TITLEBAR - TAB_HEIGHT)
             .shrink()
             .center_y()
+            .window_drag()
             .child(strip);
         // The strip clips its scroll content at either end.
         if tabs.first().map(|t| t.id) == state.tabs.active() {
@@ -293,6 +294,26 @@ fn traffic_light_space() -> El {
     el().key("traffic-lights").w(78.0).h_full().window_drag()
 }
 
+/// Leading inset of the close button, in points: the same leading margin
+/// Rune centres the traffic lights with when a titlebar does not place them.
+const TRAFFIC_LIGHT_X: f32 = 16.0;
+
+/// The titlebar the window draws over ours (`App::titlebar` at launch, then
+/// `Cx::set_titlebar` from the view), placing the native traffic lights on
+/// the centreline of what sits beside them: the tab row when tabs are on
+/// top, where the row is flush with the bar's bottom edge, otherwise the
+/// title bar itself. Left at AppKit's default spot the buttons would sit
+/// 9 pt above the tab row's centreline (5 pt above the bar's).
+pub(super) fn window_titlebar(tabs_on_top: bool) -> rune::Titlebar {
+    let centre = if tabs_on_top {
+        TITLEBAR - TAB_HEIGHT + TAB_HEIGHT / 2.0
+    } else {
+        TITLEBAR / 2.0
+    };
+    rune::Titlebar::new(TITLEBAR)
+        .traffic_lights(TRAFFIC_LIGHT_X, centre - rune::Chrome::TRAFFIC_LIGHT / 2.0)
+}
+
 fn revision_picker(state: &State, p: &Palette) -> El {
     let label = if matches!(
         state.tabs.active_tab().map(|tab| &tab.point().request),
@@ -330,7 +351,7 @@ fn revision_picker(state: &State, p: &Palette) -> El {
         .child(icon(&g::CHEVRON_DOWN, 14.).color(p.muted))
 }
 
-const TAB_HEIGHT: f32 = 34.;
+pub(super) const TAB_HEIGHT: f32 = 34.;
 
 const FLARE: f32 = 8.;
 
