@@ -1762,3 +1762,36 @@ fn repository_actions_do_not_activate_the_row() {
     }
     assert!(rt.state.registry.get(1).is_none());
 }
+
+#[test]
+fn visible_pins_are_centered_on_the_window_and_show_longer_names() {
+    for (width, count) in [(1200., 1), (1200., 2), (960., 2)] {
+        let mut state = state_with_tabs();
+        for id in 1..=count {
+            state.registry.get_mut(id).unwrap().name = "long-repository-name".into();
+            state.toggle_pin(id);
+        }
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (width, 800.),
+            Env {
+                system_dark: false,
+                scale: 2.,
+            },
+        );
+        for _ in 0..30 {
+            rt.frame(1. / 60.);
+        }
+        let (first, _) = rt.presented("t-1").unwrap();
+        let (last, _) = rt.presented(&format!("t-{count}")).unwrap();
+        let center = (first[0] + last[0] + last[2]) / 2.;
+        assert!(
+            (center - width / 2.).abs() < 1.,
+            "width {width}, center {center}, {first:?} {last:?}"
+        );
+        assert!(first[2] >= 140., "{first:?}");
+        let (branch, _) = rt.presented("branch-open").unwrap();
+        assert!(branch[0] + branch[2] < first[0]);
+    }
+}

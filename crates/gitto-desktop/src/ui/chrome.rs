@@ -84,7 +84,7 @@ fn picker(
         )
 }
 
-pub(super) fn titlebar(state: &State, p: &Palette, available: Option<f32>) -> El {
+pub(super) fn titlebar(state: &State, p: &Palette, left_width: Option<f32>) -> El {
     let active = state.tabs.active_tab();
     let mut bar = row()
         .key("titlebar")
@@ -93,10 +93,15 @@ pub(super) fn titlebar(state: &State, p: &Palette, available: Option<f32>) -> El
         .px(10.)
         .gap(4.)
         .center_y()
-        .fill(p.titlebar)
+        .fill(p.titlebar);
+    let mut left = row()
+        .key("header-left")
+        .h_full()
+        .center_y()
+        .gap(4.)
         .child(traffic_light_space());
     let repo = active.map_or("Repositories", |tab| tab.title.as_str());
-    bar = bar
+    left = left
         .child(picker("tab-new", repo, &g::FOLDER, state, p).on_press(State::open_new_tab_overlay));
     if let Some(tab) = active {
         let revision = match &tab.point().request {
@@ -107,22 +112,16 @@ pub(super) fn titlebar(state: &State, p: &Palette, available: Option<f32>) -> El
                 None => "…".to_owned(),
             },
         };
-        bar = bar.child(
+        left = left.child(
             picker("branch-open", &revision, &BRANCH, state, p).on_press(State::open_revisions),
         );
     }
-    let mut pins = row()
-        .key("pins")
-        .grow(1.)
-        .min_w(0.)
-        .h_full()
-        .gap(4.)
-        .center();
-    // Leave two drag handles beside the strip. Before the first layout
-    // reserve the maximum width of the other header controls.
-    const PIN_WIDTH: f32 = 112.;
-    let capacity = ((available.unwrap_or(state.window_width - 600.) - 40.) / PIN_WIDTH) as usize;
-    pins = pins.child(drag_space("drag-left"));
+    // Both sides get the same space, including the inset and drag handle.
+    // The traffic lights and pickers are wider than the right toolbar.
+    const PIN_WIDTH: f32 = 152.;
+    let side = left_width.unwrap_or(426.) + 30.;
+    let capacity = ((state.window_width - 2. * side) / PIN_WIDTH) as usize;
+    let mut right = row().gap(4.).center_y().h_full();
     let entries = state
         .registry
         .entries()
@@ -131,6 +130,8 @@ pub(super) fn titlebar(state: &State, p: &Palette, available: Option<f32>) -> El
         .take(capacity);
     let count = entries.clone().count();
     if count > 0 {
+        let wing = || row().w(0.).min_w(0.).grow(1.).h_full().center_y();
+        bar = bar.child(wing().child(left).child(drag_space("drag-left")));
         let selected = active.map(|tab| tab.registration.to_string());
         let width = count as f32 * PIN_WIDTH;
         let strip = TabStrip::new("pinned-tabs", TabOrientation::Horizontal)
@@ -157,11 +158,13 @@ pub(super) fn titlebar(state: &State, p: &Palette, available: Option<f32>) -> El
                     })
             }))
             .build(&neutral_kit(p));
-        pins = pins.child(el().w(width).h(28.).child(strip));
+        bar = bar.child(el().w(width).h(28.).child(strip));
+        right = wing().gap(4.).child(drag_space("drag-right"));
+    } else {
+        bar = bar.child(left).child(drag_space("drag-left"));
     }
-    bar = bar.child(pins.child(drag_space("drag-right")));
     if active.is_some() {
-        bar = bar
+        right = right
             .child(
                 text_button("compare-open", "Compare", p)
                     .w(76.)
@@ -173,7 +176,9 @@ pub(super) fn titlebar(state: &State, p: &Palette, available: Option<f32>) -> El
                     .on_press(State::open_search),
             );
     }
-    bar.child(tool("settings", "Settings", &SETTINGS_ICON, p).on_press(State::open_settings))
+    bar.child(
+        right.child(tool("settings", "Settings", &SETTINGS_ICON, p).on_press(State::open_settings)),
+    )
 }
 static BRANCH: rune::Icon = rune::Icon {
     name: "gitto-branch",

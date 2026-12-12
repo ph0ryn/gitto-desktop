@@ -59,7 +59,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     shell = shell.child(titlebar(
         state,
         &p,
-        cx.layout_size("pins").map(|size| size[0]),
+        cx.layout_size("header-left").map(|size| size[0]),
     ));
     if state.tabs.is_empty() {
         shell = shell.child(start_screen(state, &p));
