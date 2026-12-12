@@ -1904,20 +1904,9 @@ impl State {
             return;
         };
         let bin = PathBuf::from(home).join(".local").join("bin");
-        if let Err(error) = std::fs::create_dir_all(&bin) {
-            self.status.failure = Some(error.to_string());
-            return;
-        }
-        let link = bin.join("gitto");
-        if (link.exists() || link.symlink_metadata().is_ok())
-            && let Err(error) = std::fs::remove_file(&link)
-        {
-            self.status.failure = Some(error.to_string());
-            return;
-        }
-        match std::os::unix::fs::symlink(&launcher, &link) {
-            Ok(()) => self.status.message = Some(format!("Installed {}", link.display())),
-            Err(error) => self.status.failure = Some(error.to_string()),
+        match install_launcher_link(&launcher, &bin) {
+            Ok(link) => self.status.message = Some(format!("Installed {}", link.display())),
+            Err(error) => self.status.failure = Some(error),
         }
     }
 
@@ -3033,6 +3022,60 @@ fn now_seconds() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0)
+}
+
+/// Links `bin/gitto` to this app's launcher without ever replacing a file the
+/// user put there (`docs/spec.md:23`).
+///
+/// Only a symbolic link to the same launcher (the previous install) may be
+/// replaced. The new link is created beside the destination and renamed over it,
+/// so a failed install leaves the old entry in place.
+fn install_launcher_link(launcher: &Path, bin: &Path) -> Result<PathBuf, String> {
+    if !launcher.is_file() {
+        return Err(format!("gitto was not found: {}", launcher.display()));
+    }
+    std::fs::create_dir_all(bin).map_err(|error| error.to_string())?;
+    let link = bin.join("gitto");
+    match std::fs::symlink_metadata(&link) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            let target = std::fs::read_link(&link).map_err(|error| error.to_string())?;
+            let same = target == launcher
+                || match (
+                    std::fs::canonicalize(&target),
+                    std::fs::canonicalize(launcher),
+                ) {
+                    (Ok(target), Ok(launcher)) => target == launcher,
+                    _ => false,
+                };
+            if !same {
+                return Err(format!(
+                    "{} already exists and is not this app's gitto launcher. It was left unchanged.",
+                    link.display()
+                ));
+            }
+        }
+        Ok(_) => {
+            return Err(format!(
+                "{} already exists and is not this app's gitto launcher. It was left unchanged.",
+                link.display()
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    let temporary = bin.join(format!(".gitto-install-{}", std::process::id()));
+    let _ = std::fs::remove_file(&temporary);
+    if let Err(error) = std::os::unix::fs::symlink(launcher, &temporary) {
+        return Err(error.to_string());
+    }
+    if let Err(error) = std::fs::rename(&temporary, &link) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!(
+            "could not install {}: {error}. The existing entry was left unchanged.",
+            link.display()
+        ));
+    }
+    Ok(link)
 }
 
 /// A commit time as a UTC calendar date, without a date crate.
