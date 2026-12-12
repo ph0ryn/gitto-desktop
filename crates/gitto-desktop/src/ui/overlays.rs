@@ -597,6 +597,14 @@ fn search_panel(state: &State, p: &Palette) -> El {
             .key("search-query")
             .label("Search the browsed version")
             .placeholder("Search the browsed version", p.muted)
+            // Centre the glyphs inside the fixed-height field, as the
+            // pane filters and the find query do (`widgets.rs`,
+            // `content.rs`): a text input draws its text at the top of
+            // its box without top padding, leaving the placeholder and
+            // typed text ~8pt above centre (measured in the real
+            // window and in headless captures; the horizontal padding
+            // is honoured, so only the vertical needs this).
+            .pt(8.)
             .color(p.text)
             .w_full()
             .h(32.0)

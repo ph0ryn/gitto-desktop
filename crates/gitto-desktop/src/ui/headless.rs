@@ -866,6 +866,34 @@ fn the_pane_filters_sit_centred_in_their_toolbars() {
 }
 
 #[test]
+fn the_search_query_keeps_the_h32_field_its_top_padding_was_measured_for() {
+    let rt = overlay_runtime(State::open_search);
+    let (field, _) = rt.presented("search-query").expect("the search query");
+    // The 8pt top padding in `search_panel` was measured for this h32
+    // field at the default 13pt UI font; changing the height without
+    // it would re-shift the glyphs to the top of the box.
+    assert!(
+        (field[3] - 32.).abs() < 1.,
+        "search-query keeps the h32 field: {field:?}"
+    );
+    assert!(
+        (field[2] - 660.).abs() < 1.,
+        "search-query spans the panel width: {field:?}"
+    );
+    // The box sits inside the panel. (The harness exposes element
+    // boxes, not glyphs; the glyphs' centring inside the box is
+    // covered by the screenshot check, as for the pane filters.)
+    let (panel, _) = rt.presented("search").expect("the search panel");
+    assert!(
+        field[0] >= panel[0] - 1.
+            && field[0] + field[2] <= panel[0] + panel[2] + 1.
+            && field[1] >= panel[1] - 1.
+            && field[1] + field[3] <= panel[1] + panel[3] + 1.,
+        "search-query sits inside the panel: {field:?} in {panel:?}"
+    );
+}
+
+#[test]
 fn the_mode_button_and_floating_diff_tools_switch_the_content() {
     // A single file is open: the Diff button belongs to that file's view.
     let (state, _id, _dir) = loaded_state(false, true);
