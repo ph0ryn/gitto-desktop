@@ -1,8 +1,8 @@
 //! The Content pane: file text, diffs and image comparison.
 
 use rune::{Color, El, ScrollSpec, col, el, row, text};
-use rune_kit::ScrollBar;
 use rune_kit::glyphs as g;
+use rune_kit::{ScrollBar, ScrollBarStyle};
 
 use crate::app::{ImagePair, ImageState, State};
 use crate::session::SourceMode;
@@ -386,21 +386,53 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
     let mut kit = neutral_kit(p);
     kit.c.layer_01 = p.header;
     let handle = state.code_layout.clone();
-    let code = rune_kit::CodeView::new(content)
+    let style = code_font(state);
+    let active_line = state
+        .find_current_line()
+        .map(|line| line.saturating_sub(1) as usize);
+    let view = rune_kit::CodeView::new(content)
         .plain()
         .language_opt(language)
         .wrap(wrap)
         .wrap_anywhere(wrap)
         .by_line(wrap)
-        .style(code_font(state))
+        .style(style)
         .padding(16., 14.)
-        .active_line(
-            state
-                .find_current_line()
-                .map(|line| line.saturating_sub(1) as usize),
-        )
-        .layout_handle(&handle)
-        .build(&kit);
+        .active_line(active_line)
+        .layout_handle(&handle);
+    // Unwrapped, the outer viewport below owns both axes (`internal_scroll` off): the
+    // code view's own sideways scroller would otherwise absorb the horizontal overflow
+    // and leave the outer (visible) viewport nothing to show a horizontal bar for. The
+    // line-number gutter is then built standalone beside the code — CodeView's built-in
+    // gutter is not sticky, so it would scroll away with the code — and pinned to the
+    // left edge with `sticky_left`. Its width is the one the horizontal bar's track
+    // starts after, so the bar never runs under the numbers.
+    let gutter_w = if wrap {
+        0.0
+    } else {
+        let line_count = content.bytes().filter(|b| *b == b'\n').count() + 1;
+        rune_kit::code_editor::gutter_width_for_lines(line_count, style)
+    };
+    let code = if wrap {
+        view.build(&kit)
+    } else {
+        let code = view.line_numbers(false).internal_scroll(false).build(&kit);
+        let gutter = rune_kit::LineNumberGutter::new(content)
+            .style(style)
+            .width(gutter_w)
+            .pad_y(14.)
+            .active_line(active_line)
+            .build(&kit)
+            .sticky_left(0.0);
+        // The code root is `w_full`, so it takes the row's inner width; reserving the
+        // gutter's width again on the right keeps gutter + code exactly filling the
+        // row, so the code's right padding ends the scrollable width (not cut short).
+        row()
+            .key("file-code")
+            .pr(gutter_w)
+            .child(gutter)
+            .child(code)
+    };
     let mut body = col().key("file-body").w_full().grow(1.0).min_h(0.0);
     body = if wrap {
         body.scroll(ScrollSpec::default())
@@ -410,15 +442,21 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
     let body = body
         .child(code)
         .on_scroll_offset(move |pos| handle.set_scroll_offset(pos.offset));
-    // The same kit scroll bars the diff mounts (`DiffView::scroll_bar(true)`
-    // in `diff_panel`): an overlay thumb on the right edge, sized to the
-    // visible fraction and draggable, with a horizontal twin while lines
-    // are unwrapped. The wrapper keeps this viewport's key and scroll
-    // handler, so anchor scrolling is unchanged.
+    // Kit scroll bars in gutter mode: the strips sit beside (right) and below (bottom)
+    // the viewport in room reserved by the wrapper's padding, over the pane background,
+    // never over the code. The reserved corner stays empty when both bars show. The
+    // horizontal track starts `gutter_w` in — at the line-number gutter's right edge.
+    // The wrapper keeps this viewport's key and scroll handler, so anchor scrolling is
+    // unchanged.
+    let vertical = ScrollBarStyle::native(kit.c.border_base, kit.c.border_strong).always_visible();
+    let strip = vertical.strip();
     if wrap {
-        body.scroll_bar(&kit)
+        body.scroll_bar_styled(vertical).pr(strip)
     } else {
-        body.scroll_bars_xy(&kit)
+        let horizontal = vertical.horizontal().track_offset(gutter_w, 0.0);
+        body.scroll_bars_xy_styled(vertical, horizontal)
+            .pr(strip)
+            .pb(strip)
     }
 }
 

@@ -1278,8 +1278,8 @@ fn the_file_view_has_a_vertical_scroll_bar_like_the_diff() {
         .expect("the file view mounts a vertical scroll bar");
     let (body, _) = rt.presented("file-body").unwrap();
     assert!(
-        (track[0] + track[2] - (body[0] + body[2])).abs() < 2.0,
-        "the scroll bar hugs the file body's right edge: track {track:?}, body {body:?}"
+        track[0] >= body[0] + body[2] - 1.0,
+        "the scroll bar sits outside (right of) the file body's viewport: track {track:?}, body {body:?}"
     );
     let at_top = thumb(&rt);
     assert!(
@@ -1341,6 +1341,91 @@ fn the_wrapped_file_view_has_only_a_vertical_scroll_bar() {
     assert!(
         rt.find("scroll-bar-x").is_none(),
         "the wrapped file view has no horizontal scroll bar, as in the wrapped diff"
+    );
+}
+
+#[test]
+fn the_unwrapped_file_view_has_a_horizontal_scroll_bar_outside_the_code() {
+    // A file taller and wider than the pane, opened unwrapped in File mode.
+    // Neither bar may overlay the code: the vertical strip sits right of the
+    // viewport, the horizontal strip below it, starting at the line-number
+    // gutter's right edge, and the corner between them stays empty.
+    let committed: String = (1..=300).map(|line| format!("line {line}\n")).collect();
+    let working = format!("{committed}line 301 config: {}\n", "x".repeat(400));
+    let (mut state, _id, _dir) = loaded_state_with_texts(false, true, &committed, &working);
+    state.settings.wrap = false;
+    state.set_mode(SourceMode::File);
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200.0, 800.0),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.0);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    let (body, _) = rt.presented("file-body").expect("the file body draws");
+    let (vtrack, _) = rt.presented("scroll-bar").expect("the vertical scroll bar");
+    let (htrack, _) = rt
+        .presented("scroll-bar-x")
+        .expect("the horizontal scroll bar shows for the overflowing line");
+    let (gutter, _) = rt.presented("gutter").expect("the line-number gutter");
+    assert!(
+        htrack[2] > 20.0 && htrack[3] > 0.0,
+        "horizontal track sized: {htrack:?}"
+    );
+    assert!(
+        vtrack[0] >= body[0] + body[2] - 1.0,
+        "vertical bar right of the viewport, not over the code: track {vtrack:?}, body {body:?}"
+    );
+    assert!(
+        htrack[1] >= body[1] + body[3] - 1.0,
+        "horizontal bar below the viewport, not over the code: track {htrack:?}, body {body:?}"
+    );
+    assert!(
+        htrack[0] >= gutter[0] + gutter[2] - 1.0,
+        "horizontal bar starts at or after the gutter's right edge: track {htrack:?}, gutter {gutter:?}"
+    );
+    assert!(
+        htrack[0] + htrack[2] <= vtrack[0] + 1.0 && vtrack[1] + vtrack[3] <= htrack[1] + 1.0,
+        "the bottom-right corner between the bars stays clear: v {vtrack:?}, h {htrack:?}"
+    );
+
+    // Dragging the horizontal thumb scrolls sideways; the gutter stays pinned.
+    let thumb = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.path.ends_with("/scroll-bar-x/thumb-slot/thumb"))
+        .map(|element| element.rect)
+        .expect("the horizontal thumb");
+    let (x, y) = (thumb[0] + thumb[2] / 2.0, thumb[1] + thumb[3] / 2.0);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_move(htrack[0] + htrack[2], y);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(htrack[0] + htrack[2], y);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        rt.state.code_layout.scroll_offset()[0] > 40.0,
+        "dragging the horizontal thumb scrolls the file sideways: offset {:?}",
+        rt.state.code_layout.scroll_offset()
+    );
+    let (gutter_after, _) = rt.presented("gutter").unwrap();
+    assert!(
+        (gutter_after[0] - body[0]).abs() < 1.0,
+        "the gutter stays pinned to the left edge while scrolling sideways: gutter {gutter_after:?}, body {body:?}"
+    );
+    // At the far right the code pane's right edge is exactly reachable.
+    let (code_pane, _) = rt.presented("code-pane").unwrap();
+    assert!(
+        (code_pane[0] + code_pane[2] - (body[0] + body[2])).abs() < 4.0,
+        "the code's right edge lands at the viewport's right edge at full scroll: pane {code_pane:?}, body {body:?}"
     );
 }
 
