@@ -2683,3 +2683,125 @@ fn the_overview_empty_state_names_the_selection_not_the_changes() {
         "changes present, no preview: no Changes-pane title leaks in: {texts:?}"
     );
 }
+
+#[test]
+fn the_file_gutter_column_continues_below_the_last_line() {
+    // A short file in a tall window: the text ends long before the viewport
+    // bottom. The line-number column is a fixed element, so its tint and
+    // width must run the full height of the body (through the reserved
+    // bottom strip) even though the numbers end with the last line, in both
+    // wrap modes and themes. The kit gutter itself stays transparent; the
+    // column behind it carries the header tint exactly once.
+    let committed: String = (1..=28).map(|line| format!("line {line}\n")).collect();
+    let working = committed.replacen("line 28\n", "line 28 changed\n", 1);
+    for wrap in [false, true] {
+        for dark in [false, true] {
+            let (mut state, _id, _dir) = loaded_state_with_texts(false, true, &committed, &working);
+            state.settings.wrap = wrap;
+            state.set_mode(SourceMode::File);
+            let mut rt = Runtime::new(
+                state,
+                view,
+                (1200.0, 800.0),
+                Env {
+                    system_dark: dark,
+                    scale: 1.,
+                },
+            );
+            rt.set_system_scroll_bars(rune::ScrollBars::Always);
+            rt.frame(0.0);
+            for _ in 0..10 {
+                rt.frame(1.0 / 60.0);
+            }
+            let label = format!("wrap={wrap} dark={dark}");
+            let p = palette(&rt.state.settings, dark, false);
+            let (body, _) = rt.presented("file-body").expect("the file body draws");
+            let (column, _) = rt
+                .presented("file-gutter-column")
+                .unwrap_or_else(|| panic!("{label}: the gutter column draws"));
+            let (gutter, _) = rt
+                .presented("gutter")
+                .unwrap_or_else(|| panic!("{label}: the line-number gutter draws"));
+            let fill_of = |key: &str| {
+                rt.elements()
+                    .into_iter()
+                    .find(|e| e.path.ends_with(key))
+                    .map(|e| e.fill)
+                    .unwrap_or_else(|| panic!("{label}: element {key} draws"))
+            };
+            let column_fill = fill_of("/file-gutter-column");
+            let gutter_fill = fill_of("/gutter");
+            assert!(
+                (column[0] - body[0]).abs() < 1.0 && (column[2] - gutter[2]).abs() < 1.0,
+                "{label}: the column sits under the gutter numbers: column {column:?}, gutter {gutter:?}"
+            );
+            assert!(
+                gutter[3] < body[3] - 40.0,
+                "{label}: the short file's numbers end above the viewport bottom: gutter {gutter:?}, body {body:?}"
+            );
+            assert!(
+                column[3] >= body[3] - 1.0
+                    && (column[1] + column[3] - (body[1] + body[3])).abs() < 13.0,
+                "{label}: the column runs the body's full height (through the bottom strip): column {column:?}, body {body:?}"
+            );
+            assert_eq!(
+                column_fill, p.header,
+                "{label}: the column carries the header tint over the pane"
+            );
+            assert_eq!(
+                gutter_fill.a, 0.0,
+                "{label}: the kit gutter fill is transparent so the tint is laid once: {:?}",
+                gutter_fill
+            );
+        }
+    }
+}
+
+#[test]
+fn the_diff_strip_paints_in_the_normal_row_colour() {
+    // The diff root fill paints the reserved strips and the corner; it must
+    // be the normal (context) row colour — the opaque pane code colour —
+    // in both themes, so no band shows beside or below the rows.
+    for dark in [false, true] {
+        let (state, _id, _dir) = loaded_state(false, true);
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (1200.0, 800.0),
+            Env {
+                system_dark: dark,
+                scale: 1.,
+            },
+        );
+        rt.frame(0.0);
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        let p = palette(&rt.state.settings, dark, false);
+        let expected = p.code.alpha(1.0);
+        let root_fill = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.path.ends_with("/diff-view"))
+            .map(|e| e.fill)
+            .unwrap_or_else(|| panic!("dark={dark}: the diff root draws"));
+        assert_eq!(
+            root_fill, expected,
+            "dark={dark}: the diff root (and its strips) paint in the normal row colour"
+        );
+        let context_row = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                e.path.contains("diff-view")
+                    && e.path.contains("/rows/")
+                    && !e.path.contains("/gutter")
+                    && e.fill == expected
+            })
+            .unwrap_or_else(|| panic!("dark={dark}: a context row paints in the root colour"));
+        assert!(
+            context_row.rect[3] > 0.0,
+            "dark={dark}: the matching row is a drawn context row: {context_row:?}"
+        );
+    }
+}

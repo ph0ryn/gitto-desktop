@@ -441,9 +441,14 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
     let path = side.version.path().display();
     let language = rune_kit::syntax::lang_for_path(&path).map(str::to_owned);
     let wrap = state.settings.wrap;
-    // The pane supplies the reading surface. Keep the gutter translucent too.
+    // The pane supplies the reading surface. The kit gutter's own fill is
+    // transparent: the gutter column behind the code (`file-gutter-column`
+    // below) carries the header tint over the full height of the body, so
+    // the column (tint and right border) continues below the last line
+    // instead of ending with the text, and through the bottom scroll-bar
+    // strip under the gutter.
     let mut kit = neutral_kit(p);
-    kit.c.layer_01 = p.header;
+    kit.c.layer_01 = Color::TRANSPARENT;
     let handle = state.code_layout.clone();
     let style = code_font(state);
     let active_line = state
@@ -466,12 +471,11 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
     // gutter is not sticky, so it would scroll away with the code — and pinned to the
     // left edge with `sticky_left`. Its width is the one the horizontal bar's track
     // starts after, so the bar never runs under the numbers.
-    let gutter_w = if wrap {
-        0.0
-    } else {
-        let line_count = content.bytes().filter(|b| *b == b'\n').count() + 1;
-        rune_kit::code_editor::gutter_width_for_lines(line_count, style)
-    };
+    // The width of the line-number gutter in both modes: the wrapped view's
+    // built-in gutter uses the same measure for a plain sequential file, and
+    // the standalone gutter below it is built to this width when unwrapped.
+    let line_count = content.bytes().filter(|b| *b == b'\n').count() + 1;
+    let gutter_w = rune_kit::code_editor::gutter_width_for_lines(line_count, style);
     let code = if wrap {
         view.build(&kit)
     } else {
@@ -509,14 +513,36 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
     // unchanged.
     let vertical = content_scroll_bar(p);
     let strip = vertical.strip();
-    if wrap {
+    let body = if wrap {
         body.scroll_bar_styled(vertical).pr(strip)
     } else {
         let horizontal = vertical.horizontal().track_offset(gutter_w, 0.0);
         body.scroll_bars_xy_styled(vertical, horizontal)
             .pr(strip)
             .pb(strip)
-    }
+    };
+    // The gutter column as a fixed element behind the code: full body height
+    // (including the reserved bottom strip), header tint over the pane, with
+    // the gutter's right border. The kit gutter above it is transparent, so
+    // the tint is laid once; the numbers still scroll and stick with the
+    // code, only the column behind them stays. Over the rest of the strips
+    // the pane's code background shows, matching the rows.
+    col()
+        .key("file-body-wrap")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(
+            el().key("file-gutter-column")
+                .absolute(0.0, 0.0)
+                .w(gutter_w)
+                .h_full()
+                .fill(p.header)
+                .border_sides([0.0, 1.0, 0.0, 0.0], kit.c.border_muted)
+                .inert()
+                .a11y_hidden(),
+        )
+        .child(body)
 }
 
 /// The one scroll bar style for the whole Content pane, file and diff alike:
@@ -594,6 +620,13 @@ fn diff_panel(state: &State, p: &Palette) -> El {
         .scroll_bar(false)
         .on_scroll_offset(move |at| on_scroll.update(at))
         .build(state, &kit);
+    // The root fill is the normal (context) row background: kit derives both
+    // from `bg_base`, which is the opaque pane code colour set above, and a
+    // context row paints exactly that. Stating it here keeps the reserved
+    // strips (and the corner) on the normal-row colour even where the root
+    // fill is what paints the padding. (The glass shader below turns those
+    // base pixels transparent over the pane, rows and strips alike.)
+    let diff = diff.fill(base);
     let diff = if wrap {
         diff.pr(strip)
     } else {
