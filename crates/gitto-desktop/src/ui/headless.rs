@@ -6,7 +6,7 @@ use crate::session::ViewPoint;
 use crate::settings::{DiffLayout, TabPlacement};
 use gitto_core::ViewRequest;
 use rune::prefs::Prefs;
-use rune::{Env, Runtime};
+use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use rune_kit::diff::DiffMode;
 use std::path::Path;
 use std::path::PathBuf;
@@ -1557,4 +1557,192 @@ fn expanding_and_collapsing_a_folder_animate_at_the_same_speed() {
     // And a plain close still lands exactly.
     click_src(&mut rt);
     settle_closed(&mut rt);
+}
+
+fn overlay_runtime(open: fn(&mut State)) -> Runtime<State> {
+    let mut state = state_with_tabs();
+    open(&mut state);
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200.0, 800.0),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.0);
+    rt
+}
+
+fn click(rt: &mut Runtime<State>, x: f32, y: f32) {
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn every_overlay_closes_on_an_outside_click_and_swallows_the_press_underneath() {
+    fn confirm_worktree(state: &mut State) {
+        state.overlay = Overlay::ConfirmWorktree {
+            tab: 1,
+            registration: 1,
+            current: PathBuf::from("/repos/current"),
+            candidate: PathBuf::from("/repos/candidate"),
+        };
+    }
+    fn missing_repository(state: &mut State) {
+        state.overlay = Overlay::MissingRepository { registration: 1 };
+    }
+    type Opener = fn(&mut State);
+    let variants: [(&str, Opener); 6] = [
+        ("new tab", State::open_new_tab_overlay),
+        ("settings", State::open_settings),
+        ("compare", State::open_compare),
+        ("search", State::open_search),
+        ("confirm worktree", confirm_worktree),
+        ("missing repository", missing_repository),
+    ];
+    for (name, open) in variants {
+        let mut rt = overlay_runtime(open);
+        assert!(
+            rt.find("overlay-panel").is_some(),
+            "{name}: the panel draws over the dimmed window"
+        );
+        // A press on the scrim, far from the panel, closes it as a cancel.
+        click(&mut rt, 8.0, 8.0);
+        assert!(
+            matches!(rt.state.overlay, Overlay::None),
+            "{name}: an outside click closes the overlay"
+        );
+        assert!(
+            rt.find("overlay-panel").is_none(),
+            "{name}: the panel leaves"
+        );
+
+        // A press landing on a toolbar button underneath is swallowed by
+        // the dismissal: "tab-new" would reopen New Tab if it got through.
+        let mut rt = overlay_runtime(open);
+        let (x, y) = rt.find("tab-new").expect("the new tab tool underneath");
+        click(&mut rt, x, y);
+        assert!(
+            matches!(rt.state.overlay, Overlay::None),
+            "{name}: pressing underneath closes without firing the button, got {:?}",
+            matches!(rt.state.overlay, Overlay::NewTab { .. })
+        );
+    }
+}
+
+#[test]
+fn pressing_inside_a_panel_never_closes_it_and_a_drag_out_does_not_either() {
+    let mut rt = overlay_runtime(State::open_new_tab_overlay);
+    let (panel, _) = rt.presented("overlay-panel").expect("the panel");
+    // The panel's padding corner: inside the modal surface, on no control.
+    let (inside_x, inside_y) = (panel[0] + 3.0, panel[1] + 3.0);
+    click(&mut rt, inside_x, inside_y);
+    assert!(
+        matches!(rt.state.overlay, Overlay::NewTab { .. }),
+        "a press inside the panel leaves it open"
+    );
+
+    // Pressing inside and releasing outside is not an outside click.
+    rt.pointer_down(inside_x, inside_y);
+    rt.pointer_move(8.0, 8.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(8.0, 8.0);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        matches!(rt.state.overlay, Overlay::NewTab { .. }),
+        "dragging out of the panel does not dismiss it"
+    );
+
+    // The query field still takes focus and text while the modal is up.
+    let (x, y) = rt.find("new-tab-query").expect("the query field");
+    click(&mut rt, x, y);
+    rt.key(KeyEvent {
+        key: Key::Text("a".into()),
+        mods: Mods::NONE,
+    });
+    rt.frame(1.0 / 60.0);
+    match &rt.state.overlay {
+        Overlay::NewTab { query } => {
+            assert_eq!(query.text, "a", "the field received the typed text")
+        }
+        _ => panic!("typing in the panel must not close it"),
+    }
+
+    // Escape still dismisses the overlay with the field focused.
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::NONE,
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        matches!(rt.state.overlay, Overlay::None),
+        "Escape dismisses the overlay even while its text field is focused"
+    );
+
+    // Inside controls keep their behaviour: Cancel still closes.
+    let mut rt = overlay_runtime(State::open_new_tab_overlay);
+    let (x, y) = rt.find("new-tab-close").expect("the Cancel button");
+    click(&mut rt, x, y);
+    assert!(
+        matches!(rt.state.overlay, Overlay::None),
+        "Cancel inside the panel still closes it"
+    );
+}
+
+#[test]
+fn escape_closes_an_overlay_but_not_the_find_bar_behind_it() {
+    let mut rt = overlay_runtime(State::open_settings);
+    rt.state.find.open = true;
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::NONE,
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        matches!(rt.state.overlay, Overlay::None),
+        "Escape dismisses the overlay"
+    );
+    assert!(
+        rt.state.find.open,
+        "the same Escape must not fall through to the find bar"
+    );
+}
+
+#[test]
+fn the_tab_context_menu_closes_on_an_outside_click_without_selecting() {
+    let state = state_with_tabs();
+    let active = state.tabs.active();
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200.0, 800.0),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.0);
+    let (x, y) = rt.find("t-1").expect("the first tab");
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.find("tab-pin").is_some(), "the context menu draws");
+    click(&mut rt, 8.0, 792.0);
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        rt.find("tab-pin").is_none(),
+        "an outside press dismisses the context menu"
+    );
+    assert_eq!(
+        rt.state.tabs.active(),
+        active,
+        "the outside press selects nothing underneath"
+    );
 }

@@ -57,6 +57,13 @@ pub(super) fn overlay(state: &State, p: &Palette) -> Option<El> {
     }
 }
 
+/// The one modal treatment every [`Overlay`] variant shares: a full-window
+/// dimming scrim with the panel centred on it. The panel is a Rune modal, so
+/// while it is mounted the window underneath is inert (pointer, wheel and
+/// keyboard focus stay inside the panel), a primary press outside the panel
+/// dismisses it as a plain cancel and is swallowed, and Escape dismisses it
+/// the same way. Presses that start inside the panel never dismiss it, even
+/// when the pointer is released outside.
 fn scrim(state: &State, p: &Palette, panel: El) -> El {
     let _ = state;
     el().key("overlay")
@@ -64,6 +71,7 @@ fn scrim(state: &State, p: &Palette, panel: El) -> El {
         .w_full()
         .h_full()
         .center()
+        .hit()
         .fill(Color::BLACK.alpha(0.25))
         .child(
             col()
@@ -75,6 +83,7 @@ fn scrim(state: &State, p: &Palette, panel: El) -> El {
                 .backdrop_blur(18.0)
                 .border(1.0, p.border)
                 .shadow(8.0, 24.0, Color::BLACK.alpha(0.25))
+                .modal(true, |s: &mut State| s.close_overlay())
                 .child(panel),
         )
 }
