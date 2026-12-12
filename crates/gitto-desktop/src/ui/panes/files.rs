@@ -1,6 +1,8 @@
 //! The File Tree pane.
 
-use gitto_core::ChangeStatus;
+use std::path::Path;
+
+use gitto_core::{ChangeStatus, RepoPath};
 use rune::{Color, El, ScrollSpec, col, el, row, text};
 use rune_kit::glyphs as g;
 
@@ -8,7 +10,7 @@ use crate::app::{State, TreeRow};
 use crate::load::Selection;
 use crate::settings::FILES_WIDTH;
 
-use super::super::theme::{Palette, strong, ui_font};
+use super::super::theme::{Palette, neutral_kit, strong, ui_font};
 use super::super::widgets::{
     file_symbol, filter_input, filter_toolbar, folder_symbol, pane_header, tool,
 };
@@ -88,6 +90,10 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow) -> El {
     let path = entry.path.clone();
     let is_dir = entry.is_dir;
     let unread = entry.unread;
+    // A secondary press opens the row's context menu without selecting it,
+    // the same rule the tab strip's menu follows (`chrome::tab_strip`).
+    let menu_path = path.clone();
+    let menu_worktree = state.tabs.active_tab().map(|tab| tab.worktree.clone());
     let mut item = row()
         .key(format!("tree-row-{}", entry.path.display()))
         .w_full()
@@ -111,6 +117,12 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow) -> El {
         .focusable(true)
         .role("treeitem")
         .label(entry.path.display())
+        .on_secondary_press(move |s: &mut State, press, _| {
+            if let Some(worktree) = &menu_worktree {
+                s.tab_context = None;
+                s.tree_context = Some((menu_path.clone(), worktree.clone(), press));
+            }
+        })
         .on_press(move |s: &mut State| {
             if is_dir {
                 s.toggle_expanded(&path);
@@ -176,6 +188,53 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow) -> El {
     item
 }
 
+/// The context menu for a File Tree row, built and dismissed exactly like
+/// the tab strip's (`chrome::tab_context_menu`): it opens at the press
+/// point, an outside click or Esc closes it through `on_close`, and
+/// choosing an item copies and closes. New actions for a row go here.
+pub(in crate::ui) fn tree_context_menu(mut root: El, state: &State, p: &Palette) -> El {
+    if let Some((path, worktree, press)) = &state.tree_context {
+        let relative = relative_copy_text(path);
+        let absolute = absolute_copy_text(worktree, path);
+        let mut layer = Vec::new();
+        rune_kit::context_menu("tree-actions", el(), Some(*press))
+            .item(
+                rune_kit::MenuItem::new("Copy relative path")
+                    .key("tree-copy-relative")
+                    .on_select_tx(move |s: &mut State, tx: &mut rune::Tx| {
+                        s.tree_context = None;
+                        tx.copy(relative.clone());
+                    }),
+            )
+            .item(
+                rune_kit::MenuItem::new("Copy absolute path")
+                    .key("tree-copy-absolute")
+                    .on_select_tx(move |s: &mut State, tx: &mut rune::Tx| {
+                        s.tree_context = None;
+                        tx.copy(absolute.clone());
+                    }),
+            )
+            .on_close(|s: &mut State| s.tree_context = None)
+            .build_overlay(&neutral_kit(p), &mut layer);
+        for child in layer {
+            root = root.child(child);
+        }
+    }
+    root
+}
+
+/// The relative copy text: the row's path as the tree rows themselves
+/// display it, relative to the worktree root (`RepoPath::display`).
+fn relative_copy_text(path: &RepoPath) -> String {
+    path.display()
+}
+
+/// The absolute copy text: the worktree root joined with the row's path,
+/// for a folder the folder's own path and never its contents.
+fn absolute_copy_text(worktree: &Path, path: &RepoPath) -> String {
+    worktree.join(path.to_path_buf()).display().to_string()
+}
+
 /// The status dot's colour for one change kind.
 ///
 /// Every colour is a palette token the app already uses for that kind:
@@ -201,3 +260,29 @@ const TREE_ROW: f32 = 28.0;
 /// slide convention this app already rides on: pane slots in `workspace`
 /// spring on the kit disclosure spring, the motion tokens' SETTLE (0.3 s).
 const TREE_ANIM: f32 = 0.3;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn copy_texts_for_a_file_and_a_folder() {
+        let worktree = PathBuf::from("/repo");
+        let folder = RepoPath::parse(b"src/ui").unwrap();
+        assert_eq!(relative_copy_text(&folder), "src/ui");
+        assert_eq!(
+            absolute_copy_text(&worktree, &folder),
+            PathBuf::from("/repo").join("src/ui").display().to_string()
+        );
+        let file = RepoPath::parse(b"src/ui/list.rs").unwrap();
+        assert_eq!(relative_copy_text(&file), "src/ui/list.rs");
+        assert_eq!(
+            absolute_copy_text(&worktree, &file),
+            PathBuf::from("/repo")
+                .join("src/ui/list.rs")
+                .display()
+                .to_string()
+        );
+    }
+}

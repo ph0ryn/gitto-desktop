@@ -421,6 +421,102 @@ fn secondary_click_targets_the_clicked_tab_without_selecting_it() {
 }
 
 #[test]
+fn secondary_click_on_a_tree_row_copies_its_relative_and_absolute_path() {
+    let (mut state, id, dir) = loaded_state(false, false);
+    std::fs::create_dir_all(dir.path().join("src/ui")).unwrap();
+    std::fs::write(dir.path().join("src/ui/list.rs"), "fn list() {}").unwrap();
+    let data = crate::load::load_view(
+        1,
+        dir.path().to_owned(),
+        ViewRequest::WorkingTree,
+        None,
+        crate::load::ReadContext::default(),
+    )
+    .unwrap();
+    state.views.get_mut(&id).unwrap().view = Some(data);
+    let worktree = dir.path().to_path_buf();
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200., 800.),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    let selection_before = rt.state.active_selection().cloned();
+    let settle = |rt: &mut Runtime<State>| {
+        for _ in 0..20 {
+            rt.frame(1. / 60.);
+        }
+    };
+    let secondary_click = |rt: &mut Runtime<State>, key: &str| {
+        let (x, y) = rt.find(key).expect("tree row");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        settle(rt);
+    };
+    let choose = |rt: &mut Runtime<State>, key: &str| {
+        let (x, y) = rt.find(key).expect("context menu action");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1. / 60.);
+    };
+
+    settle(&mut rt);
+    // A folder row: the relative copy is the folder's own path, and the
+    // right-click does not change the current selection.
+    secondary_click(&mut rt, "tree-src");
+    assert_eq!(
+        rt.state.active_selection().cloned(),
+        selection_before,
+        "a secondary click does not select the row"
+    );
+    choose(&mut rt, "tree-copy-relative");
+    let copied = rt
+        .take_copy_request()
+        .expect("relative path copy request")
+        .content()
+        .text()
+        .to_owned();
+    assert_eq!(copied, "src");
+    assert!(rt.state.tree_context.is_none(), "choosing closes the menu");
+
+    // Expand down to the file, then copy its absolute path.
+    for key in ["tree-src", "tree-src/ui"] {
+        let (x, y) = rt.find(key).expect("folder row");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+    }
+    secondary_click(&mut rt, "tree-src/ui/list.rs");
+    choose(&mut rt, "tree-copy-absolute");
+    let copied = rt
+        .take_copy_request()
+        .expect("absolute path copy request")
+        .content()
+        .text()
+        .to_owned();
+    assert_eq!(
+        copied,
+        worktree.join("src/ui/list.rs").display().to_string()
+    );
+    assert!(rt.state.tree_context.is_none(), "choosing closes the menu");
+
+    // The file's relative copy, for completeness.
+    secondary_click(&mut rt, "tree-src/ui/list.rs");
+    choose(&mut rt, "tree-copy-relative");
+    let copied = rt
+        .take_copy_request()
+        .expect("relative path copy request")
+        .content()
+        .text()
+        .to_owned();
+    assert_eq!(copied, "src/ui/list.rs");
+}
+
+#[test]
 fn clicking_a_tab_selects_it() {
     let state = state_with_tabs();
     let second = state.tabs.entries()[1].id;

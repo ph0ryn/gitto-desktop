@@ -6,6 +6,7 @@ use crate::app::State;
 use crate::settings::TabPlacement;
 use chrome::{start_screen, tab_context_menu, titlebar, window_titlebar};
 use overlays::overlay;
+use panes::files::tree_context_menu;
 use status::{status_bar, toast_stack};
 use theme::palette;
 use workspace::workspace;
@@ -79,5 +80,5 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     if let Some(toasts) = toast_stack(state, &p) {
         root = root.child(toasts);
     }
-    tab_context_menu(root, state, &p)
+    tree_context_menu(tab_context_menu(root, state, &p), state, &p)
 }

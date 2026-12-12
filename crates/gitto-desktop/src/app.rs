@@ -469,6 +469,10 @@ pub struct State {
     /// The tab strip's drag gesture, shared by the horizontal and vertical strips.
     pub drag: TabDragState,
     pub tab_context: Option<(u64, rune::PointerPress)>,
+    /// The File Tree row the context menu is open for, with the worktree root
+    /// captured when it opened, so the absolute copy does not depend on the
+    /// tab still being active when an item is chosen.
+    pub tree_context: Option<(RepoPath, PathBuf, rune::PointerPress)>,
     pub window_width: f32,
     pub want_folder_pick: bool,
     pub relocate: Option<u64>,
@@ -540,6 +544,7 @@ impl State {
             shortcuts: shortcut_bindings(),
             drag: TabDragState::default(),
             tab_context: None,
+            tree_context: None,
             window_width: 1470.0,
             want_folder_pick: false,
             relocate: None,
