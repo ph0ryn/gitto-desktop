@@ -262,8 +262,6 @@ pub struct Tab {
     /// view, not this anchor (`docs/spec.md:74`).
     pub history_from: Endpoint,
     pub generation: Generation,
-    /// The tab shows retained content while it re-checks the latest state.
-    pub rechecking: bool,
     /// Last refresh failure, shown while the retained view stays visible.
     pub failure: Option<String>,
 }
@@ -353,7 +351,6 @@ impl Tabs {
                 reads: ReadTracker::default(),
                 history_from: Endpoint::Head,
                 generation: Generation::default(),
-                rechecking: false,
                 failure: None,
             },
         );

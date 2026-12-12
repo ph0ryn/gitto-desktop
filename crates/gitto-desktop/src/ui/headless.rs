@@ -304,6 +304,82 @@ fn the_window_draws_and_the_new_tab_button_opens_its_overlay() {
 }
 
 #[test]
+fn toasts_float_above_the_footer_and_close_early() {
+    let mut state = state_with_tabs();
+    state.notify_error("boom");
+    state.notify_info("note");
+    state.notify_error(
+        "gitto was not found next to the app: \
+         /Users/someone/orca/workspaces/gitto-desktop/ui-toast/target/debug/gitto",
+    );
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200.0, 800.0),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    assert!(rt.find("statusbar").is_some(), "the footer itself stays");
+    let (_, error_y) = rt.find("toast-1").expect("the error toast draws");
+    let (_, info_y) = rt.find("toast-2").expect("the info toast draws");
+    assert!(
+        info_y < 800.0 - 26.0 && error_y < info_y,
+        "toasts stack above the footer, newest nearest the bottom: {error_y} {info_y}"
+    );
+    assert!(rt.find("toast-searching").is_none());
+    // A long unbroken path wraps inside the card instead of pushing it
+    // off the window's right edge.
+    let (rect, _) = rt.presented("toast-3").expect("the long error toast");
+    assert!(
+        rect[2] <= 430.0 && rect[0] + rect[2] <= 1200.0 - 8.0 && rect[3] > 40.0,
+        "the long toast stays on-window and wraps: {rect:?}"
+    );
+
+    // Searching… is state-bound: present exactly while a search is
+    // pending, a single instance above the event toasts, with no timer
+    // or close button of its own.
+    rt.state.search_mut().query.text = "disk".into();
+    rt.state.run_search();
+    rt.frame(1.0 / 60.0);
+    let (_, searching_y) = rt.find("toast-searching").expect("the searching toast");
+    assert!(
+        searching_y < error_y,
+        "searching sits above the event toasts"
+    );
+    assert!(rt.find("toast-close-searching").is_none());
+    // The outcome lands instantly: landing results ends the pending
+    // state (apply_search pairing it with the result toast is covered
+    // by the app unit test). Idle frames do not recommit the view on
+    // a bare state change, so drive the commit through a handler (in
+    // the app, `poll` reporting the change does this): dismissing the
+    // info toast commits a tree with neither it nor Searching… in it.
+    rt.state.search_mut().results = Some(gitto_core::SearchResults {
+        hits: vec![],
+        truncated: false,
+    });
+    let (x, y) = rt.find("toast-close-2").expect("the info close button");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.find("toast-searching").is_none(),
+        "the outcome removes it"
+    );
+    assert!(rt.find("toast-2").is_none());
+    assert!(rt.find("toast-1").is_some(), "the error toast is untouched");
+
+    // The close button dismisses the error toast early.
+    let (x, y) = rt.find("toast-close-1").expect("the error close button");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("toast-1").is_none());
+}
+
+#[test]
 fn secondary_click_targets_the_clicked_tab_without_selecting_it() {
     let state = state_with_tabs();
     let active = state.tabs.active();

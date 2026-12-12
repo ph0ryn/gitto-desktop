@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gitto_core::browse::search::{SearchRequest, SearchResults, SearchScope};
 use gitto_core::browse::tree::{NodeKind, TreeNode};
@@ -225,12 +225,27 @@ impl CompareDraft {
     }
 }
 
-/// The transient messages of the status bar.
-#[derive(Default)]
-pub struct Status {
-    pub message: Option<String>,
-    pub rechecking: bool,
-    pub failure: Option<String>,
+/// Seconds an info toast stays up before it dismisses itself.
+pub const INFO_TOAST_SECS: f64 = 4.0;
+/// Seconds an error toast stays up before it dismisses itself. Errors get
+/// longer so they stay readable; they still auto-dismiss.
+pub const ERROR_TOAST_SECS: f64 = 8.0;
+
+/// How a toast is styled: errors in the deletion colour, infos neutral.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToastSeverity {
+    Info,
+    Error,
+}
+
+/// One transient message shown as a toast. `expires_at` is on the frame
+/// clock (`poll`'s seconds since start); the toast leaves when the clock
+/// passes it, or earlier when dismissed by its close button.
+pub struct Toast {
+    pub id: u64,
+    pub severity: ToastSeverity,
+    pub text: String,
+    pub expires_at: f64,
 }
 
 /// One match of the Content pane's find bar.
@@ -406,7 +421,12 @@ pub struct State {
     pub tree_filter: TextEdit,
     pub commit_filter: TextEdit,
     pub commit_for_file: bool,
-    pub status: Status,
+    /// Transient notices and errors, shown as toasts above the footer.
+    pub toasts: Vec<Toast>,
+    next_toast: u64,
+    /// The frame clock: seconds since start, as last reported by `poll`.
+    clock: f64,
+    waker: Option<Waker>,
     pub overlay: Overlay,
     pub settings_category: usize,
     /// The model used while no tab is open.
@@ -493,7 +513,10 @@ impl State {
             tree_filter: TextEdit::default(),
             commit_filter: TextEdit::default(),
             commit_for_file: false,
-            status: Status::default(),
+            toasts: Vec::new(),
+            next_toast: 1,
+            clock: 0.0,
+            waker: None,
             overlay: Overlay::None,
             settings_category: 0,
             empty_diff: DiffState::default(),
@@ -542,6 +565,7 @@ impl State {
 
     /// Gives the background readers and the IPC queue a waker.
     pub fn setup(&mut self, waker: Waker) {
+        self.waker = Some(waker.clone());
         self.backend.set_waker(waker.clone());
         self.image_cache = Some(rune::ImageCache::new(waker.clone()));
         if let Ok(mut slot) = self.shared.waker.lock() {
@@ -549,12 +573,93 @@ impl State {
         }
     }
 
+    // ----- toasts ---------------------------------------------------------------
+
+    /// Shows an info notice as a toast.
+    pub fn notify_info(&mut self, text: impl Into<String>) {
+        self.push_toast(ToastSeverity::Info, text.into());
+    }
+
+    /// Shows an error as a toast.
+    pub fn notify_error(&mut self, text: impl Into<String>) {
+        self.push_toast(ToastSeverity::Error, text.into());
+    }
+
+    fn push_toast(&mut self, severity: ToastSeverity, text: String) {
+        let secs = match severity {
+            ToastSeverity::Info => INFO_TOAST_SECS,
+            ToastSeverity::Error => ERROR_TOAST_SECS,
+        };
+        // The footer held one message, so the same notice repeated (a
+        // watcher reload failing the same way) must not stack copies:
+        // refresh the live one's deadline instead.
+        if let Some(existing) = self
+            .toasts
+            .iter_mut()
+            .find(|toast| toast.severity == severity && toast.text == text)
+        {
+            existing.expires_at = self.clock + secs;
+        } else {
+            let id = self.next_toast;
+            self.next_toast += 1;
+            self.toasts.push(Toast {
+                id,
+                severity,
+                text,
+                expires_at: self.clock + secs,
+            });
+        }
+        self.schedule_toast_wake();
+    }
+
+    /// Removes one toast (its close button); expiry is handled by `poll`.
+    pub fn dismiss_toast(&mut self, id: u64) {
+        self.toasts.retain(|toast| toast.id != id);
+    }
+
+    /// Drops every toast whose deadline the frame clock has passed.
+    fn expire_toasts(&mut self) -> bool {
+        let before = self.toasts.len();
+        let clock = self.clock;
+        self.toasts.retain(|toast| toast.expires_at > clock);
+        self.toasts.len() != before
+    }
+
+    /// Wakes the window when the earliest toast expires, so an idle window
+    /// still dismisses it on time; `poll` then removes it.
+    fn schedule_toast_wake(&self) {
+        let Some(waker) = self.waker.clone() else {
+            return;
+        };
+        let Some(wait) = self
+            .toasts
+            .iter()
+            .map(|toast| toast.expires_at - self.clock)
+            .reduce(f64::min)
+        else {
+            return;
+        };
+        let wait = Duration::from_secs_f64(wait.max(0.0));
+        std::thread::spawn(move || {
+            std::thread::sleep(wait);
+            waker();
+        });
+    }
+
     /// Applies background answers and queued requests before input routes.
-    pub fn poll(&mut self, _seconds: f64, tx: &mut Tx) -> bool {
+    pub fn poll(&mut self, seconds: f64, tx: &mut Tx) -> bool {
+        self.clock = seconds;
         let mut changed = false;
+        if self.expire_toasts() {
+            changed = true;
+        }
         for request in self.shared.drain() {
             match request {
-                Request::Activate => self.status.message = None,
+                // A fresh activation clears stale info notices, as the
+                // footer message slot was cleared; errors stay until expiry.
+                Request::Activate => self
+                    .toasts
+                    .retain(|toast| toast.severity != ToastSeverity::Info),
                 Request::Open(path) => {
                     self.open_path(&path);
                     changed = true;
@@ -696,11 +801,8 @@ impl State {
                         }
                         data.view = Some(view);
                         if let Some(tab) = self.tabs.get_mut(ticket.tab) {
-                            tab.rechecking = false;
                             tab.failure = None;
                         }
-                        self.status.rechecking = false;
-                        self.status.failure = None;
                         let mode = self
                             .tabs
                             .get(ticket.tab)
@@ -715,15 +817,13 @@ impl State {
                     }
                     Err(error) => {
                         if let Some(tab) = self.tabs.get_mut(ticket.tab) {
-                            tab.rechecking = false;
                             tab.failure = Some(error.clone());
                         }
                         // A failed read never marks what it could not show
                         // (`docs/spec.md:67-70`).
                         self.mark_reads = false;
                         self.mark_on_load = false;
-                        self.status.rechecking = false;
-                        self.status.failure = Some(error);
+                        self.notify_error(error);
                     }
                 }
                 true
@@ -778,7 +878,7 @@ impl State {
                     }
                 }
                 if let Some(error) = failure {
-                    self.status.failure = Some(error);
+                    self.notify_error(error);
                 }
                 if let Some(view) = self
                     .views
@@ -823,19 +923,30 @@ impl State {
         {
             return false;
         }
-        let Some(search) = self.searches.get_mut(&ticket.tab) else {
-            return false;
+        // Landing the outcome ends the pending state, so the Searching…
+        // indicator leaves with this commit, superseded by its toast.
+        let (text, is_error) = match &result {
+            Ok(results) => (format!("{} matches", results.hits.len()), false),
+            Err(error) => (error.clone(), true),
         };
-        match result {
-            Ok(results) => {
-                self.status.message = Some(format!("{} matches", results.hits.len()));
-                search.results = Some(results);
-                search.failure = None;
+        {
+            let Some(search) = self.searches.get_mut(&ticket.tab) else {
+                return false;
+            };
+            match result {
+                Ok(results) => {
+                    search.results = Some(results);
+                    search.failure = None;
+                }
+                Err(error) => {
+                    search.failure = Some(error);
+                }
             }
-            Err(error) => {
-                self.status.failure = Some(error.clone());
-                search.failure = Some(error);
-            }
+        }
+        if is_error {
+            self.notify_error(text);
+        } else {
+            self.notify_info(text);
         }
         true
     }
@@ -864,7 +975,7 @@ impl State {
                 entry.next_offset = page.next_offset;
             }
             Err(error) => {
-                self.status.failure = Some(error);
+                self.notify_error(error);
             }
         }
     }
@@ -949,7 +1060,7 @@ impl State {
                         registration: entry,
                     };
                 } else {
-                    self.status.failure = Some(error.to_string());
+                    self.notify_error(error.to_string());
                 }
             }
         }
@@ -1082,12 +1193,10 @@ impl State {
         let worktree = tab.worktree.clone();
         let registration = tab.registration;
         let point = tab.point().clone();
-        tab.rechecking = true;
         let selection = self.selection.get(&tab_id).cloned();
         let stored = self.stored_records(registration);
         let conflict = self.views.get(&tab_id).and_then(|data| data.conflict);
         self.views.entry(tab_id).or_default().loading = true;
-        self.status.rechecking = true;
         self.backend.set_active_tab(Some(tab_id));
         self.backend.request_view(
             Ticket {
@@ -1674,7 +1783,7 @@ impl State {
                     tx.request_poll();
                 }
                 Ok(None) => {}
-                Err(error) => state.status.failure = Some(error.to_string()),
+                Err(error) => state.notify_error(error.to_string()),
             },
         );
     }
@@ -1705,7 +1814,7 @@ impl State {
                 self.watch_worktree = Some(worktree);
             }
             Err(error) => {
-                self.status.failure = Some(error.to_string());
+                self.notify_error(error.to_string());
             }
         }
     }
@@ -1832,7 +1941,7 @@ impl State {
             layout: self.layout,
         };
         if let Err(error) = snapshot.save(&mut self.prefs) {
-            self.status.failure = Some(error.to_string());
+            self.notify_error(error.to_string());
         }
     }
 
@@ -1975,6 +2084,15 @@ impl State {
             return &mut self.empty_search;
         };
         self.searches.entry(id).or_default()
+    }
+
+    /// Whether the selected tab's search is still running: a request is in
+    /// flight and no outcome has landed for it yet. Shown as a state-bound
+    /// toast (never a timer): present exactly while pending, and the
+    /// outcome removes it by landing results or a failure.
+    pub fn searching(&self) -> bool {
+        let search = self.search();
+        search.request.is_some() && search.results.is_none() && search.failure.is_none()
     }
 
     /// The change row the selection names in the selected tab's current view.
@@ -2249,29 +2367,29 @@ impl State {
     /// Installs the `gitto` launcher next to the app (`docs/spec.md:23`).
     pub fn install_launcher(&mut self) {
         let Ok(executable) = std::env::current_exe() else {
-            self.status.failure = Some("could not find the running app".to_owned());
+            self.notify_error("could not find the running app");
             return;
         };
         let Some(directory) = executable.parent() else {
-            self.status.failure = Some("could not find the app's directory".to_owned());
+            self.notify_error("could not find the app's directory");
             return;
         };
         let launcher = directory.join("gitto");
         if !launcher.is_file() {
-            self.status.failure = Some(format!(
+            self.notify_error(format!(
                 "gitto was not found next to the app: {}",
                 launcher.display()
             ));
             return;
         }
         let Some(home) = std::env::var_os("HOME") else {
-            self.status.failure = Some("HOME is not set".to_owned());
+            self.notify_error("HOME is not set");
             return;
         };
         let bin = PathBuf::from(home).join(".local").join("bin");
         match install_launcher_link(&launcher, &bin) {
-            Ok(link) => self.status.message = Some(format!("Installed {}", link.display())),
-            Err(error) => self.status.failure = Some(error),
+            Ok(link) => self.notify_info(format!("Installed {}", link.display())),
+            Err(error) => self.notify_error(error),
         }
     }
 
@@ -2360,12 +2478,11 @@ impl State {
         let request = match draft.request() {
             Ok(spec) => ViewRequest::Compare(spec),
             Err(reason) => {
-                self.status.failure = Some(reason);
+                self.notify_error(reason);
                 return;
             }
         };
         self.close_overlay();
-        self.status.failure = None;
         self.navigate(request);
     }
 
@@ -2651,12 +2768,12 @@ impl State {
             search.results = None;
             search.failure = None;
         }
-        self.status.message = Some("Searching…".to_owned());
+        let generation = tab.generation;
+        let worktree = tab.worktree.clone();
         let ticket = Ticket {
             tab: tab_id,
-            generation: tab.generation,
+            generation,
         };
-        let worktree = tab.worktree.clone();
         self.backend
             .request_search(ticket, &worktree, request, self.limits.clone());
     }
@@ -3173,7 +3290,7 @@ impl State {
                 self.persist_all();
                 self.reload_active();
             }
-            Err(error) => self.status.failure = Some(error.to_string()),
+            Err(error) => self.notify_error(error.to_string()),
         }
     }
 
@@ -3769,6 +3886,67 @@ mod tests {
 
     fn state() -> State {
         State::new(Prefs::memory(), Arc::new(Shared::default()), None)
+    }
+
+    #[test]
+    fn toasts_expire_on_their_own_timers_and_dedup() {
+        let mut state = state();
+        state.clock = 10.0;
+        state.notify_info("note");
+        state.notify_error("boom");
+        state.notify_error("boom");
+        assert_eq!(
+            state.toasts.len(),
+            2,
+            "a repeated toast refreshes, not stacks"
+        );
+        assert!(!state.expire_toasts(), "nothing is due at push time");
+
+        state.clock = 10.0 + INFO_TOAST_SECS + 0.1;
+        assert!(state.expire_toasts());
+        assert_eq!(state.toasts.len(), 1);
+        assert_eq!(state.toasts[0].severity, ToastSeverity::Error);
+
+        state.clock = 10.0 + ERROR_TOAST_SECS + 0.1;
+        assert!(state.expire_toasts());
+        assert!(state.toasts.is_empty(), "errors auto-dismiss too");
+    }
+
+    #[test]
+    fn a_toast_can_be_dismissed_early_and_searching_ends_with_its_outcome() {
+        let (mut state, id, _dir) = state_with_file_view(false);
+        state.open_search();
+        state.search_mut().query.text = "three".into();
+        state.run_search();
+        assert!(state.searching(), "pending while the search runs");
+        assert!(state.toasts.is_empty(), "Searching… is no timed toast");
+
+        let request = state.search().request.clone().expect("the search request");
+        let ticket = Ticket {
+            tab: id,
+            generation: state.tabs.get(id).unwrap().generation,
+        };
+        let path = RepoPath::parse(b"a.txt").unwrap();
+        assert!(state.apply_search(
+            ticket,
+            request,
+            Ok(gitto_core::SearchResults {
+                hits: vec![gitto_core::SearchHit {
+                    path,
+                    line: 3,
+                    text: b"three".to_vec(),
+                }],
+                truncated: false,
+            }),
+        ));
+        assert!(!state.searching(), "the outcome ends Searching… at once");
+        assert_eq!(state.toasts.len(), 1, "the result toast supersedes it");
+        assert_eq!(state.toasts[0].text, "1 matches");
+        assert_eq!(state.toasts[0].severity, ToastSeverity::Info);
+
+        let id = state.toasts[0].id;
+        state.dismiss_toast(id);
+        assert!(state.toasts.is_empty());
     }
 
     fn git(repo: &Path, args: &[&str]) {

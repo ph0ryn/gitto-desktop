@@ -5,7 +5,7 @@ use rune::{Cx, El, SystemMaterial, col, el};
 use crate::app::State;
 use chrome::{start_screen, tab_context_menu, titlebar};
 use overlays::overlay;
-use status::status_bar;
+use status::{status_bar, toast_stack};
 use theme::palette;
 use workspace::workspace;
 
@@ -64,6 +64,11 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     let mut root = root.child(material).child(shell);
     if let Some(overlay) = overlay(state, &p) {
         root = root.child(overlay);
+    }
+    // Toasts sit above modal overlays too: an error raised inside Settings
+    // (installing the launcher) must stay visible over its scrim.
+    if let Some(toasts) = toast_stack(state, &p) {
+        root = root.child(toasts);
     }
     tab_context_menu(root, state, &p)
 }

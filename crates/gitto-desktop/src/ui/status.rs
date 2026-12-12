@@ -1,9 +1,9 @@
 //! The bottom status bar.
 
-use rune::{Color, El, Icon, icon, row, text};
+use rune::{Color, El, Icon, col, icon, row, text};
 use rune_kit::glyphs as g;
 
-use crate::app::State;
+use crate::app::{State, ToastSeverity};
 use crate::settings::Pane;
 
 use super::theme::{Palette, small};
@@ -81,25 +81,6 @@ pub(super) fn status_bar(state: &State, p: &Palette) -> El {
             .shrink()
             .grow(1.),
     );
-    if let Some(failure) = &state.status.failure {
-        bar = bar.child(
-            text(failure.clone())
-                .font(small(state))
-                .color(p.deletion)
-                .truncate()
-                .max_w(360.0),
-        );
-    } else if state.status.rechecking {
-        bar = bar.child(text("Checking…").font(small(state)).color(p.accent));
-    } else if let Some(message) = &state.status.message {
-        bar = bar.child(
-            text(message.clone())
-                .font(small(state))
-                .color(p.muted)
-                .truncate()
-                .max_w(360.0),
-        );
-    }
     if state.tabs.active_tab().is_none() {
         return bar;
     }
@@ -124,6 +105,83 @@ pub(super) fn status_bar(state: &State, p: &Palette) -> El {
             &g::CLOCK,
         ));
     bar
+}
+
+/// The toasts floating above the footer's right end, newest nearest the
+/// bottom edge. Event toasts dismiss themselves on their own timer (the
+/// × is only an early exit); the Searching… indicator is state-bound: it
+/// is present exactly while the selected tab's search is pending and
+/// leaves the moment its outcome lands, never on a timer.
+pub(super) fn toast_stack(state: &State, p: &Palette) -> Option<El> {
+    if state.toasts.is_empty() && !state.searching() {
+        return None;
+    }
+    let mut stack = col()
+        .key("toasts")
+        .pin(None, None, Some(12.0), Some(STATUS + 12.0))
+        .gap(8.0)
+        .items_end()
+        // A dismissed or expired toast leaves at once; the default exit
+        // spring would keep it presented well past its deadline.
+        .child_exit_motion(rune::Anim::INSTANT);
+    if state.searching() {
+        stack = stack.child(
+            toast_shell("toast-searching", p)
+                .child(text("Searching…").font(small(state)).color(p.muted)),
+        );
+    }
+    for toast in &state.toasts {
+        let id = toast.id;
+        let color = match toast.severity {
+            ToastSeverity::Error => p.deletion,
+            ToastSeverity::Info => p.text,
+        };
+        stack = stack.child(
+            toast_shell(&format!("toast-{id}"), p)
+                .child(
+                    // No grow/max_w here: in the shrink-to-fit row they
+                    // collapse the text to its longest word. Wrap anywhere
+                    // so a long path breaks instead of forcing the card
+                    // past the window edge (the row's max_w caps it).
+                    text(toast.text.clone())
+                        .font(small(state))
+                        .color(color)
+                        .wrap()
+                        .wrap_anywhere()
+                        .min_w(0.0)
+                        .shrink(),
+                )
+                .child(
+                    row()
+                        .key(format!("toast-close-{id}"))
+                        .size(20.0, 20.0)
+                        .center()
+                        .radius(4.0)
+                        .focusable(true)
+                        .role("button")
+                        .label("Dismiss")
+                        .hover_fill(p.selection)
+                        .on_press(move |s: &mut State| s.dismiss_toast(id))
+                        .child(text("×").font(small(state)).color(p.muted)),
+                ),
+        );
+    }
+    Some(stack)
+}
+
+/// One toast's card, after the floating diff tools (`ui/panes/content.rs`).
+fn toast_shell(key: &str, p: &Palette) -> El {
+    row()
+        .key(key.to_owned())
+        .max_w(420.0)
+        .padding(10.0)
+        .gap(8.0)
+        .center_y()
+        .radius(8.0)
+        .fill(p.menu)
+        .backdrop_blur(12.0)
+        .border(1.0, p.border)
+        .shadow(6.0, 12.0, Color::BLACK.alpha(0.25))
 }
 
 // ----- overlays ----------------------------------------------------------------
