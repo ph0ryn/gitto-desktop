@@ -1,6 +1,9 @@
 //! The Content pane: file text, diffs and image comparison.
 
-use rune::{Color, El, ScrollSpec, col, el, row, text};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use rune::{Color, El, Live, ScrollPos, ScrollSpec, col, el, row, text};
 use rune_kit::glyphs as g;
 use rune_kit::{ScrollBar, ScrollBarStyle};
 
@@ -536,45 +539,326 @@ fn diff_panel(state: &State, p: &Palette) -> El {
     if let Some(header) = diff_header(state, p) {
         panel = panel.child(header);
     }
+    let single = state.active_diff().only().is_some();
+    let header_top = if single { 0. } else { 36. };
     let diff_view = rune_kit::diff::DiffView::new(
         |s: &State| s.active_diff(),
         |s: &mut State| s.active_diff_mut(),
     )
-    .header_height(if state.active_diff().only().is_some() {
-        0.
-    } else {
-        36.
-    })
+    .header_height(header_top)
     .key("diff-view")
     .focusable(true)
     .on_visible_file(|s: &mut State, file| s.note_visible_file(file))
     .on_visible_rows(|s: &mut State, range| s.mark_visible_diff(range));
-    // The same gutter-mode bars as the file view, mounted by the diff view
-    // itself — vertical only while wrapped, both axes while unwrapped. The
-    // strips' room is reserved by padding the diff root on the right (and
-    // below while unwrapped), so both tracks sit over the pane background
-    // outside the scroll viewport and the bottom-right corner stays empty.
-    // The style carries no track offset: kit derives the unwrapped
-    // horizontal bar from the same single style (`style.horizontal()`), so
-    // offsetting its start past the line-number gutter would push the
-    // vertical track down by the same amount; with offset 0 kit starts the
-    // vertical track at the viewport top (below the sticky header), and
-    // the horizontal track begins at the viewport's left edge in the
-    // reserved strip below the rows.
+    // The diff's bars are mounted here, not by kit: `DiffView` takes a
+    // single `ScrollBarStyle` and derives the horizontal bar from it
+    // (`style.horizontal()`), so one track offset would have to serve both
+    // axes — starting the horizontal track after the line-number gutter
+    // pushed the vertical track down by the same amount, and vice versa.
+    // Driving the bars from `on_scroll_offset` gives each axis its own
+    // start: the vertical hugs the viewport top (below the sticky file
+    // header while a whole comparison shows), the horizontal starts after
+    // the widest shown file's line-number gutter. The strips' room is
+    // reserved by padding the diff root on the right (and below while
+    // unwrapped), so both tracks sit over the pane background outside the
+    // scroll viewport and the bottom-right corner stays empty. Thumb
+    // size and ink match the file view's shared style.
     let style = content_scroll_bar(p);
     let strip = style.strip();
     let wrap = state.settings.wrap;
-    let diff = diff_view.scroll_bar_styled(style).build(state, &kit);
+    let gutter_w = if wrap {
+        0.0
+    } else {
+        let diff = state.active_diff();
+        let files = match diff.only() {
+            Some(f) => f..f.saturating_add(1).min(diff.files().len()),
+            None => 0..diff.files().len(),
+        };
+        files
+            .map(|f| diff_view.annotation_gutter_w(diff, f))
+            .fold(0.0_f32, f32::max)
+    };
+    let bars = Rc::new(DiffBars::new(header_top, gutter_w, wrap, p));
+    let on_scroll = Rc::clone(&bars);
+    let diff = diff_view
+        .scroll_bar(false)
+        .on_scroll_offset(move |at| on_scroll.update(at))
+        .build(state, &kit);
     let diff = if wrap {
         diff.pr(strip)
     } else {
         diff.pr(strip).pb(strip)
+    };
+    let diff = diff.child(diff_bar_element(&bars, true));
+    let diff = if wrap {
+        diff
+    } else {
+        diff.child(diff_bar_element(&bars, false))
     };
     panel.child(if p.code.a == 1. {
         diff
     } else {
         diff.shader(diff_glass(base))
     })
+}
+
+/// Diff scroll-bar geometry, in points, matching the shared style's
+/// `webkit_parts(12, 2, 4)`: a 12pt strip with an 8pt thumb pill inset 2pt
+/// from each side, tracks starting 4pt in from the ends, thumb at least
+/// 32pt long including its 2pt clear border at each end.
+const DIFF_BAR_STRIP: f32 = 12.0;
+const DIFF_BAR_THUMB: f32 = 8.0;
+const DIFF_BAR_EDGE: f32 = 2.0;
+const DIFF_BAR_INSET: f32 = 4.0;
+const DIFF_BAR_MIN_THUMB: f32 = 32.0;
+
+/// One axis of a diff scroll bar: `(track start, track length, thumb length
+/// including clear border)`, or `None` when the content fits on that axis.
+/// The visible span excludes `top` — the sticky header height for the
+/// vertical bar, the line-number gutter width for the horizontal one — so
+/// the thumb is sized to the span the track actually pages through.
+fn diff_bar_axis(viewport_len: f32, max_off: f32, top: f32) -> Option<(f32, f32, f32)> {
+    let span = viewport_len - top;
+    let avail = span - 2.0 * DIFF_BAR_INSET;
+    if max_off <= 0.0 || avail < DIFF_BAR_MIN_THUMB {
+        return None;
+    }
+    let thumb = (avail * span / (span + max_off)).clamp(DIFF_BAR_MIN_THUMB, avail);
+    Some((top + DIFF_BAR_INSET, avail, thumb))
+}
+
+/// Live geometry for the diff's own scroll bars (see `diff_panel`), driven
+/// by the diff view's `on_scroll_offset` notifications and dragged through
+/// `Tx::scroll_bar_to` on the internal scroll viewport.
+struct DiffBars {
+    pos: RefCell<ScrollPos>,
+    viewport_path: RefCell<String>,
+    top: f32,
+    gutter_w: f32,
+    wrap: bool,
+    rest: Color,
+    hover: Color,
+    v_track: Live<[f32; 4]>,
+    v_slot: Live<[f32; 4]>,
+    v_thumb: Live<[f32; 4]>,
+    h_track: Live<[f32; 4]>,
+    h_slot: Live<[f32; 4]>,
+    h_thumb: Live<[f32; 4]>,
+    v_fill: Live<Color>,
+    h_fill: Live<Color>,
+}
+
+impl DiffBars {
+    fn new(top: f32, gutter_w: f32, wrap: bool, p: &Palette) -> Self {
+        // Same ink as `content_scroll_bar` (the file view's style), applied
+        // to live fills so hover can deepen it without a view commit.
+        let rest = p.muted.alpha(0.35);
+        Self {
+            pos: RefCell::new(ScrollPos::default()),
+            viewport_path: RefCell::new(String::new()),
+            top,
+            gutter_w,
+            wrap,
+            rest,
+            hover: p.muted.alpha(0.55),
+            v_track: Live::new([0.0; 4]),
+            v_slot: Live::new([0.0; 4]),
+            v_thumb: Live::new([0.0; 4]),
+            h_track: Live::new([0.0; 4]),
+            h_slot: Live::new([0.0; 4]),
+            h_thumb: Live::new([0.0; 4]),
+            v_fill: Live::new(rest),
+            h_fill: Live::new(rest),
+        }
+    }
+
+    fn update(&self, at: ScrollPos) {
+        *self.pos.borrow_mut() = at;
+        let border = 2.0 * DIFF_BAR_EDGE;
+        match diff_bar_axis(at.viewport[1], at.max[1], self.top) {
+            Some((start, avail, thumb_len)) => {
+                let travel = avail - thumb_len;
+                let frac = (at.offset[1] / at.max[1].max(f32::MIN_POSITIVE)).clamp(0.0, 1.0);
+                self.v_track
+                    .set([at.viewport[0], start, DIFF_BAR_STRIP, avail]);
+                self.v_slot.set([
+                    DIFF_BAR_EDGE,
+                    DIFF_BAR_EDGE + travel * frac,
+                    DIFF_BAR_THUMB,
+                    thumb_len - border,
+                ]);
+                self.v_thumb
+                    .set([0.0, 0.0, DIFF_BAR_THUMB, thumb_len - border]);
+            }
+            None => {
+                self.v_track.set([
+                    at.viewport[0],
+                    self.top + DIFF_BAR_INSET,
+                    DIFF_BAR_STRIP,
+                    0.0,
+                ]);
+                self.v_slot
+                    .set([DIFF_BAR_EDGE, DIFF_BAR_EDGE, DIFF_BAR_THUMB, 0.0]);
+                self.v_thumb.set([0.0, 0.0, DIFF_BAR_THUMB, 0.0]);
+            }
+        }
+        if self.wrap {
+            return;
+        }
+        match diff_bar_axis(at.viewport[0], at.max[0], self.gutter_w) {
+            Some((start, avail, thumb_len)) => {
+                let travel = avail - thumb_len;
+                let frac = (at.offset[0] / at.max[0].max(f32::MIN_POSITIVE)).clamp(0.0, 1.0);
+                self.h_track
+                    .set([start, at.viewport[1], avail, DIFF_BAR_STRIP]);
+                self.h_slot.set([
+                    DIFF_BAR_EDGE + travel * frac,
+                    DIFF_BAR_EDGE,
+                    thumb_len - border,
+                    DIFF_BAR_THUMB,
+                ]);
+                self.h_thumb
+                    .set([0.0, 0.0, thumb_len - border, DIFF_BAR_THUMB]);
+            }
+            None => {
+                self.h_track.set([
+                    self.gutter_w + DIFF_BAR_INSET,
+                    at.viewport[1],
+                    0.0,
+                    DIFF_BAR_STRIP,
+                ]);
+                self.h_slot
+                    .set([DIFF_BAR_EDGE, DIFF_BAR_EDGE, 0.0, DIFF_BAR_THUMB]);
+                self.h_thumb.set([0.0, 0.0, 0.0, DIFF_BAR_THUMB]);
+            }
+        }
+    }
+}
+
+/// One diff scroll bar element: a track in the reserved strip beside (or
+/// below) the diff root with its thumb pill. Both axes share the handler;
+/// `vertical` picks the lives and the dragged axis.
+fn diff_bar_element(bars: &Rc<DiffBars>, vertical: bool) -> El {
+    let (track, slot, thumb, fill, key) = if vertical {
+        (
+            &bars.v_track,
+            &bars.v_slot,
+            &bars.v_thumb,
+            &bars.v_fill,
+            "scroll-bar",
+        )
+    } else {
+        (
+            &bars.h_track,
+            &bars.h_slot,
+            &bars.h_thumb,
+            &bars.h_fill,
+            "scroll-bar-x",
+        )
+    };
+    let drag_bars = Rc::clone(bars);
+    let hover_bars = Rc::clone(bars);
+    let path_bars = Rc::clone(bars);
+    el().key(key)
+        .absolute(0.0, 0.0)
+        .live_rect(track)
+        .a11y_hidden()
+        .bind_path(move |path, _patch| {
+            // The internal scroll viewport is the root's `scroll` child.
+            if let Some((parent, _)) = path.rsplit_once('/') {
+                *path_bars.viewport_path.borrow_mut() = format!("{parent}/scroll");
+            }
+        })
+        .on_drag_any(move |d, tx| diff_bar_drag(&drag_bars, vertical, d, tx))
+        .on_hover_change_any(move |inside, tx| {
+            tx.live_only();
+            let ink = if inside {
+                hover_bars.hover
+            } else {
+                hover_bars.rest
+            };
+            if vertical {
+                hover_bars.v_fill.set(ink);
+            } else {
+                hover_bars.h_fill.set(ink);
+            }
+        })
+        .child(
+            el().key("thumb-slot")
+                .absolute(0.0, 0.0)
+                .live_rect(slot)
+                .child(
+                    el().key("thumb")
+                        .absolute(0.0, 0.0)
+                        .live_rect(thumb)
+                        .radius(DIFF_BAR_THUMB / 2.0)
+                        .live_fill(fill),
+                ),
+        )
+}
+
+/// Dragging the thumb scrolls the diff; pressing the track outside the
+/// thumb pages toward the press once (the held-repeat paging kit's own
+/// bars do is not reproduced).
+fn diff_bar_drag(bars: &DiffBars, vertical: bool, d: &mut rune::Drag, tx: &mut rune::Tx) {
+    tx.live_only();
+    let at = *bars.pos.borrow();
+    let (vp_len, max_off, off, top) = if vertical {
+        (at.viewport[1], at.max[1], at.offset[1], bars.top)
+    } else {
+        (at.viewport[0], at.max[0], at.offset[0], bars.gutter_w)
+    };
+    let Some((_, avail, thumb_len)) = diff_bar_axis(vp_len, max_off, top) else {
+        return;
+    };
+    let target = bars.viewport_path.borrow().clone();
+    if target.is_empty() {
+        return;
+    }
+    let travel_max = avail - thumb_len;
+    let frac = if max_off > 0.0 {
+        (off / max_off).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let thumb_start = DIFF_BAR_EDGE + travel_max * frac;
+    let drawn = thumb_len - 2.0 * DIFF_BAR_EDGE;
+    let along = if vertical { d.y } else { d.x };
+    let delta = if vertical { d.dy } else { d.dx };
+    let scroll = |tx: &mut rune::Tx, to: f32| {
+        if vertical {
+            tx.scroll_bar_to(&target, at.offset[0], to);
+        } else {
+            tx.scroll_bar_to(&target, to, at.offset[1]);
+        }
+    };
+    match d.phase {
+        rune::Phase::Down => {
+            if (thumb_start..=thumb_start + drawn).contains(&along) {
+                d.data = thumb_start;
+            } else {
+                // Outside the thumb: page toward the press, then ignore
+                // the rest of this gesture (data < 0 marks paging).
+                d.data = -1.0;
+                let dir = if along < thumb_start { -1.0 } else { 1.0 };
+                let to = (off + dir * (vp_len - top) * 0.9).clamp(0.0, max_off);
+                scroll(tx, to);
+            }
+        }
+        rune::Phase::Move => {
+            if d.data < 0.0 {
+                return;
+            }
+            let new_start = (d.data + delta).clamp(DIFF_BAR_EDGE, DIFF_BAR_EDGE + travel_max);
+            let f = if travel_max > 0.0 {
+                (new_start - DIFF_BAR_EDGE) / travel_max
+            } else {
+                0.0
+            };
+            scroll(tx, f * max_off);
+        }
+        _ => {}
+    }
 }
 
 /// Rune paints opaque rows so sticky headers and gutters mask the scrolled

@@ -1791,15 +1791,23 @@ fn the_diff_view_scroll_bars_sit_outside_the_viewport_like_the_file_view() {
             htrack[0] + htrack[2] <= vtrack[0] + 1.0 && vtrack[1] + vtrack[3] <= htrack[1] + 1.0,
             "{label}: the bottom-right corner between the bars stays clear: v {vtrack:?}, h {htrack:?}"
         );
-        // Kit derives the horizontal bar from the same single style as the
-        // vertical (DiffView::scroll_bar_styled), so the horizontal track
-        // starts flush at the viewport's left edge in the strip below the
-        // rows instead of after the sticky line-number gutter; starting it
-        // after the gutter would push the vertical track down by the same
-        // offset. It must still hug the left edge of the reserved strip.
+        // The horizontal track starts at the left line-number area's right
+        // edge: the sticky gutter in unified mode, the first number cell
+        // in split mode. (Kit's single-style bars cannot offset the two
+        // axes independently, so the diff mounts its own bars — see
+        // `diff_panel`.)
+        let gutter_right = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                e.path.contains("diff-view")
+                    && (e.path.ends_with("/gutter") || e.path.ends_with("/old/n"))
+            })
+            .map(|e| e.rect[0] + e.rect[2])
+            .unwrap_or_else(|| panic!("{label}: a diff line-number area draws"));
         assert!(
-            htrack[0] >= scroll[0] - 1.0 && htrack[0] <= scroll[0] + 8.0,
-            "{label}: horizontal track hugs the viewport's left edge below the rows: track {htrack:?}, scroll {scroll:?}"
+            htrack[0] >= gutter_right - 1.0 && htrack[0] <= gutter_right + 10.0,
+            "{label}: horizontal bar starts at the line-number area's right edge: track {htrack:?}, gutter right {gutter_right}"
         );
         let hthumb = rt
             .elements()
