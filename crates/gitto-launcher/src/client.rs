@@ -6,6 +6,13 @@
 //! which sends the caller to the GUI startup path. Other connection errors are
 //! environment failures and are reported without trying to start the app
 //! again, so the launcher does not loop on the same failure.
+//!
+//! The first connection attempt has no explicit timer: `std` has no connect
+//! timeout for Unix sockets, and a local connect either succeeds at once or
+//! fails at once with `ENOENT` / `ECONNREFUSED`. The 300 ms budget from the
+//! design is covered by those classifications instead of a timer; a stalled
+//! listener (full backlog) is reported as a connection error instead of being
+//! mistaken for a stopped app.
 
 use std::io;
 use std::time::{Duration, Instant};
@@ -25,7 +32,7 @@ pub enum DeliverError {
     ClosedEarly,
     /// The peer did not answer within the reply timeout.
     NoResponse,
-    /// The peer answered with something that is not `ok` / `err <code>`.
+    /// The peer answered with something that is not `ok` / `err <code> [<hex>]`.
     UnexpectedReply,
     /// The request or reply could not be transferred.
     Io(io::Error),
@@ -269,7 +276,10 @@ mod tests {
 
         assert_eq!(
             deliver(&endpoint, &request).expect("reply"),
-            Reply::Err(codec::ErrorCode::NotARepository)
+            Reply::Err {
+                code: codec::ErrorCode::NotARepository,
+                message: None,
+            }
         );
         server.join().expect("server thread");
         let _ = std::fs::remove_file(&path);
@@ -278,8 +288,26 @@ mod tests {
     #[test]
     fn a_missing_socket_means_the_app_is_not_running() {
         let (endpoint, path) = socket_endpoint();
-        let error = deliver(&endpoint, b"gitto-ipc 1 activate\n").expect_err("no listener");
+        let error = deliver(&endpoint, b"gitto-ipc 1 activate -\n").expect_err("no listener");
         assert!(matches!(error, DeliverError::NotRunning));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn an_error_message_is_decoded_from_the_reply() {
+        let (endpoint, path) = socket_endpoint();
+        let listener = UnixListener::bind(&path).expect("bind test socket");
+        let request = codec::open_request(std::path::Path::new("/tmp"));
+        let server = serve_once(listener, &request, b"err internal 6f6f7073\n");
+
+        assert_eq!(
+            deliver(&endpoint, &request).expect("reply"),
+            Reply::Err {
+                code: codec::ErrorCode::Internal,
+                message: Some("oops".to_owned()),
+            }
+        );
+        server.join().expect("server thread");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -293,7 +321,7 @@ mod tests {
         });
 
         let error =
-            deliver(&endpoint, b"gitto-ipc 1 activate\n").expect_err("connection closed early");
+            deliver(&endpoint, b"gitto-ipc 1 activate -\n").expect_err("connection closed early");
         assert!(
             matches!(error, DeliverError::ClosedEarly | DeliverError::NoResponse),
             "{error:?}"
@@ -314,7 +342,7 @@ mod tests {
 
         let error = deliver_with_timeout(
             &endpoint,
-            b"gitto-ipc 1 activate\n",
+            b"gitto-ipc 1 activate -\n",
             Duration::from_millis(20),
         )
         .expect_err("no reply within the timeout");
@@ -328,7 +356,7 @@ mod tests {
         let (endpoint, path) = socket_endpoint();
         let error = deliver_until(
             &endpoint,
-            b"gitto-ipc 1 activate\n",
+            b"gitto-ipc 1 activate -\n",
             Duration::from_millis(50),
             Duration::from_millis(10),
         )
@@ -350,7 +378,7 @@ mod tests {
 
         let reply = deliver_until(
             &endpoint,
-            b"gitto-ipc 1 activate\n",
+            b"gitto-ipc 1 activate -\n",
             Duration::from_secs(2),
             Duration::from_millis(10),
         )

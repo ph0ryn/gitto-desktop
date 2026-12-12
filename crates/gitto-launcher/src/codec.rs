@@ -4,7 +4,8 @@
 //! `gitto-ipc 1 open <hex-path>` where `<hex-path>` is the lower-case hex of
 //! the path bytes (Unix: `OsStr` bytes, Windows: the UTF-8 of the wide path).
 //! Hex avoids escaping rules and keeps non-UTF-8 paths intact. The reply is
-//! `ok` or `err <code>`.
+//! `ok` or `err <code> [<hex-message>]`, where the optional message is the hex
+//! of the UTF-8 text the app wants to show next to the code.
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -19,12 +20,17 @@ pub const MAX_REQUEST_LINE: usize = 16 * 1024;
 pub const MAX_REPLY_LINE: usize = 4 * 1024;
 
 /// A reply the launcher can understand.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reply {
     /// The GUI accepted the request and owns it from now on.
     Ok,
     /// The GUI rejected the request with a protocol error code.
-    Err(ErrorCode),
+    Err {
+        /// Why the request was rejected.
+        code: ErrorCode,
+        /// Optional human-readable detail, already decoded from hex.
+        message: Option<String>,
+    },
 }
 
 /// Error codes the GUI may answer with.
@@ -73,9 +79,9 @@ pub fn open_request(path: &Path) -> Vec<u8> {
     line
 }
 
-/// Builds `gitto-ipc 1 activate\n`, used to bring the running app forward.
+/// Builds `gitto-ipc 1 activate -\n`, used to bring the running app forward.
 pub fn activate_request() -> Vec<u8> {
-    format!("{PROTOCOL} activate\n").into_bytes()
+    format!("{PROTOCOL} activate -\n").into_bytes()
 }
 
 /// Lower-case hex encoding of `bytes`.
@@ -89,10 +95,32 @@ pub fn hex_encode(bytes: &[u8]) -> String {
     encoded
 }
 
+/// Decodes hex, accepting lower- and upper-case digits.
+pub fn hex_decode(encoded: &str) -> Option<Vec<u8>> {
+    let digits = encoded.as_bytes();
+    if !digits.len().is_multiple_of(2) {
+        return None;
+    }
+    digits
+        .chunks_exact(2)
+        .map(|pair| Some(nibble(pair[0])? << 4 | nibble(pair[1])?))
+        .collect()
+}
+
+fn nibble(digit: u8) -> Option<u8> {
+    match digit {
+        b'0'..=b'9' => Some(digit - b'0'),
+        b'a'..=b'f' => Some(digit - b'a' + 10),
+        b'A'..=b'F' => Some(digit - b'A' + 10),
+        _ => None,
+    }
+}
+
 /// Decodes a reply line including its trailing newline.
 ///
-/// Returns `None` for anything that is not `ok\n` or `err <known-code>\n`,
-/// including a line without a trailing newline.
+/// Returns `None` for anything that is not `ok\n`, `err <known-code>\n`, or
+/// `err <known-code> <hex-message>\n`, including a line without a trailing
+/// newline.
 pub fn parse_reply(line: &[u8]) -> Option<Reply> {
     let line = line.strip_suffix(b"\n")?;
     if line == b"ok" {
@@ -103,11 +131,18 @@ pub fn parse_reply(line: &[u8]) -> Option<Reply> {
     if parts.next()? != "err" {
         return None;
     }
-    let code = parts.next()?;
+    let code = ErrorCode::parse(parts.next()?)?;
+    let message = match parts.next() {
+        None => None,
+        Some(encoded) => {
+            let bytes = hex_decode(encoded)?;
+            Some(String::from_utf8_lossy(&bytes).into_owned())
+        }
+    };
     if parts.next().is_some() {
         return None;
     }
-    Some(Reply::Err(ErrorCode::parse(code)?))
+    Some(Reply::Err { code, message })
 }
 
 /// Path bytes as they are sent over the wire.
@@ -145,7 +180,17 @@ mod tests {
 
     #[test]
     fn activate_request_has_the_contract_shape() {
-        assert_eq!(activate_request(), b"gitto-ipc 1 activate\n".to_vec());
+        assert_eq!(activate_request(), b"gitto-ipc 1 activate -\n".to_vec());
+    }
+
+    #[test]
+    fn hex_decodes_lower_and_upper_case() {
+        assert_eq!(hex_decode(""), Some(Vec::new()));
+        assert_eq!(hex_decode("2f746d70"), Some(b"/tmp".to_vec()));
+        assert_eq!(hex_decode("2F746D70"), Some(b"/tmp".to_vec()));
+        assert_eq!(hex_decode("abc"), None);
+        assert_eq!(hex_decode("zz"), None);
+        assert_eq!(hex_decode("0g"), None);
     }
 
     #[cfg(unix)]
@@ -176,7 +221,24 @@ mod tests {
         assert_eq!(parse_reply(b"ok\n"), Some(Reply::Ok));
         assert_eq!(
             parse_reply(b"err not-a-repository\n"),
-            Some(Reply::Err(ErrorCode::NotARepository))
+            Some(Reply::Err {
+                code: ErrorCode::NotARepository,
+                message: None,
+            })
+        );
+        assert_eq!(
+            parse_reply(b"err bad-request 6e6f7420612070617468\n"),
+            Some(Reply::Err {
+                code: ErrorCode::BadRequest,
+                message: Some("not a path".to_owned()),
+            })
+        );
+        assert_eq!(
+            parse_reply(b"err unsupported-version 32\n"),
+            Some(Reply::Err {
+                code: ErrorCode::UnsupportedVersion,
+                message: Some("2".to_owned()),
+            })
         );
         for code in [
             ErrorCode::UnsupportedVersion,
@@ -202,9 +264,23 @@ mod tests {
             b"err \n",
             b"err unknown-code\n",
             b"err internal extra\n",
+            b"err internal 6\n",
+            b"err internal 0g\n",
+            b"err internal 620062 extra\n",
             b"\xff\n",
         ] {
             assert_eq!(parse_reply(line), None, "{line:?}");
         }
+    }
+
+    #[test]
+    fn a_message_with_invalid_utf8_is_replaced_for_display() {
+        assert_eq!(
+            parse_reply(b"err internal ff\n"),
+            Some(Reply::Err {
+                code: ErrorCode::Internal,
+                message: Some("\u{fffd}".to_owned()),
+            })
+        );
     }
 }

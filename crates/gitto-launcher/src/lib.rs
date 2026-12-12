@@ -10,10 +10,10 @@
 //!
 //! ```text
 //! gitto-ipc 1 open <hex-encoded-absolute-path>\n
-//! gitto-ipc 1 activate\n
+//! gitto-ipc 1 activate -\n
 //! ```
 //!
-//! and the reply is `ok\n` or `err <code>\n`.
+//! and the reply is `ok\n` or `err <code> [<hex-message>]\n`.
 
 #![forbid(unsafe_code)]
 
@@ -110,20 +110,38 @@ fn deliver_error(error: client::DeliverError) -> LauncherError {
 fn accept(reply: codec::Reply, target: &Path) -> Result<(), LauncherError> {
     match reply {
         codec::Reply::Ok => Ok(()),
-        codec::Reply::Err(code) => Err(LauncherError::Runtime(reply_message(code, target))),
+        codec::Reply::Err { code, message } => Err(LauncherError::Runtime(reply_message(
+            code,
+            message.as_deref(),
+            target,
+        ))),
     }
 }
 
-fn reply_message(code: codec::ErrorCode, target: &Path) -> String {
+fn reply_message(code: codec::ErrorCode, message: Option<&str>, target: &Path) -> String {
     use codec::ErrorCode;
     let path = target.display();
     match code {
-        ErrorCode::UnsupportedVersion => "the app speaks protocol v1 only; update both".to_owned(),
-        ErrorCode::BadRequest => "the app rejected the request".to_owned(),
+        ErrorCode::UnsupportedVersion => match message {
+            Some(version) => {
+                format!("the app speaks protocol v1 only (got {version}); update both")
+            }
+            None => "the app speaks protocol v1 only; update both".to_owned(),
+        },
+        ErrorCode::BadRequest => match message {
+            Some(message) => format!("the app rejected the request: {message}"),
+            None => "the app rejected the request".to_owned(),
+        },
         ErrorCode::NotADirectory => format!("not a directory: {path}"),
         ErrorCode::NotARepository => format!("not inside a Git repository: {path}"),
-        ErrorCode::Unreadable => format!("the app cannot read: {path}"),
-        ErrorCode::Internal => "the app failed to accept the request".to_owned(),
+        ErrorCode::Unreadable => match message {
+            Some(message) => message.to_owned(),
+            None => format!("the app cannot read: {path}"),
+        },
+        ErrorCode::Internal => match message {
+            Some(message) => message.to_owned(),
+            None => "the app failed to accept the request".to_owned(),
+        },
     }
 }
 
@@ -145,7 +163,7 @@ mod tests {
     #[test]
     fn error_codes_become_launcher_messages() {
         let target = Path::new("/repo");
-        let message = |code| reply_message(code, target);
+        let message = |code| reply_message(code, None, target);
         assert_eq!(
             message(codec::ErrorCode::NotADirectory),
             "not a directory: /repo"
@@ -165,6 +183,31 @@ mod tests {
         assert!(
             message(codec::ErrorCode::UnsupportedVersion).contains("protocol v1"),
             "unsupported-version must mention the protocol version"
+        );
+    }
+
+    #[test]
+    fn a_detail_from_the_app_is_used_in_the_message() {
+        let target = Path::new("/repo");
+        assert_eq!(
+            reply_message(codec::ErrorCode::BadRequest, Some("weird path"), target),
+            "the app rejected the request: weird path"
+        );
+        assert_eq!(
+            reply_message(codec::ErrorCode::UnsupportedVersion, Some("2"), target),
+            "the app speaks protocol v1 only (got 2); update both"
+        );
+        assert_eq!(
+            reply_message(
+                codec::ErrorCode::Unreadable,
+                Some("permission denied"),
+                target
+            ),
+            "permission denied"
+        );
+        assert_eq!(
+            reply_message(codec::ErrorCode::Internal, Some("failed"), target),
+            "failed"
         );
     }
 
