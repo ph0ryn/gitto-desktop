@@ -256,23 +256,55 @@ fn showing_diff(state: &State) -> bool {
 
 /// The Unified/Split switch floating at the content's bottom-right while
 /// a text diff shows: both layouts side by side, the active one
-/// highlighted (`docs/spec.md:57`). Line wrapping lives in Settings.
+/// highlighted (`docs/spec.md:57`). Line wrapping lives in Settings. The
+/// highlight is a single pill behind the active segment — the inactive
+/// segment is plain text on the track — and the pill slides to the newly
+/// active segment on the kit control spring, the same sliding indicator
+/// `rune_kit::SegmentedControl` uses.
 fn diff_tools(state: &State, p: &Palette) -> Option<El> {
     if !showing_diff(state) {
         return None;
     }
     let split = state.settings.diff_layout == DiffLayout::Split;
+    // Track geometry shared by the segments and the indicator, so the
+    // pill lands exactly on the active segment: segment widths are fixed
+    // to their measured label widths (plus the segments' own x padding),
+    // and the pill's x is the track padding plus every segment before the
+    // active one, with the track gaps between them.
+    const TRACK_PAD: f32 = 3.0;
+    const TRACK_GAP: f32 = 2.0;
+    const SEG_H: f32 = 24.0;
+    const SEG_PAD_X: f32 = 8.0;
+    let seg_w =
+        |label: &str| rune::text::measure(label, &[], small(state), None).0 + 2.0 * SEG_PAD_X;
+    let unified_w = seg_w("Unified");
+    let split_w = seg_w("Split");
+    let (indicator_x, indicator_w) = if split {
+        (TRACK_PAD + unified_w + TRACK_GAP, split_w)
+    } else {
+        (TRACK_PAD, unified_w)
+    };
     Some(
         row()
             .key("diff-tools")
             .pin(None, None, Some(12.0), Some(12.0))
-            .gap(2.0)
-            .padding(3.0)
+            .gap(TRACK_GAP)
+            .padding(TRACK_PAD)
             .radius(16.)
             .fill(p.menu)
             .backdrop_blur(12.0)
             .border(1.0, p.border)
             .shadow(6.0, 12.0, Color::BLACK.alpha(0.20))
+            .child(
+                el().key("diff-tools-indicator")
+                    .absolute(indicator_x, TRACK_PAD)
+                    .w(indicator_w)
+                    .h(SEG_H)
+                    .radius(SEG_H / 2.0)
+                    .fill(p.selection)
+                    .token_motion(rune::tok::motion::SNAPPY)
+                    .a11y_hidden(),
+            )
             .child(layout_segment(
                 state,
                 p,
@@ -280,6 +312,7 @@ fn diff_tools(state: &State, p: &Palette) -> Option<El> {
                 "Unified",
                 DiffLayout::Unified,
                 !split,
+                unified_w,
             ))
             .child(layout_segment(
                 state,
@@ -288,11 +321,14 @@ fn diff_tools(state: &State, p: &Palette) -> Option<El> {
                 "Split",
                 DiffLayout::Split,
                 split,
+                split_w,
             )),
     )
 }
 
-/// One side of the floating Unified/Split switch.
+/// One side of the floating Unified/Split switch: plain text on the
+/// track (no pill of its own in either state); the switch's single
+/// indicator pill shows behind the active side.
 fn layout_segment(
     state: &State,
     p: &Palette,
@@ -300,9 +336,11 @@ fn layout_segment(
     label: &str,
     layout: DiffLayout,
     active: bool,
+    width: f32,
 ) -> El {
     row()
         .key(key.to_owned())
+        .w(width)
         .h(24.0)
         .px(8.0)
         .center_y()
@@ -311,10 +349,7 @@ fn layout_segment(
         .role("button")
         .label(format!("Show {label} diff"))
         .checked(active)
-        .fill(if active { p.selection } else { p.control })
         .cursor(rune::Cursor::Pointer)
-        .hover(p.hover)
-        .press(p.selection)
         .on_press(move |s: &mut State| {
             s.settings.diff_layout = layout;
             s.save_settings();

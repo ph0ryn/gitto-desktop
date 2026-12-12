@@ -820,6 +820,95 @@ fn the_mode_button_and_floating_diff_tools_switch_the_content() {
 }
 
 #[test]
+fn the_diff_tools_have_one_pill_that_slides_behind_the_active_segment() {
+    // One pill (the indicator) sits behind the active segment in both
+    // themes; the inactive segment carries no fill of its own, and the
+    // pill travels between the segments instead of jumping.
+    for system_dark in [false, true] {
+        let (state, _id, _dir) = loaded_state(false, true);
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (1200.0, 800.0),
+            Env {
+                system_dark,
+                scale: 2.0,
+            },
+        );
+        rt.frame(0.0);
+        for _ in 0..120 {
+            rt.frame(1.0 / 60.0);
+        }
+        let info = |rt: &Runtime<State>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("{key} draws"))
+        };
+        let settle = |rt: &Runtime<State>, segment: &str| {
+            let (pill, _) = rt
+                .presented("diff-tools-indicator")
+                .expect("the single indicator pill");
+            let (seg, _) = rt.presented(segment).expect("the active segment");
+            assert!(
+                (pill[0] - seg[0]).abs() < 1.0
+                    && (pill[1] - seg[1]).abs() < 1.0
+                    && (pill[2] - seg[2]).abs() < 1.0
+                    && (pill[3] - seg[3]).abs() < 1.0,
+                "dark={system_dark}: the pill settles exactly behind {segment}: pill {pill:?} seg {seg:?}"
+            );
+            pill
+        };
+        let pills = rt
+            .elements()
+            .iter()
+            .filter(|element| element.key.as_deref() == Some("diff-tools-indicator"))
+            .count();
+        assert_eq!(pills, 1, "dark={system_dark}: exactly one pill");
+        let on_unified = settle(&rt, "diff-tools-unified");
+        assert!(
+            info(&rt, "diff-tools-split").fill.a < 0.01,
+            "dark={system_dark}: the inactive Split segment has no pill fill"
+        );
+        assert!(
+            info(&rt, "diff-tools-indicator").fill.a > 0.1,
+            "dark={system_dark}: the pill itself is filled"
+        );
+
+        let (x, y) = rt.find("diff-tools-split").expect("the Split segment");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        let mut travelled = false;
+        for _ in 0..120 {
+            rt.frame(1.0 / 60.0);
+            let (pill, _) = rt.presented("diff-tools-indicator").unwrap();
+            if pill[0] > on_unified[0] + 1.0 && pill[0] < x - 1.0 {
+                travelled = true;
+            }
+        }
+        assert_eq!(rt.state.settings.diff_layout, DiffLayout::Split);
+        assert!(
+            travelled,
+            "dark={system_dark}: the pill slides through intermediate positions instead of jumping"
+        );
+        settle(&rt, "diff-tools-split");
+        assert!(
+            info(&rt, "diff-tools-unified").fill.a < 0.01,
+            "dark={system_dark}: the inactive Unified segment has no pill fill"
+        );
+
+        let (x, y) = rt.find("diff-tools-unified").expect("the Unified segment");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..120 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rt.state.settings.diff_layout, DiffLayout::Unified);
+        settle(&rt, "diff-tools-unified");
+    }
+}
+
+#[test]
 fn the_diff_button_stays_out_of_the_overview_and_sits_left_of_find() {
     // A single file is open: the Diff button draws, left of the find tool
     // in the Content header.
