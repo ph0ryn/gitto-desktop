@@ -7,8 +7,8 @@ use crate::app::State;
 use crate::settings::COMMITS_WIDTH;
 use gitto_core::ViewRequest;
 
-use super::super::theme::{Palette, neutral_kit, small, strong, ui_font};
-use super::super::widgets::{button, filter_input, filter_toolbar, pane_header};
+use super::super::theme::{Palette, small, strong, ui_font};
+use super::super::widgets::{button, context_menu, filter_input, filter_toolbar, pane_header};
 
 /// Funnel glyph for the scope toggle (the kit glyphs have no filter icon).
 static FILTER_ICON: rune::Icon = rune::Icon {
@@ -256,24 +256,21 @@ struct CommitRow {
 /// choosing an item copies and closes. The Working Tree pseudo-row has no
 /// hash and deliberately gets no secondary-press handler, so it shows no
 /// menu at all.
-pub(in crate::ui) fn commit_context_menu(mut root: El, state: &State, p: &Palette) -> El {
+pub(in crate::ui) fn commit_context_menu(root: El, state: &State, p: &Palette) -> El {
     if let Some((oid, press)) = &state.commit_context {
         let sha = oid.clone();
-        let mut layer = Vec::new();
-        rune_kit::context_menu("commit-actions", el(), Some(*press))
+        let menu = rune_kit::context_menu("commit-actions", el(), Some(*press))
             .item(
                 rune_kit::MenuItem::new("Copy SHA")
+                    .icon(&g::COPY)
                     .key("commit-copy-sha")
                     .on_select_tx(move |s: &mut State, tx: &mut rune::Tx| {
                         s.commit_context = None;
                         tx.copy(sha.clone());
                     }),
             )
-            .on_close(|s: &mut State| s.commit_context = None)
-            .build_overlay(&neutral_kit(p), &mut layer);
-        for child in layer {
-            root = root.child(child);
-        }
+            .on_close(|s: &mut State| s.commit_context = None);
+        return context_menu(root, p, menu);
     }
     root
 }

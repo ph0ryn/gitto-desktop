@@ -10,10 +10,10 @@ use crate::app::{State, TreeRow};
 use crate::load::Selection;
 use crate::settings::FILES_WIDTH;
 
-use super::super::theme::{Palette, neutral_kit, strong, ui_font};
+use super::super::theme::{Palette, strong, ui_font};
 use super::super::widgets::{
-    TREE_INDENT, TREE_ROW, file_symbol, filter_input, filter_toolbar, folder_symbol, pane_header,
-    tool,
+    TREE_INDENT, TREE_ROW, context_menu, file_symbol, filter_input, filter_toolbar, folder_symbol,
+    pane_header, tool,
 };
 
 pub(in crate::ui) fn files_pane(state: &State, p: &Palette) -> El {
@@ -198,14 +198,14 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow) -> El {
 /// the tab strip's (`chrome::tab_context_menu`): it opens at the press
 /// point, an outside click or Esc closes it through `on_close`, and
 /// choosing an item copies and closes. New actions for a row go here.
-pub(in crate::ui) fn tree_context_menu(mut root: El, state: &State, p: &Palette) -> El {
+pub(in crate::ui) fn tree_context_menu(root: El, state: &State, p: &Palette) -> El {
     if let Some((path, worktree, press)) = &state.tree_context {
         let relative = relative_copy_text(path);
         let absolute = absolute_copy_text(worktree, path);
-        let mut layer = Vec::new();
-        rune_kit::context_menu("tree-actions", el(), Some(*press))
+        let menu = rune_kit::context_menu("tree-actions", el(), Some(*press))
             .item(
                 rune_kit::MenuItem::new("Copy relative path")
+                    .icon(&g::COPY)
                     .key("tree-copy-relative")
                     .on_select_tx(move |s: &mut State, tx: &mut rune::Tx| {
                         s.tree_context = None;
@@ -214,17 +214,15 @@ pub(in crate::ui) fn tree_context_menu(mut root: El, state: &State, p: &Palette)
             )
             .item(
                 rune_kit::MenuItem::new("Copy absolute path")
+                    .icon(&g::FOLDER)
                     .key("tree-copy-absolute")
                     .on_select_tx(move |s: &mut State, tx: &mut rune::Tx| {
                         s.tree_context = None;
                         tx.copy(absolute.clone());
                     }),
             )
-            .on_close(|s: &mut State| s.tree_context = None)
-            .build_overlay(&neutral_kit(p), &mut layer);
-        for child in layer {
-            root = root.child(child);
-        }
+            .on_close(|s: &mut State| s.tree_context = None);
+        return context_menu(root, p, menu);
     }
     root
 }

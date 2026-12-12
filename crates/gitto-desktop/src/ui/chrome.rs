@@ -9,7 +9,7 @@ use crate::app::State;
 use gitto_core::ViewRequest;
 
 use super::theme::{Palette, TITLEBAR, strong, ui_font};
-use super::widgets::{PIN, button, text_button, tool};
+use super::widgets::{PIN, button, context_menu, text_button, tool};
 
 pub(super) fn start_screen(state: &State, p: &Palette) -> El {
     let mut screen = col()
@@ -213,21 +213,20 @@ pub(super) fn window_titlebar() -> rune::Titlebar {
     )
 }
 
-pub(super) fn pin_menu(mut root: El, state: &State, p: &Palette) -> El {
+pub(super) fn pin_menu(root: El, state: &State, p: &Palette) -> El {
     if let Some((id, press)) = state.tab_context {
-        let mut layer = Vec::new();
-        rune_kit::context_menu("pin-actions", el(), Some(press))
-            .item(rune_kit::MenuItem::new("Unpin").key("tab-pin").on_select(
-                move |s: &mut State| {
-                    s.tab_context = None;
-                    s.toggle_pin(id);
-                },
-            ))
-            .on_close(|s: &mut State| s.tab_context = None)
-            .build_overlay(&neutral_kit(p), &mut layer);
-        for child in layer {
-            root = root.child(child);
-        }
+        let menu = rune_kit::context_menu("pin-actions", el(), Some(press))
+            .item(
+                rune_kit::MenuItem::new("Unpin")
+                    .icon(&PIN)
+                    .key("tab-pin")
+                    .on_select(move |s: &mut State| {
+                        s.tab_context = None;
+                        s.toggle_pin(id);
+                    }),
+            )
+            .on_close(|s: &mut State| s.tab_context = None);
+        return context_menu(root, p, menu);
     }
     root
 }

@@ -24,6 +24,30 @@ pub(super) fn button(key: impl Into<String>, label: &str, p: &Palette) -> El {
         .press_scale(0.96)
 }
 
+/// Share the glass surface and interaction colours across all context menus.
+pub(super) fn context_menu(root: El, p: &Palette, menu: rune_kit::Menu) -> El {
+    let mut kit = super::theme::neutral_kit(p);
+    kit.radius.md = 15.;
+    kit.metrics.popup_row = Some(rune_kit::PopupRowMetrics {
+        height: TREE_ROW,
+        radius: 9.,
+        selected_fill: None,
+    });
+    kit.c.text_base = p.text;
+    kit.c.icon_base = p.accent;
+    kit.c.hover = p.selection;
+    kit.c.pressed = p.selection;
+    kit.ty.ui_compact = TextStyle::new(13., 500.);
+    let mut layer = Vec::new();
+    menu.padding(6.)
+        .surface_fill(p.menu)
+        .backdrop_blur(if p.menu.a < 1. { 18. } else { 0. })
+        .inner_border(1.)
+        .border_color(p.border)
+        .build_overlay(&kit, &mut layer);
+    root.children(layer)
+}
+
 pub(super) fn tool(key: &str, label: &str, glyph: &'static rune::Icon, p: &Palette) -> El {
     button(key, label, p)
         .size(28., 28.)

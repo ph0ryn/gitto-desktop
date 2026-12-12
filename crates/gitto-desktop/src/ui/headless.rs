@@ -436,6 +436,10 @@ fn secondary_click_on_a_tree_row_copies_its_relative_and_absolute_path() {
     // A folder row: the relative copy is the folder's own path, and the
     // right-click does not change the current selection.
     secondary_click(&mut rt, "tree-src");
+    assert!(
+        rt.presented("tree-copy-relative").unwrap().0[3] >= 34.,
+        "menu targets should match the tree row height"
+    );
     assert_eq!(
         rt.state.active_selection().cloned(),
         selection_before,
