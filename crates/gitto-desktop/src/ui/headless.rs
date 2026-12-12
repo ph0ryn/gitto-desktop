@@ -1132,6 +1132,17 @@ fn the_compare_overlay_draws_and_submits() {
         },
     );
     rt.frame(0.0);
+    let toolbar_fill = |rt: &Runtime<State>, key: &str| {
+        rt.elements()
+            .iter()
+            .find(|el| el.key.as_deref() == Some(key))
+            .unwrap()
+            .fill
+    };
+    assert_eq!(
+        toolbar_fill(&rt, "compare-open"),
+        toolbar_fill(&rt, "search-open")
+    );
     assert!(rt.find("compare").is_some());
     assert!(rt.find("compare-from").is_some());
     assert!(rt.find("compare-to").is_some());
@@ -1142,6 +1153,10 @@ fn the_compare_overlay_draws_and_submits() {
     rt.pointer_up(x, y);
     rt.frame(1.0 / 60.0);
     assert!(matches!(rt.state.overlay, Overlay::None));
+    assert_eq!(
+        toolbar_fill(&rt, "compare-open"),
+        toolbar_fill(&rt, "search-open")
+    );
     assert!(rt.find("header-from").is_some());
     assert!(rt.find("header-to").is_some());
     assert!(matches!(

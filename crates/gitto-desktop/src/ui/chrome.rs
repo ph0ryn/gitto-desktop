@@ -206,7 +206,6 @@ pub(super) fn titlebar(state: &State, p: &Palette, left_width: Option<f32>) -> E
                 text_button("compare-open", "Compare", p)
                     .size(86., 32.)
                     .radius(16.)
-                    .fill(p.selection)
                     .help(state.comparison_label())
                     .on_press(State::open_compare),
             )
