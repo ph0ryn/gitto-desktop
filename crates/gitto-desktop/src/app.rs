@@ -413,6 +413,8 @@ pub struct State {
     pub(crate) restore_target: Option<RestoreTarget>,
     /// The File view was asked for a whole comparison before its view loaded.
     pending_file_selection: bool,
+    /// The rebuilt diff's first visible rows have not been marked read yet.
+    mark_visible_now: bool,
     /// The window's keyboard bindings, also listed in Settings.
     pub shortcuts: Vec<ShortcutBinding>,
     /// The tab strip's drag gesture, shared by the horizontal and vertical strips.
@@ -474,6 +476,7 @@ impl State {
             anchor_wait: 0,
             restore_target: None,
             pending_file_selection: false,
+            mark_visible_now: false,
             shortcuts: shortcut_bindings(),
             drag: TabDragState::default(),
             window_width: 1470.0,
@@ -541,6 +544,13 @@ impl State {
             self.pending_restore = false;
             if let Some(tab) = self.tabs.active() {
                 self.rebuild_diff(tab, Some(tx));
+            }
+        }
+        if self.mark_visible_now {
+            let range = self.diff.visible_rows();
+            if range.start < range.end {
+                self.mark_visible_now = false;
+                changed |= self.mark_visible_diff(range);
             }
         }
         if self.pending_file_selection {
@@ -1964,8 +1974,9 @@ impl State {
     pub fn recompute_find(&mut self) {
         let query = self.find.query.text.to_lowercase();
         let mut matches = Vec::new();
+        let mode = self.tabs.active_tab().map(|tab| tab.point().mode);
         if !query.is_empty()
-            && let Some(mode) = self.tabs.active_tab().map(|tab| tab.point().mode)
+            && let Some(mode) = mode
         {
             if mode == SourceMode::File {
                 if let Some(text) = self
@@ -2015,6 +2026,16 @@ impl State {
         self.find.matches = matches;
         if self.find.current >= self.find.matches.len() {
             self.find.current = 0;
+        }
+        if mode == Some(SourceMode::Diff)
+            && let Some(found) = self.find.matches.get(self.find.current)
+        {
+            // Highlight the current match's line until the user moves to another.
+            let side = if found.old_side { Side::Old } else { Side::New };
+            self.diff.set_selection(Some(LineRange::line(
+                found.file,
+                LineRef::new(side, found.line),
+            )));
         }
     }
 
@@ -2319,6 +2340,7 @@ impl State {
         self.diff.show_only(if single { Some(0) } else { None });
         self.diff_changes = changes;
         self.diff_signature = Some(signature);
+        self.mark_visible_now = true;
         self.restore_position(single, line_file, point.line, point.mode, tx);
         if self.find.open {
             self.recompute_find();
@@ -3080,6 +3102,44 @@ mod tests {
         assert_eq!(tab.point().mode, SourceMode::File);
         assert_eq!(tab.point().line, 12);
         assert_eq!(tab.point().file.as_ref().unwrap().display(), "src/main.rs");
+    }
+
+    #[test]
+    fn a_session_restores_the_whole_diff_file_and_line() {
+        let mut prefs = Prefs::memory();
+        let mut registry = Registry::default();
+        let (registration, _) = registry.register(Path::new("/r/.git"), Path::new("/w/one"), 1);
+        prefs.set(crate::persist::REGISTRY_KEY, &registry).unwrap();
+        let snapshot = SessionSnapshot {
+            tabs: vec![StoredTab {
+                registration,
+                worktree: PathBuf::from("/w/one"),
+                title: "one".into(),
+                pinned: false,
+                order: 0,
+                view: StoredView::WorkingTree,
+                file: None,
+                mode: Some(SourceMode::Diff),
+                line: 5,
+                line_file: Some("src/main.rs".into()),
+            }],
+            active: Some(registration),
+            layout: PaneLayout::default(),
+        };
+        snapshot.save(&mut prefs).unwrap();
+        let state = State::new(prefs, Arc::new(Shared::default()), None);
+        let point = state.tabs.active_tab().unwrap().point();
+        assert_eq!(point.line, 5);
+        assert_eq!(
+            point.line_file.as_ref().map(RepoPath::display),
+            Some("src/main.rs".to_owned())
+        );
+        // The next save writes the same position back.
+        let mut state = state;
+        state.persist_session();
+        let saved = SessionSnapshot::load(&state.prefs);
+        assert_eq!(saved.tabs[0].line, 5);
+        assert_eq!(saved.tabs[0].line_file.as_deref(), Some("src/main.rs"));
     }
 
     #[test]
