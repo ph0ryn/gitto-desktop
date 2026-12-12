@@ -138,6 +138,11 @@ fn find_bar(state: &State, p: &Palette) -> El {
                 .key("find-query")
                 .label("Find in the open content")
                 .placeholder("Find in the open content", p.muted)
+                // Centre the glyphs inside the fixed-height field, as the
+                // pane filters do (`files.rs`, `commits.rs`): the row's
+                // `center_y` centres the field box, but a text input draws
+                // its text at the top of the box without top padding.
+                .pt(7.)
                 .color(p.text)
                 // Grow to fill the row, like the pane filter inputs; without
                 // a width or grow the input collapses and its placeholder

@@ -440,6 +440,10 @@ fn the_whole_diff_and_the_find_bar_draw() {
     // The query grows to fill the bar, so the count and controls keep one
     // row instead of the placeholder crushing them into a narrow column.
     let (bar, _) = rt.presented("find-bar").unwrap();
+    assert!(
+        (bar[3] - 38.).abs() < 1.,
+        "the find bar hugs its content at SUBROW height: {bar:?}"
+    );
     let mut right = bar[0];
     for key in [
         "find-query",
@@ -456,6 +460,15 @@ fn the_whole_diff_and_the_find_bar_draw() {
         assert!(
             rect[1] < bar[1] + bar[3] && rect[1] + rect[3] > bar[1],
             "{key} stays on the find-bar row: {rect:?} in {bar:?}"
+        );
+        // Every child sits centred on the bar's midline, not at its top
+        // edge. (The harness exposes element boxes, not glyphs; the query
+        // field's internal text centring is covered by the real-window
+        // screenshot check.)
+        let delta = (rect[1] + rect[3] / 2.) - (bar[1] + bar[3] / 2.);
+        assert!(
+            delta.abs() < 2.,
+            "{key} is centred in the find bar: {rect:?} in {bar:?} (delta {delta})"
         );
         right = rect[0] + rect[2];
     }
