@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 
 use rune::{Color, Cx, El, ScrollSpec, SystemMaterial, TextStyle, col, el, row, text};
+use rune_kit::shell::{TabItem, TabOrientation, TabReorder, TabStrip};
 
 use crate::app::{Overlay, State, TreeRow};
 use crate::load::Selection;
@@ -195,16 +196,33 @@ fn titlebar(state: &State, p: &Palette) -> El {
         .fill(p.titlebar)
         .border_sides([0.0, 0.0, 1.0, 0.0], p.border);
     bar = bar.child(traffic_light_space());
-    for item in state.tabs.entries() {
-        bar = bar.child(tab_item(
-            state,
-            p,
-            item.id,
-            item.title.as_str(),
-            item.pinned,
-            false,
-        ));
-    }
+    let active = state
+        .tabs
+        .active_tab()
+        .map(|tab| tab.registration.to_string());
+    let strip = TabStrip::new("tabs", TabOrientation::Horizontal)
+        .active(active.as_deref())
+        .drag_state(&state.drag, |s: &mut State| &mut s.drag)
+        .on_select(|s: &mut State, key: &str, _| {
+            if let Ok(registration) = key.parse() {
+                s.activate_registration(registration);
+            }
+        })
+        .on_close(|s: &mut State, key: &str, _| {
+            if let Ok(registration) = key.parse() {
+                s.close_registration(registration);
+            }
+        })
+        .on_reorder(|s: &mut State, reorder: TabReorder, _| {
+            s.reorder_tab(&reorder.id, reorder.from, reorder.to);
+        })
+        .tabs(state.tabs.entries().iter().map(|item| {
+            TabItem::new(item.registration.to_string(), item.title.clone())
+                .pinned(item.pinned)
+                .avatar(text("●").font(small(state)).color(p.muted))
+        }))
+        .build(&rune_kit::Kit::neutral(p.dark));
+    bar = bar.child(strip);
     bar = bar.child(drag_space());
     let p2 = *p;
     bar = bar
@@ -222,50 +240,6 @@ fn drag_space() -> El {
 /// Room for the system window buttons on the left of the title bar.
 fn traffic_light_space() -> El {
     el().key("traffic-lights").w(78.0).h_full().window_drag()
-}
-
-fn tab_item(state: &State, p: &Palette, id: u64, title: &str, pinned: bool, vertical: bool) -> El {
-    let active = state.tabs.active() == Some(id);
-    let mut item = row()
-        .key(format!("tab-{id}"))
-        .h(TITLEBAR - 8.0)
-        .px(10.0)
-        .gap(6.0)
-        .center_y()
-        .radius(7.0)
-        .fill(if active {
-            p.code.alpha(0.55)
-        } else {
-            Color::TRANSPARENT
-        })
-        .border(if active { 1.0 } else { 0.0 }, p.border)
-        .focusable(true)
-        .role("tab")
-        .label(title.to_owned())
-        .checked(active)
-        .on_press(move |s: &mut State| s.activate_tab(id));
-    item = item.child(
-        text(if pinned { "◆" } else { "●" })
-            .font(small(state))
-            .color(p.muted),
-    );
-    item = item.child(
-        text(title.to_owned())
-            .font(ui_font(state))
-            .color(p.text)
-            .truncate()
-            .max_w(180.0),
-    );
-    if active && !pinned || vertical {
-        item = item.child(
-            text("×")
-                .font(ui_font(state))
-                .color(p.muted)
-                .px(2.0)
-                .on_press(move |s: &mut State| s.close_tab(id)),
-        );
-    }
-    item
 }
 
 fn text_button(key: impl Into<String>, label: &str, p: &Palette) -> El {
@@ -330,32 +304,35 @@ fn rail(state: &State, p: &Palette, width: f32) -> El {
         .fill(p.titlebar)
         .border_sides([0.0, 0.0, 0.0, 1.0], p.border);
     if !state.settings.tabs_hidden {
-        for item in state.tabs.entries() {
-            let tab_id = item.id;
-            let mut entry = row()
-                .key(format!("rail-tab-{tab_id}"))
-                .h(TREE_ROW + 4.0)
-                .px(8.0)
-                .gap(6.0)
-                .center_y()
-                .radius(6.0)
-                .fill(if state.tabs.active() == Some(tab_id) {
-                    p.selection
-                } else {
-                    Color::TRANSPARENT
-                })
-                .on_press(move |s: &mut State| s.activate_tab(tab_id));
-            entry = entry.child(text("●").font(small(state)).color(p.muted));
-            if !collapsed {
-                entry = entry.child(
-                    text(item.title.clone())
-                        .font(ui_font(state))
-                        .color(p.text)
-                        .truncate(),
-                );
-            }
-            rail = rail.child(entry);
-        }
+        let active = state
+            .tabs
+            .active_tab()
+            .map(|tab| tab.registration.to_string());
+        let strip = TabStrip::new("rail-tabs", TabOrientation::Vertical)
+            .active(active.as_deref())
+            .drag_state(&state.drag, |s: &mut State| &mut s.drag)
+            .on_select(|s: &mut State, key: &str, _| {
+                if let Ok(registration) = key.parse() {
+                    s.activate_registration(registration);
+                }
+            })
+            .on_close(|s: &mut State, key: &str, _| {
+                if let Ok(registration) = key.parse() {
+                    s.close_registration(registration);
+                }
+            })
+            .on_reorder(|s: &mut State, reorder: TabReorder, _| {
+                s.reorder_tab(&reorder.id, reorder.from, reorder.to);
+            })
+            .tabs(state.tabs.entries().iter().map(|item| {
+                let title = if collapsed { String::new() } else { item.title.clone() };
+                TabItem::new(item.registration.to_string(), title)
+                    .pinned(item.pinned)
+                    .closable(!collapsed && !item.pinned)
+                    .avatar(text("●").font(small(state)).color(p.muted))
+            }))
+            .build(&rune_kit::Kit::neutral(p.dark));
+        rail = rail.child(col().key("rail-tabs-box").w_full().grow(1.0).min_h(0.0).child(strip));
         rail = rail.child(
             text_button("rail-new", "+", p).on_press(|s: &mut State| s.open_new_tab_overlay()),
         );
@@ -2177,7 +2154,10 @@ mod headless {
         );
         rt.frame(0.0);
         assert_eq!(rt.state.tabs.active(), Some(second));
-        let (x, y) = rt.find(&format!("tab-{first}")).expect("the first tab");
+        let registration = rt.state.tabs.get(first).unwrap().registration;
+        let (x, y) = rt
+            .find(&format!("t-{registration}"))
+            .expect("the first tab");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);

@@ -17,6 +17,7 @@ use gitto_core::{
 };
 use rune::prefs::Prefs;
 use rune::{TextEdit, Tx, Waker};
+use rune_kit::shell::TabDragState;
 
 use crate::ipc::{self, Request, Server};
 use crate::load::{Backend, LoadedView, Outcome, Selection};
@@ -106,6 +107,8 @@ pub struct State {
     pub status: Status,
     pub overlay: Overlay,
     pub settings_category: usize,
+    /// The tab strip's drag gesture, shared by the horizontal and vertical strips.
+    pub drag: TabDragState,
     pub window_width: f32,
     pub want_folder_pick: bool,
     pub relocate: Option<u64>,
@@ -147,6 +150,7 @@ impl State {
             status: Status::default(),
             overlay: Overlay::None,
             settings_category: 0,
+            drag: TabDragState::default(),
             window_width: 1470.0,
             want_folder_pick: false,
             relocate: None,
@@ -679,6 +683,42 @@ impl State {
         if let Some(registration) = registration {
             self.start_watch(registration);
             self.reload(id);
+        }
+        self.persist_session();
+    }
+
+    /// Selects the tab of a registration, as the tab strip's string keys address it.
+    pub fn activate_registration(&mut self, registration: u64) {
+        if let Some(tab) = self.tabs.tab_of_registration(registration) {
+            let id = tab.id;
+            self.activate_tab(id);
+        }
+    }
+
+    /// Closes the tab of a registration, from the tab strip.
+    pub fn close_registration(&mut self, registration: u64) {
+        if let Some(tab) = self.tabs.tab_of_registration(registration) {
+            let id = tab.id;
+            self.close_tab(id);
+        }
+    }
+
+    /// Applies a drag reorder from the tab strip and saves the new order
+    /// (`docs/spec.md:38`, `docs/spec.md:84`).
+    pub fn reorder_tab(&mut self, registration: &str, from: usize, to: usize) {
+        let Ok(registration) = registration.parse::<u64>() else {
+            return;
+        };
+        let Some(at) = self
+            .tabs
+            .entries()
+            .iter()
+            .position(|tab| tab.registration == registration)
+        else {
+            return;
+        };
+        if at != from || !self.tabs.reorder(from, to) {
+            return;
         }
         self.persist_session();
     }
@@ -1727,5 +1767,48 @@ mod tests {
         state.tabs.activate(other);
         state.tabs.activate(id);
         assert_eq!(state.tabs.active(), Some(id));
+    }
+
+    #[test]
+    fn a_tab_strip_reorder_is_saved_as_the_tab_order() {
+        let mut state = State::new(Prefs::memory(), Arc::new(Shared::default()), None);
+        let mut registrations = Vec::new();
+        for worktree in ["/w/one", "/w/two", "/w/three"] {
+            let (registration, _) = state.registry.register(
+                Path::new(&format!("/r/{worktree}/.git")),
+                Path::new(worktree),
+                1,
+            );
+            registrations.push(registration);
+            state.tabs.open(
+                registration,
+                PathBuf::from(worktree),
+                worktree.to_owned(),
+                ViewPoint::diff(ViewRequest::WorkingTree),
+            );
+        }
+        let before: Vec<u64> = state.tabs.entries().iter().map(|tab| tab.registration).collect();
+        state.persist_session();
+        state.reorder_tab(&before[0].to_string(), 0, 2);
+        let order: Vec<u64> = state.tabs.entries().iter().map(|tab| tab.registration).collect();
+        assert_eq!(order, vec![before[1], before[2], before[0]]);
+        let saved = SessionSnapshot::load(&state.prefs);
+        let mut saved: Vec<(u32, u64)> = saved
+            .tabs
+            .iter()
+            .map(|tab| (tab.order, tab.registration))
+            .collect();
+        saved.sort();
+        assert_eq!(
+            saved.iter().map(|(_, registration)| *registration).collect::<Vec<_>>(),
+            order
+        );
+        assert!(saved.iter().map(|(order, _)| *order).eq(0..3));
+        // A reorder naming a tab that is not at `from` is ignored.
+        state.reorder_tab(&before[2].to_string(), 0, 2);
+        assert_eq!(
+            state.tabs.entries().iter().map(|tab| tab.registration).collect::<Vec<_>>(),
+            order
+        );
     }
 }
