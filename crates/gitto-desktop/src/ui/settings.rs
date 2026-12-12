@@ -3,7 +3,7 @@
 use rune::{Color, El, ScrollSpec, col, row, text};
 
 use crate::app::State;
-use crate::settings::{CodeColors, DiffLayout, TabPlacement, ThemeChoice};
+use crate::settings::{CodeColors, TabPlacement, ThemeChoice};
 
 use super::theme::{Palette, small, strong, ui_font};
 use super::widgets::{action_button, wide_button};
@@ -12,7 +12,6 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
     let categories = [
         "Appearance",
         "Text & Code",
-        "Diff",
         "Launcher",
         "Repositories",
         "Shortcuts",
@@ -160,26 +159,6 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
                 ));
         }
         2 => {
-            right = right.child(settings_row(
-                state,
-                p,
-                "Diff layout",
-                &["Unified", "Split"],
-                match state.settings.diff_layout {
-                    DiffLayout::Unified => 0,
-                    DiffLayout::Split => 1,
-                },
-                |s, index| {
-                    s.settings.diff_layout = if index == 0 {
-                        DiffLayout::Unified
-                    } else {
-                        DiffLayout::Split
-                    };
-                    s.save_settings();
-                },
-            ));
-        }
-        3 => {
             right = right
                 .child(
                     text("Adds ~/.local/bin/gitto pointing at the gitto launcher beside this app.")
@@ -191,7 +170,7 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
                     s.install_launcher();
                 }));
         }
-        5 => {
+        4 => {
             for binding in &state.shortcuts {
                 let item = row()
                     .key(format!("shortcut-{}", binding.keys))

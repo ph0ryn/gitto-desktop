@@ -97,7 +97,7 @@ fn main() {
                 state.run_search();
             }),
             ("shortcuts", |state: &mut State| {
-                state.settings_category = 5;
+                state.settings_category = 4;
                 state.overlay = gitto_desktop::app::Overlay::Settings;
             }),
         ],

@@ -52,7 +52,7 @@ cargo build --release --locked --workspace
 
 **Settings → Appearance** でタブを上部または左側に配置し、ライト・ダーク・システム追従を選べる。ペインの境界をドラッグすると幅が変わる。**Focus Mode** で本文を広げ、解除すると元の配置に戻る。
 
-**Settings → Diff** で変更前後を縦にまとめる **Unified** と、左右に並べる **Split** を切り替えられる。
+差分表示では右下に浮かぶボタンで、変更前後を縦にまとめる **Unified** と、左右に並べる **Split** を切り替えられる。
 
 ## Integrations
 
