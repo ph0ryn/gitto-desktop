@@ -3,7 +3,7 @@ use crate::app::{Overlay, Shared, State};
 use crate::load::Selection;
 use crate::session::SourceMode;
 use crate::session::ViewPoint;
-use crate::settings::DiffLayout;
+use crate::settings::{DiffLayout, Transparency};
 use gitto_core::ViewRequest;
 use rune::prefs::Prefs;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
@@ -2099,4 +2099,146 @@ fn glass_keeps_the_diff_content_at_full_opacity() {
             "diff text and markers must not fade with the glass"
         );
     }
+}
+
+/// The backdrop-blur record's alpha is multiplied by the element's effective
+/// opacity when Rune paints it, so a glass surface that fades in on the
+/// default presence transition shows the sharp (unblurred) background through
+/// its translucent fill for the whole fade. Every glass overlay surface must
+/// therefore land at full opacity on its first presented frame, with its
+/// settled blur sigma and fill alpha unchanged.
+fn assert_glass_lands_at_full_opacity(
+    rt: &mut Runtime<State>,
+    key: &str,
+    want_blur: f32,
+    want_fill_a: f32,
+) {
+    for step in 0..16 {
+        rt.frame(1. / 60.);
+        let (_, opacity) = rt
+            .presented(key)
+            .unwrap_or_else(|| panic!("{key} presented at open step {step}"));
+        assert!(
+            (opacity - 1.).abs() < 0.01,
+            "{key}: opacity {opacity} at open step {step}, want landed at 1 \
+             (a presence fade dilutes the backdrop blur with sharp pixels)"
+        );
+        let info = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("{key} in elements at open step {step}"));
+        assert_eq!(
+            info.backdrop_blur, want_blur,
+            "{key}: settled blur must not change"
+        );
+        assert!(
+            (info.fill.a - want_fill_a).abs() < 0.001,
+            "{key}: fill alpha {} at open step {step}, want settled {want_fill_a}",
+            info.fill.a
+        );
+    }
+}
+
+#[test]
+fn glass_overlays_land_at_full_opacity_on_their_first_opening_frame() {
+    let (state, _id, _dir) = loaded_state(false, false);
+    let menu_alpha = palette(&state.settings, false, false).menu.a;
+    assert!(
+        menu_alpha < 1.,
+        "the default preset must be translucent: {menu_alpha}"
+    );
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200., 800.),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    // Modal panel, opened by the Settings tool.
+    let (x, y) = rt.find("settings").expect("settings button");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    assert_glass_lands_at_full_opacity(&mut rt, "overlay-panel", 18., menu_alpha);
+    // Close it so the toast is not under a modal.
+    let (x, y) = rt.find("settings-close").expect("settings close");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..40 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.presented("overlay-panel").is_none());
+    // Toast card: a bare notify plus a harmless handler click commits it.
+    rt.state.notify_error("glass opener");
+    let (x, y) = rt.find("diff-tools-split").expect("diff split segment");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    assert_glass_lands_at_full_opacity(&mut rt, "toast-1", 12., menu_alpha);
+    // Tree context menu (rune_kit's anchored surface lands instantly).
+    let (x, y) = rt.find("tree-b.txt").expect("tree row");
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    assert_glass_lands_at_full_opacity(&mut rt, "tree-actions-menu", 18., menu_alpha);
+}
+
+#[test]
+fn glass_overlays_are_opaque_from_the_first_frame_when_transparency_is_off() {
+    let (mut state, _id, _dir) = loaded_state(false, false);
+    state.settings.light_transparency = Transparency::Off;
+    assert_eq!(palette(&state.settings, false, false).menu.a, 1.);
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200., 800.),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    let (x, y) = rt.find("settings").expect("settings button");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    assert_glass_lands_at_full_opacity(&mut rt, "overlay-panel", 18., 1.);
+}
+
+#[test]
+fn diff_tools_land_at_full_opacity_on_their_first_frame() {
+    let (state, _id, _dir) = loaded_state(false, true);
+    let menu_alpha = palette(&state.settings, false, false).menu.a;
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200., 800.),
+        Env {
+            system_dark: false,
+            scale: 2.,
+        },
+    );
+    rt.frame(0.);
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    // The Diff button toggles Diff/File; leave and re-enter Diff so the
+    // tools mount after the first frame, as they do in the window.
+    let (x, y) = rt.find("mode-diff").expect("Diff toggle");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..40 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.presented("diff-tools").is_none());
+    let (x, y) = rt.find("mode-diff").expect("Diff toggle");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    assert_glass_lands_at_full_opacity(&mut rt, "diff-tools", 12., menu_alpha);
 }

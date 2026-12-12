@@ -293,6 +293,9 @@ fn diff_tools(state: &State, p: &Palette) -> Option<El> {
             .radius(16.)
             .fill(p.menu)
             .backdrop_blur(12.0)
+            // No presence fade: it would dilute the backdrop blur with the
+            // sharp diff behind the tools (see `overlays::scrim`).
+            .transition(rune::Transition::none())
             .border(1.0, p.border)
             .shadow(6.0, 12.0, Color::BLACK.alpha(0.20))
             .child(

@@ -124,6 +124,9 @@ pub(super) fn toast_stack(state: &State, p: &Palette) -> Option<El> {
         .pin(None, None, Some(12.0), Some(STATUS + 12.0))
         .gap(8.0)
         .items_end()
+        // No presence fade: it would dilute each card's backdrop blur with
+        // the sharp background behind it (see `overlays::scrim`).
+        .transition(rune::Transition::none())
         // A dismissed or expired toast leaves at once; the default exit
         // spring would keep it presented well past its deadline.
         .child_exit_motion(rune::Anim::INSTANT);
@@ -186,6 +189,7 @@ fn toast_shell(key: &str, p: &Palette) -> El {
         .radius(8.0)
         .fill(p.menu)
         .backdrop_blur(12.0)
+        .transition(rune::Transition::none())
         .border(1.0, p.border)
         .shadow(6.0, 12.0, Color::BLACK.alpha(0.25))
 }

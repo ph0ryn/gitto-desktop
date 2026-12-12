@@ -74,6 +74,11 @@ fn scrim(state: &State, p: &Palette, panel: El) -> El {
         .center()
         .hit()
         .fill(Color::BLACK.alpha(0.25))
+        // No presence fade on the scrim or its panel: Rune multiplies the
+        // backdrop-blur record by the effective opacity, so the default
+        // enter fade would mix the sharp background into the panel's
+        // translucent fill until the fade settles. Both land whole.
+        .transition(rune::Transition::none())
         .child(
             col()
                 .key("overlay-panel")
@@ -85,6 +90,7 @@ fn scrim(state: &State, p: &Palette, panel: El) -> El {
                 .backdrop_blur(18.0)
                 .border_gradient(1., p.rim, p.border)
                 .shadow(8.0, 24.0, Color::BLACK.alpha(0.25))
+                .transition(rune::Transition::none())
                 .modal(true, |s: &mut State| s.close_overlay())
                 .child(panel),
         )
