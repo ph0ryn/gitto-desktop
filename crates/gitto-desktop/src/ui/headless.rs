@@ -517,6 +517,110 @@ fn secondary_click_on_a_tree_row_copies_its_relative_and_absolute_path() {
 }
 
 #[test]
+fn secondary_click_on_a_commit_row_copies_its_full_sha() {
+    let (mut state, id, dir) = loaded_state(false, false);
+    let page = gitto_core::Repository::discover(dir.path())
+        .unwrap()
+        .history(
+            &gitto_core::HistoryRequest::default(),
+            &gitto_core::ReadOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(page.commits.len(), 1, "the fixture makes one commit");
+    let expected = page.commits[0].id.to_hex();
+    // Cross-check against system Git: the copied value must be HEAD's
+    // complete OID, not the 8-character display form.
+    let git_head = String::from_utf8(
+        std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(expected, git_head.trim(), "fixture OID matches git HEAD");
+    assert_eq!(
+        expected.len(),
+        40,
+        "a SHA-1 repo's full OID is 40 hex chars"
+    );
+    state.history.insert(id, page);
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200., 800.),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    for _ in 0..20 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.find("commits-pane").is_some(), "the Commits pane draws");
+    // The virtual-row wrapper is keyed `commit-row-0` (the row element's
+    // own `commit-0` key sits inside it); its centre lands on the row.
+    assert!(rt.find("commit-row-0").is_some(), "the commit row draws");
+
+    // The Working Tree pseudo-row has no hash: right-clicking it opens no
+    // menu.
+    let (x, y) = rt.find("back-to-work").expect("the Working Tree row");
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    for _ in 0..20 {
+        rt.frame(1. / 60.);
+    }
+    assert!(
+        rt.state.commit_context.is_none(),
+        "the Working Tree row shows no Copy SHA menu"
+    );
+    assert!(rt.find("commit-copy-sha").is_none());
+
+    // A commit row: the right-click opens the menu without selecting the
+    // commit (still on Working Tree), and choosing Copy SHA copies the
+    // full OID and closes the menu.
+    let (x, y) = rt.find("commit-row-0").expect("the commit row");
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    for _ in 0..20 {
+        rt.frame(1. / 60.);
+    }
+    assert!(
+        matches!(
+            rt.state.tabs.active_tab().map(|tab| &tab.point().request),
+            Some(ViewRequest::WorkingTree)
+        ),
+        "a secondary click does not select the commit"
+    );
+    assert!(rt.state.commit_context.is_some(), "the menu opened");
+    let (x, y) = rt.find("commit-copy-sha").expect("Copy SHA item");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    let copied = rt
+        .take_copy_request()
+        .expect("SHA copy request")
+        .content()
+        .text()
+        .to_owned();
+    assert_eq!(copied, expected, "the full OID, not the short display form");
+    assert_eq!(copied.len(), 40);
+    assert!(
+        rt.state.commit_context.is_none(),
+        "choosing closes the menu"
+    );
+    assert!(
+        matches!(
+            rt.state.tabs.active_tab().map(|tab| &tab.point().request),
+            Some(ViewRequest::WorkingTree)
+        ),
+        "choosing Copy SHA does not select the commit either"
+    );
+}
+
+#[test]
 fn clicking_a_tab_selects_it() {
     let state = state_with_tabs();
     let second = state.tabs.entries()[1].id;

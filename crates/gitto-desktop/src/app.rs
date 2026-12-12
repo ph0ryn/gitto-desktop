@@ -473,6 +473,9 @@ pub struct State {
     /// captured when it opened, so the absolute copy does not depend on the
     /// tab still being active when an item is chosen.
     pub tree_context: Option<(RepoPath, PathBuf, rune::PointerPress)>,
+    /// The Commits row the context menu is open for, carrying its full OID
+    /// hex captured when it opened (never the truncated display form).
+    pub commit_context: Option<(String, rune::PointerPress)>,
     pub window_width: f32,
     pub want_folder_pick: bool,
     pub relocate: Option<u64>,
@@ -545,6 +548,7 @@ impl State {
             drag: TabDragState::default(),
             tab_context: None,
             tree_context: None,
+            commit_context: None,
             window_width: 1470.0,
             want_folder_pick: false,
             relocate: None,

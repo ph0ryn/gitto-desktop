@@ -7,7 +7,7 @@ use crate::app::State;
 use crate::settings::COMMITS_WIDTH;
 use gitto_core::ViewRequest;
 
-use super::super::theme::{Palette, small, strong, ui_font};
+use super::super::theme::{Palette, neutral_kit, small, strong, ui_font};
 use super::super::widgets::{filter_input, filter_toolbar, pane_header};
 
 /// Funnel glyph for the scope toggle (the kit glyphs have no filter icon).
@@ -146,6 +146,11 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
                         return el();
                     };
                     let selected = selected_commit.as_ref() == Some(&oid);
+                    // A secondary press opens the row's context menu without
+                    // selecting it, the same rule the File Tree and tab strip
+                    // follow. `oid` here is the full hex (`commit.id.to_hex()`
+                    // in `commits_pane`), never the truncated display form.
+                    let menu_oid = oid.clone();
                     let meta = format!("{}   {}   {}", &oid[..8], author, relative_time(time));
                     let marker = el()
                         .size(7., 7.)
@@ -185,6 +190,11 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
                             Color::TRANSPARENT
                         })
                         .hover_fill(p2.muted.alpha(0.07))
+                        .on_secondary_press(move |s: &mut State, press, _| {
+                            s.tab_context = None;
+                            s.tree_context = None;
+                            s.commit_context = Some((menu_oid.clone(), press));
+                        })
                         .on_press(move |s: &mut State| s.select_commit_index(Some(&oid)))
                         .child(marker)
                         .child(
@@ -227,6 +237,34 @@ struct CommitRow {
     summary: String,
     author: String,
     time: i64,
+}
+
+/// The context menu for a Commits row, built and dismissed exactly like
+/// the File Tree's (`files::tree_context_menu`): it opens at the press
+/// point, an outside click or Esc closes it through `on_close`, and
+/// choosing an item copies and closes. The Working Tree pseudo-row has no
+/// hash and deliberately gets no secondary-press handler, so it shows no
+/// menu at all.
+pub(in crate::ui) fn commit_context_menu(mut root: El, state: &State, p: &Palette) -> El {
+    if let Some((oid, press)) = &state.commit_context {
+        let sha = oid.clone();
+        let mut layer = Vec::new();
+        rune_kit::context_menu("commit-actions", el(), Some(*press))
+            .item(
+                rune_kit::MenuItem::new("Copy SHA")
+                    .key("commit-copy-sha")
+                    .on_select_tx(move |s: &mut State, tx: &mut rune::Tx| {
+                        s.commit_context = None;
+                        tx.copy(sha.clone());
+                    }),
+            )
+            .on_close(|s: &mut State| s.commit_context = None)
+            .build_overlay(&neutral_kit(p), &mut layer);
+        for child in layer {
+            root = root.child(child);
+        }
+    }
+    root
 }
 
 pub(in crate::ui) fn relative_time(at: i64) -> String {
