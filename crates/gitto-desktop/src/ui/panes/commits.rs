@@ -7,8 +7,8 @@ use crate::app::State;
 use crate::settings::COMMITS_WIDTH;
 use gitto_core::ViewRequest;
 
-use super::super::theme::{Palette, SUBROW, small, strong, ui_font};
-use super::super::widgets::pane_header;
+use super::super::theme::{Palette, small, strong, ui_font};
+use super::super::widgets::{filter_input, filter_toolbar, pane_header};
 
 pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
     let mut pane = col()
@@ -19,26 +19,17 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
     let commits = state.commits();
     let header = pane_header(state, p, "Commits", commits.len());
     pane = pane.child(header);
-    let mut toolbar = row()
-        .key("commits-toolbar")
-        .w_full()
-        .h(SUBROW)
-        .px(8.0)
-        .gap(6.0)
-        .center_y();
-    toolbar = toolbar.child(
-        rune::text_input(&state.commit_filter, small(state))
-            .key("commit-filter")
-            .label("Filter commits")
-            .placeholder("Filter commits", p.muted)
-            .pt(7.)
-            .color(p.text)
-            .grow(1.0)
-            .h(SUBROW - 8.0)
-            .radius(5.0)
-            .px(6.0)
-            .fill(p.code.alpha(0.35))
-            .on_edit(|s: &mut State| &mut s.commit_filter),
+    let mut toolbar = filter_toolbar(
+        "commits-toolbar",
+        p,
+        filter_input(
+            state,
+            p,
+            "commit-filter",
+            "Filter commits",
+            &state.commit_filter,
+            |s: &mut State| &mut s.commit_filter,
+        ),
     );
     toolbar = toolbar.child(
         row()

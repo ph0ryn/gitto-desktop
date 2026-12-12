@@ -5,7 +5,7 @@ use rune_kit::glyphs as g;
 
 use crate::app::State;
 
-use super::theme::{HEADER, Palette, small, strong, ui_font};
+use super::theme::{HEADER, Palette, SUBROW, small, strong, ui_font};
 
 pub(super) fn tool(key: &str, label: &str, glyph: &'static rune::Icon, p: &Palette) -> El {
     row()
@@ -64,6 +64,52 @@ pub(super) fn action_button(
                 .font(TextStyle::new(12.5, 500.0))
                 .color(p.text),
         )
+}
+
+// ----- pane filters ------------------------------------------------------------
+
+/// The one filter-field design shared by the Files and Commits panes: a
+/// boxed text input (the fill/radius/padding the find bar already uses),
+/// sized to sit inside a `SUBROW` toolbar. Callers supply their own key,
+/// label and edit lens so the two panes keep distinct fields and shortcuts
+/// while looking and behaving identically.
+pub(super) fn filter_input<F>(
+    state: &State,
+    p: &Palette,
+    key: &str,
+    label: &str,
+    edit: &rune::TextEdit,
+    on_edit: F,
+) -> El
+where
+    F: for<'a> Fn(&'a mut State) -> &'a mut rune::TextEdit + 'static,
+{
+    rune::text_input(edit, small(state))
+        .key(key.to_owned())
+        .label(label.to_owned())
+        .placeholder(label.to_owned(), p.muted)
+        .color(p.text)
+        .grow(1.0)
+        .min_w(0.)
+        .h(SUBROW - 8.0)
+        .radius(5.0)
+        .px(6.0)
+        .fill(p.code.alpha(0.35))
+        .on_edit(on_edit)
+}
+
+/// The toolbar row a `filter_input` sits in: search glyph, the field, then
+/// whatever trailing tool the caller adds (`.child(...)`).
+pub(super) fn filter_toolbar(key: &str, p: &Palette, input: El) -> El {
+    row()
+        .key(key.to_owned())
+        .w_full()
+        .h(SUBROW)
+        .px(8.0)
+        .gap(6.0)
+        .center_y()
+        .child(icon(&g::SEARCH, 14.).color(p.muted))
+        .child(input)
 }
 
 // ----- panes -------------------------------------------------------------------

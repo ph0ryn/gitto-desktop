@@ -8,35 +8,29 @@ use crate::app::{State, TreeRow};
 use crate::load::Selection;
 use crate::settings::FILES_WIDTH;
 
-use super::super::theme::{Palette, SUBROW, small, strong, ui_font};
-use super::super::widgets::{file_symbol, folder_symbol, pane_header, tool};
+use super::super::theme::{Palette, strong, ui_font};
+use super::super::widgets::{
+    file_symbol, filter_input, filter_toolbar, folder_symbol, pane_header, tool,
+};
 
 pub(in crate::ui) fn files_pane(state: &State, p: &Palette) -> El {
     let count = state.active_view().map_or(0, |v| v.tree.file_count);
-    let filter = row()
-        .key("files-toolbar")
-        .w_full()
-        .h(SUBROW)
-        .center_y()
-        .gap(6.)
-        .px(10.)
-        .child(icon(&g::SEARCH, 14.).color(p.muted))
-        .child(
-            rune::text_input(&state.tree_filter, small(state))
-                .key("tree-filter")
-                .label("Filter files")
-                .placeholder("Filter files", p.muted)
-                .pt(6.)
-                .color(p.text)
-                .grow(1.)
-                .min_w(0.)
-                .h(28.)
-                .on_edit(|s: &mut State| &mut s.tree_filter),
-        )
-        .child(
-            tool("collapse-tree", "Collapse folders", &g::CHEVRON_UP, p)
-                .on_press(|s: &mut State| s.collapse_all()),
-        );
+    let filter = filter_toolbar(
+        "files-toolbar",
+        p,
+        filter_input(
+            state,
+            p,
+            "tree-filter",
+            "Filter files",
+            &state.tree_filter,
+            |s: &mut State| &mut s.tree_filter,
+        ),
+    )
+    .child(
+        tool("collapse-tree", "Collapse folders", &g::CHEVRON_UP, p)
+            .on_press(|s: &mut State| s.collapse_all()),
+    );
     col()
         .key("files-pane")
         .w(FILES_WIDTH)
