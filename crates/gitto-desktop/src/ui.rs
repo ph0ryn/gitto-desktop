@@ -273,8 +273,10 @@ fn action_button(
     row()
         .key(key.into())
         .h(28.0)
+        .min_w(72.0)
         .px(10.0)
         .center_y()
+        .justify_center()
         .radius(6.0)
         .focusable(true)
         .role("button")
@@ -1840,6 +1842,7 @@ fn compare_panel(state: &State, p: &Palette, draft: &CompareDraft) -> El {
         row()
             .key("compare-actions")
             .w_full()
+            .pt(8.0)
             .gap(8.0)
             .justify_end()
             .child(action_button("compare-cancel", "Cancel", p, |s| {
@@ -2984,6 +2987,37 @@ mod headless {
             rt.state.tabs.active_tab().unwrap().point().request,
             ViewRequest::Compare(_)
         ));
+    }
+
+    #[test]
+    fn the_compare_footer_buttons_do_not_overlap_and_clear_the_commit_arrows() {
+        let (mut state, _id, _dir) = loaded_state(false, false);
+        state.open_compare();
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (1200.0, 800.0),
+            Env {
+                system_dark: false,
+                scale: 2.0,
+            },
+        );
+        rt.frame(0.0);
+        let (cancel, _) = rt.presented("compare-cancel").expect("Cancel");
+        let (run, _) = rt.presented("compare-run").expect("Compare");
+        assert!(
+            cancel[0] + cancel[2] <= run[0] - 4.0,
+            "Cancel ends before Compare starts, with a gap: {cancel:?} {run:?}"
+        );
+        assert!(
+            (cancel[1] - run[1]).abs() < 0.5,
+            "both actions share one row"
+        );
+        let (commits, _) = rt.presented("compare-commits").expect("commit picks");
+        assert!(
+            commits[1] + commits[3] <= cancel[1] - 4.0,
+            "the footer clears the arrow buttons: {commits:?} {cancel:?}"
+        );
     }
 
     #[test]
