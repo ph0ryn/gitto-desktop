@@ -1,6 +1,6 @@
 //! Small widgets shared by the window chrome, panes and overlays.
 
-use rune::{Color, El, TextStyle, col, icon, row, text};
+use rune::{Color, El, TextStyle, col, el, icon, row, text};
 use rune_kit::glyphs as g;
 
 use crate::app::State;
@@ -22,6 +22,28 @@ pub(super) fn button(key: impl Into<String>, label: &str, p: &Palette) -> El {
         .hover(p.hover)
         .press(p.selection)
         .press_scale(0.96)
+}
+
+/// The wash that keeps a context menu's target row highlighted while the
+/// menu is open.
+///
+/// `.hover(p.hover)` only paints while the pointer is on the row, so once
+/// the pointer moves onto the menu the row that was right-clicked is no
+/// longer marked. Mounting the same hover colour as a pinned child keeps
+/// exactly that highlight for as long as the menu's state (`*_context` in
+/// `app.rs`) names the row, and dropping the child when the menu closes
+/// hands the row back to plain hover. Painted over the row's own fill but
+/// under the content added after it — the same layering as a real hover —
+/// so a selected target row shows selection + hover, which reads
+/// differently from selection alone. Callers insert it as the row's first
+/// child (the pinned tab slot, whose content the kit has already built,
+/// appends it instead).
+pub(super) fn context_target_wash(key: &'static str, p: &Palette, radius: f32) -> El {
+    el().key(key)
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .radius(radius)
+        .fill(p.hover)
+        .a11y_hidden()
 }
 
 /// Share the glass surface and interaction colours across all context menus.

@@ -8,7 +8,9 @@ use crate::settings::COMMITS_WIDTH;
 use gitto_core::ViewRequest;
 
 use super::super::theme::{Palette, small, strong, ui_font};
-use super::super::widgets::{button, context_menu, filter_input, filter_toolbar, pane_header};
+use super::super::widgets::{
+    button, context_menu, context_target_wash, filter_input, filter_toolbar, pane_header,
+};
 
 /// Funnel glyph for the scope toggle (the kit glyphs have no filter icon).
 static FILTER_ICON: rune::Icon = rune::Icon {
@@ -186,6 +188,12 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
                         return el();
                     };
                     let selected = selected_commit.as_ref() == Some(&oid);
+                    // While this row's context menu is open, keep its hover
+                    // highlight (see `context_target_wash`).
+                    let is_target = state
+                        .commit_context
+                        .as_ref()
+                        .is_some_and(|(target, _)| target == &oid);
                     // A secondary press opens the row's context menu without
                     // selecting it, the same rule the File Tree and tab strip
                     // follow. `oid` here is the full hex (`commit.id.to_hex()`
@@ -209,7 +217,7 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
                         } else {
                             Color::TRANSPARENT
                         });
-                    row()
+                    let mut item = row()
                         .key(format!("commit-{i}"))
                         .w_full()
                         .h(COMMIT_ROW)
@@ -238,42 +246,44 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
                             s.tree_context = None;
                             s.commit_context = Some((menu_oid.clone(), press));
                         })
-                        .on_press(move |s: &mut State| s.select_commit_index(Some(&oid)))
-                        .child(marker)
-                        .child(
-                            col()
-                                .grow(1.)
-                                .shrink()
-                                .min_w(0.)
-                                .gap(7.)
-                                .child(
-                                    text(summary)
-                                        .font(if selected {
-                                            strong(state)
-                                        } else {
-                                            ui_font(state)
-                                        })
-                                        .color(p2.text)
-                                        .w_full()
-                                        .wrap()
-                                        .max_lines(2),
-                                )
-                                .child(
-                                    row()
-                                        .w_full()
-                                        .gap(8.)
-                                        .center_y()
-                                        .child(text(short_id).font(small(state)).color(p2.accent))
-                                        .child(
-                                            text(meta)
-                                                .font(small(state))
-                                                .color(p2.muted)
-                                                .grow(1.)
-                                                .min_w(0.)
-                                                .truncate(),
-                                        ),
-                                ),
-                        )
+                        .on_press(move |s: &mut State| s.select_commit_index(Some(&oid)));
+                    if is_target {
+                        item = item.child(context_target_wash("commit-context-target", &p2, 10.));
+                    }
+                    item.child(marker).child(
+                        col()
+                            .grow(1.)
+                            .shrink()
+                            .min_w(0.)
+                            .gap(7.)
+                            .child(
+                                text(summary)
+                                    .font(if selected {
+                                        strong(state)
+                                    } else {
+                                        ui_font(state)
+                                    })
+                                    .color(p2.text)
+                                    .w_full()
+                                    .wrap()
+                                    .max_lines(2),
+                            )
+                            .child(
+                                row()
+                                    .w_full()
+                                    .gap(8.)
+                                    .center_y()
+                                    .child(text(short_id).font(small(state)).color(p2.accent))
+                                    .child(
+                                        text(meta)
+                                            .font(small(state))
+                                            .color(p2.muted)
+                                            .grow(1.)
+                                            .min_w(0.)
+                                            .truncate(),
+                                    ),
+                            ),
+                    )
                 },
             ),
     );

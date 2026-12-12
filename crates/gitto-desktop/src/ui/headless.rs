@@ -445,6 +445,13 @@ fn secondary_click_on_a_tree_row_copies_its_relative_and_absolute_path() {
         selection_before,
         "a secondary click does not select the row"
     );
+    // While the menu is open the target row keeps its hover highlight,
+    // even once the pointer has moved onto the menu itself.
+    assert_wash_covers(&rt, "tree-context-target", "tree-src");
+    let (mx, my) = rt.find("tree-copy-relative").expect("menu item");
+    rt.pointer_move(mx, my);
+    settle(&mut rt);
+    assert_wash_covers(&rt, "tree-context-target", "tree-src");
     choose(&mut rt, "tree-copy-relative");
     let copied = rt
         .take_copy_request()
@@ -454,6 +461,11 @@ fn secondary_click_on_a_tree_row_copies_its_relative_and_absolute_path() {
         .to_owned();
     assert_eq!(copied, "src");
     assert!(rt.state.tree_context.is_none(), "choosing closes the menu");
+    settle(&mut rt);
+    assert!(
+        rt.find("tree-context-target").is_none(),
+        "closing the menu hands the row back to plain hover"
+    );
 
     // Expand down to the file, then copy its absolute path.
     for key in ["tree-src", "tree-src/ui"] {
@@ -567,6 +579,15 @@ fn secondary_click_on_a_commit_row_copies_its_full_sha() {
         "a secondary click does not select the commit"
     );
     assert!(rt.state.commit_context.is_some(), "the menu opened");
+    // The target commit row keeps its hover highlight while the menu is
+    // open, including after the pointer moves onto the menu.
+    assert_wash_covers(&rt, "commit-context-target", "commit-row-0");
+    let (mx, my) = rt.find("commit-copy-sha").expect("Copy SHA item");
+    rt.pointer_move(mx, my);
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_wash_covers(&rt, "commit-context-target", "commit-row-0");
     let (x, y) = rt.find("commit-copy-sha").expect("Copy SHA item");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -582,6 +603,13 @@ fn secondary_click_on_a_commit_row_copies_its_full_sha() {
     assert!(
         rt.state.commit_context.is_none(),
         "choosing closes the menu"
+    );
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        rt.find("commit-context-target").is_none(),
+        "closing the menu hands the row back to plain hover"
     );
     assert!(
         matches!(
@@ -2245,6 +2273,22 @@ fn click(rt: &mut Runtime<State>, x: f32, y: f32) {
     rt.frame(1.0 / 60.0);
 }
 
+/// Assert the context-menu target wash (`wash`) is presented covering the
+/// target row (`row`) edge to edge, so the row stays highlighted while the
+/// pointer is over the menu.
+fn assert_wash_covers(rt: &Runtime<State>, wash: &str, row: &str) {
+    let (target, _) = rt
+        .presented(wash)
+        .unwrap_or_else(|| panic!("{wash} wash draws"));
+    let (row_rect, _) = rt.presented(row).expect("target row draws");
+    for edge in 0..4 {
+        assert!(
+            (target[edge] - row_rect[edge]).abs() <= 1.5,
+            "{wash} {target:?} does not cover {row} {row_rect:?}"
+        );
+    }
+}
+
 #[test]
 fn every_overlay_closes_on_an_outside_click_and_swallows_the_press_underneath() {
     fn confirm_worktree(state: &mut State) {
@@ -2438,6 +2482,15 @@ fn the_tab_context_menu_closes_on_an_outside_click_without_selecting() {
         rt.frame(1.0 / 60.0);
     }
     assert!(rt.find("tab-pin").is_some(), "the context menu draws");
+    // The pinned tab keeps its hover highlight while the menu is open,
+    // including after the pointer moves onto the menu.
+    assert_wash_covers(&rt, "pin-context-target", "t-1");
+    let (mx, my) = rt.find("tab-pin").expect("Unpin item");
+    rt.pointer_move(mx, my);
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_wash_covers(&rt, "pin-context-target", "t-1");
     click(&mut rt, 8.0, 792.0);
     for _ in 0..20 {
         rt.frame(1.0 / 60.0);
@@ -2445,6 +2498,10 @@ fn the_tab_context_menu_closes_on_an_outside_click_without_selecting() {
     assert!(
         rt.find("tab-pin").is_none(),
         "an outside press dismisses the context menu"
+    );
+    assert!(
+        rt.find("pin-context-target").is_none(),
+        "closing the menu hands the tab back to plain hover"
     );
     assert_eq!(
         rt.state.tabs.active(),

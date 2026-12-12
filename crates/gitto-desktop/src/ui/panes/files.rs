@@ -12,8 +12,8 @@ use crate::settings::FILES_WIDTH;
 
 use super::super::theme::{Palette, strong, ui_font};
 use super::super::widgets::{
-    TREE_INDENT, TREE_ROW, context_menu, file_symbol, filter_input, filter_toolbar, folder_symbol,
-    pane_header, tool,
+    TREE_INDENT, TREE_ROW, context_menu, context_target_wash, file_symbol, filter_input,
+    filter_toolbar, folder_symbol, pane_header, tool,
 };
 
 pub(in crate::ui) fn files_pane(state: &State, p: &Palette) -> El {
@@ -102,6 +102,16 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow) -> El {
     // the same rule the tab strip's menu follows (`chrome::tab_strip`).
     let menu_path = path.clone();
     let menu_worktree = state.tabs.active_tab().map(|tab| tab.worktree.clone());
+    // While this row's context menu is open, keep its hover highlight (see
+    // `context_target_wash`); the menu state carries the path and the
+    // worktree captured when it opened, so another tab's same-named row
+    // does not light up.
+    let is_target = state
+        .tree_context
+        .as_ref()
+        .is_some_and(|(target, worktree, _)| {
+            target == &path && menu_worktree.as_ref() == Some(worktree)
+        });
     let mut item = row()
         .key(format!("tree-row-{}", entry.path.display()))
         .w_full()
@@ -140,6 +150,9 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow) -> El {
                 s.select_path(path.clone());
             }
         });
+    if is_target {
+        item = item.child(context_target_wash("tree-context-target", p, 10.));
+    }
     let selected = state
         .active_selection()
         .map(|selection| match selection {

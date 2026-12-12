@@ -9,7 +9,7 @@ use crate::app::State;
 use gitto_core::ViewRequest;
 
 use super::theme::{Palette, TITLEBAR, strong, ui_font};
-use super::widgets::{PIN, button, context_menu, text_button, tool};
+use super::widgets::{PIN, button, context_menu, context_target_wash, text_button, tool};
 
 pub(super) fn start_screen(state: &State, p: &Palette) -> El {
     let mut screen = col()
@@ -144,17 +144,26 @@ pub(super) fn titlebar(state: &State, p: &Palette, left_width: Option<f32>) -> E
             .fill(rune::Color::TRANSPARENT)
             .tabs(entries.map(|item| {
                 let id = item.id;
+                // While this pin's context menu is open, keep its hover
+                // highlight (see `context_target_wash`).
+                let targeted = state.tab_context.is_some_and(|(target, _)| target == id);
                 TabItem::new(id.to_string(), item.name.clone())
                     .icon(&PIN)
                     .closable(false)
                     .decorate(move |slot, _| {
-                        slot.radius(15.)
+                        let slot = slot
+                            .radius(15.)
                             .clip_rounded(15.)
                             .cursor(rune::Cursor::Grab)
                             .help(item.worktree.display().to_string())
                             .on_secondary_press(move |s: &mut State, press, _| {
                                 s.tab_context = Some((id, press))
-                            })
+                            });
+                        if targeted {
+                            slot.child(context_target_wash("pin-context-target", p, 15.))
+                        } else {
+                            slot
+                        }
                     })
             }))
             .build(&kit);
