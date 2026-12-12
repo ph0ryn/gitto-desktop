@@ -1,13 +1,51 @@
 //! The bottom status bar.
 
-use rune::{El, icon, row, text};
+use rune::{Color, El, Icon, icon, row, text};
 use rune_kit::glyphs as g;
 
 use crate::app::State;
 use crate::session::SourceMode;
-use crate::settings::DiffLayout;
+use crate::settings::{DiffLayout, Pane};
 
 use super::theme::{Palette, small};
+
+/// Panel-layout glyphs for the footer pane toggles (left panel, right panel
+/// with change rows). Commits reuses the kit clock (history).
+static PANEL_LEFT: Icon = Icon {
+    name: "gitto-panel-left",
+    view: 16.0,
+    body: r#"<path d="M2.5 3.5h11v9h-11z" stroke="currentColor" stroke-linejoin="round"/><path d="M6 3.5v9" stroke="currentColor"/>"#,
+};
+static PANEL_RIGHT: Icon = Icon {
+    name: "gitto-panel-right",
+    view: 16.0,
+    body: r#"<path d="M2.5 3.5h11v9h-11z" stroke="currentColor" stroke-linejoin="round"/><path d="M10 3.5v9" stroke="currentColor"/><path d="M4 6.2h3M4 8h3M4 9.8h2" stroke="currentColor" stroke-linecap="round"/>"#,
+};
+
+/// A footer pane toggle (Zed-style): highlighted while its pane is open,
+/// muted while folded.
+fn pane_button(p: &Palette, pane: Pane, title: &str, shown: bool, glyph: &'static Icon) -> El {
+    let key = format!("status-toggle-{}", title.to_lowercase());
+    let label = format!("Toggle {title} pane");
+    row()
+        .key(key)
+        .size(24.0, 20.0)
+        .center()
+        .radius(4.0)
+        .focusable(true)
+        .role("button")
+        .label(label.clone())
+        .help(label)
+        .checked(shown)
+        .fill(if shown {
+            p.selection
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(p.selection)
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| s.toggle_pane_committed(pane, tx))
+        .child(icon(glyph, 15.).color(if shown { p.accent } else { p.muted }))
+}
 
 pub(super) fn status_bar(state: &State, p: &Palette) -> El {
     let mut bar = row()
@@ -19,6 +57,16 @@ pub(super) fn status_bar(state: &State, p: &Palette) -> El {
         .center_y()
         .fill(p.header)
         .border_sides([1.0, 0.0, 0.0, 0.0], p.border);
+    let shown = state.layout.shown();
+    if state.tabs.active_tab().is_some() {
+        bar = bar.child(pane_button(
+            p,
+            Pane::Files,
+            "Files",
+            shown.files,
+            &PANEL_LEFT,
+        ));
+    }
     let name = state
         .tabs
         .active_tab()
@@ -120,6 +168,21 @@ pub(super) fn status_bar(state: &State, p: &Palette) -> El {
     let line = state.active_view_line();
     bar = bar.child(text(format!("Ln {line}")).font(small(state)).color(p.muted));
     bar = bar.child(text("UTF-8").font(small(state)).color(p.muted));
+    bar = bar
+        .child(pane_button(
+            p,
+            Pane::Changes,
+            "Changes",
+            shown.changes,
+            &PANEL_RIGHT,
+        ))
+        .child(pane_button(
+            p,
+            Pane::Commits,
+            "Commits",
+            shown.commits,
+            &g::CLOCK,
+        ));
     bar
 }
 

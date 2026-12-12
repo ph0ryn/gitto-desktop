@@ -4,7 +4,7 @@ use rune::{El, ScrollSpec, col, el, icon, row, text};
 use rune_kit::glyphs as g;
 
 use crate::app::State;
-use crate::settings::{CHANGES_WIDTH, Pane};
+use crate::settings::CHANGES_WIDTH;
 
 use super::super::theme::{Palette, badge_font, small, strong, ui_font};
 use super::super::widgets::{empty_hint, file_symbol, folder_symbol, pane_header};
@@ -26,7 +26,7 @@ pub(in crate::ui) fn changes_pane(state: &State, p: &Palette) -> El {
         })
         .unwrap_or((0, 0, 0));
     let changes = state.change_items();
-    pane = pane.child(pane_header(state, p, "Changes", count, Pane::Changes));
+    pane = pane.child(pane_header(state, p, "Changes", count));
     if count > 0
         && changes
             .iter()

@@ -5,7 +5,7 @@ use rune_kit::glyphs as g;
 
 use crate::app::{State, TreeRow};
 use crate::load::Selection;
-use crate::settings::{FILES_WIDTH, Pane};
+use crate::settings::FILES_WIDTH;
 
 use super::super::theme::{Palette, SUBROW, small, strong, ui_font};
 use super::super::widgets::{file_symbol, folder_symbol, pane_header, tool};
@@ -41,7 +41,7 @@ pub(in crate::ui) fn files_pane(state: &State, p: &Palette) -> El {
         .w(FILES_WIDTH)
         .h_full()
         .fill(p.side)
-        .child(pane_header(state, p, "Files", count, Pane::Files))
+        .child(pane_header(state, p, "Files", count))
         .child(filter)
         .child(tree_list(p, state.tree_rows()))
 }

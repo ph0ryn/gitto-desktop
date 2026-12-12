@@ -4,7 +4,7 @@ use rune::{Color, El, ScrollSpec, col, el, icon, row, text};
 use rune_kit::glyphs as g;
 
 use crate::app::State;
-use crate::settings::{COMMITS_WIDTH, Pane};
+use crate::settings::COMMITS_WIDTH;
 use gitto_core::ViewRequest;
 
 use super::super::theme::{Palette, SUBROW, small, strong, ui_font};
@@ -17,7 +17,7 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
         .h_full()
         .fill(p.side);
     let commits = state.commits();
-    let header = pane_header(state, p, "Commits", commits.len(), Pane::Commits);
+    let header = pane_header(state, p, "Commits", commits.len());
     pane = pane.child(header);
     let mut toolbar = row()
         .key("commits-toolbar")

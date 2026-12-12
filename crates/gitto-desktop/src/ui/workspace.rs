@@ -3,15 +3,12 @@
 use rune::{AnimExt, El, Transition, col, el, row};
 use rune_kit::shell::TabOrientation;
 
-use crate::settings::Pane;
-
 use super::chrome::tab_strip;
 use super::panes::changes::changes_pane;
 use super::panes::commits::commits_pane;
 use super::panes::content::content_pane;
 use super::panes::files::files_pane;
 use super::theme::{Palette, neutral_kit};
-use super::widgets::pane_toggle;
 use crate::app::State;
 
 pub(super) fn workspace(state: &State, p: &Palette) -> El {
@@ -71,12 +68,11 @@ fn rail(state: &State, p: &Palette, width: f32) -> El {
 }
 
 /// One pane in its slot. The slot keeps its tree position in every state;
-/// folding only retargets its width (to the folded strip, or 0 in Focus
-/// Mode), so the slot's frame springs and the neighbours slide instead of
-/// remounting at new paths and fading/sliding in from an offset. The body
-/// keeps its full width, pinned to one edge and clipped by the slot (the
-/// rune-kit dock pattern), so the pane compresses away instead of
-/// squashing; the restore strip rides the slot's trailing edge over it.
+/// folding only retargets its width (to 0; the footer icons reopen it), so
+/// the slot's frame springs and the neighbours slide instead of remounting
+/// at new paths and fading/sliding in from an offset. The body keeps its
+/// full width, pinned to one edge and clipped by the slot (the rune-kit
+/// dock pattern), so the pane compresses away instead of squashing.
 fn dock(
     pane_el: El,
     host_key: &'static str,
@@ -84,7 +80,6 @@ fn dock(
     body_w: f32,
     shown: bool,
     trailing: bool,
-    strip: Option<El>,
 ) -> El {
     // The body's scroll rows can paint past the slot's clip in the real
     // presenter, so a folded body also fades out at the tail of the slide
@@ -116,24 +111,12 @@ fn dock(
     // so the full-width body would bleed past the folded slot over its
     // neighbours (the rune-kit dock also fades its body out and lets the
     // main pane paint over the overflow; ours stays opaque, so crop hard).
-    let mut host = el().key(host_key).h_full().clip_x().child(body);
-    if let Some(strip) = strip {
-        host = host.child(strip.pin(None, Some(0.0), Some(0.0), Some(0.0)));
-    }
-    host
+    el().key(host_key).h_full().clip_x().child(body)
 }
 
 fn viewer(state: &State, p: &Palette, widths: crate::settings::PaneWidths, stacked: bool) -> El {
     let kit = neutral_kit(p);
     let shown = state.layout.shown();
-    let focus = state.layout.focus;
-    let strip = |pane: Pane, visible: bool| {
-        if visible || focus {
-            None
-        } else {
-            Some(pane_toggle(p, pane, true))
-        }
-    };
     let files = dock(
         files_pane(state, p),
         "files-dock",
@@ -145,7 +128,6 @@ fn viewer(state: &State, p: &Palette, widths: crate::settings::PaneWidths, stack
         },
         shown.files,
         false,
-        strip(Pane::Files, shown.files),
     );
     let right = if stacked {
         rune_kit::shell::SplitPane::vertical(
@@ -157,7 +139,6 @@ fn viewer(state: &State, p: &Palette, widths: crate::settings::PaneWidths, stack
                 widths.changes,
                 shown.changes,
                 false,
-                None,
             ),
             dock(
                 commits_pane(state, p),
@@ -166,7 +147,6 @@ fn viewer(state: &State, p: &Palette, widths: crate::settings::PaneWidths, stack
                 widths.changes,
                 shown.commits,
                 false,
-                None,
             ),
         )
         .key("stack-right")
@@ -191,7 +171,6 @@ fn viewer(state: &State, p: &Palette, widths: crate::settings::PaneWidths, stack
                 },
                 shown.changes,
                 false,
-                strip(Pane::Changes, shown.changes),
             ),
             dock(
                 commits_pane(state, p),
@@ -204,7 +183,6 @@ fn viewer(state: &State, p: &Palette, widths: crate::settings::PaneWidths, stack
                 },
                 shown.commits,
                 true,
-                strip(Pane::Commits, shown.commits),
             ),
         )
         .key("split-right")

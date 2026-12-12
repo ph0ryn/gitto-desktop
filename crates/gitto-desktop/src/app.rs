@@ -464,8 +464,6 @@ pub struct State {
     dropped_frames: u64,
 }
 
-pub const FOLDED_WIDTH: f32 = 34.;
-
 impl State {
     /// Loads settings, the registry and the session. `server` is the running
     /// IPC endpoint, if this instance owns it.
@@ -2712,6 +2710,17 @@ impl State {
         self.persist_session();
     }
 
+    /// [`Self::toggle_pane`] for a UI handler: a fold that flips the stacked
+    /// breakpoint remounts the right subtree (its split axis changes), so
+    /// that one transition lands at once instead of crossfading.
+    pub fn toggle_pane_committed(&mut self, pane: crate::settings::Pane, tx: &mut Tx) {
+        let stacked_before = self.viewer_layout().1;
+        self.toggle_pane(pane);
+        if stacked_before != self.viewer_layout().1 {
+            tx.instant();
+        }
+    }
+
     pub fn viewer_layout(&self) -> (crate::settings::PaneWidths, bool) {
         let mut layout = self.layout;
         let shown = layout.shown();
@@ -2735,25 +2744,8 @@ impl State {
         if stacked {
             layout.visibility.commits = false;
         }
-        // Keep a named strip at the position of every folded pane. Focus hides
-        // the strips as well, leaving only the content header to restore them.
-        let folded = |visible| {
-            if visible || layout.focus {
-                0.
-            } else {
-                FOLDED_WIDTH
-            }
-        };
-        let handles = [
-            folded(shown.files),
-            folded(shown.changes),
-            folded(shown.commits),
-        ];
-        let mut widths =
-            layout.widths(self.window_width - rail_width - handles.iter().sum::<f32>());
-        widths.files += handles[0];
-        widths.changes += handles[1];
-        widths.commits += handles[2];
+        // Folded panes take no space; the footer icons reopen them.
+        let mut widths = layout.widths(self.window_width - rail_width);
         widths.rail += rail_width;
         (widths, stacked)
     }
@@ -2825,12 +2817,7 @@ impl State {
         }
         let (widths, stacked) = self.viewer_layout();
         let side = (self.window_width - widths.rail - widths.files).max(1.);
-        let right = side * (1. - ratio)
-            - if !self.layout.visibility.changes || !self.layout.visibility.commits {
-                FOLDED_WIDTH
-            } else {
-                0.
-            };
+        let right = side * (1. - ratio);
         if stacked || !self.layout.visibility.commits || !self.layout.visibility.changes {
             let pane = if self.layout.visibility.changes {
                 crate::settings::Pane::Changes

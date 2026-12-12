@@ -1,4 +1,3 @@
-use super::theme::{HEADER, TITLEBAR};
 use super::*;
 use crate::app::{Overlay, Shared, State};
 use crate::load::Selection;
@@ -185,7 +184,7 @@ fn selecting_a_nested_change_reveals_it_in_the_file_tree() {
 }
 
 #[test]
-fn each_pane_owns_its_controls_and_its_restore_handle() {
+fn each_pane_owns_its_footer_toggle() {
     let mut rt = Runtime::new(
         state_with_tabs(),
         view,
@@ -200,47 +199,40 @@ fn each_pane_owns_its_controls_and_its_restore_handle() {
         rt.frame(1.0 / 60.0);
     }
     for (key, pane) in [
-        ("toggle-files", "files-pane"),
-        ("toggle-changes", "changes-pane"),
-        ("toggle-commits", "commits-pane"),
-        ("toggle-focus", "content-pane"),
+        ("status-toggle-files", "files-pane"),
+        ("status-toggle-changes", "changes-pane"),
+        ("status-toggle-commits", "commits-pane"),
     ] {
-        let (bounds, _) = rt.presented(pane).unwrap();
-        let (x, y) = rt.find(key).unwrap();
-        assert!(
-            x >= bounds[0]
-                && x <= bounds[0] + bounds[2]
-                && y >= bounds[1]
-                && y < bounds[1] + HEADER,
-            "{key} should be in the {pane} header"
-        );
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        for _ in 0..40 {
-            rt.frame(1.0 / 60.0);
-        }
-        // The pane stays mounted, clipped into its folded slot; its restore
-        // strip takes over the slot edge (Focus Mode has no strip: the
-        // content header button restores).
-        let restore = if key == "toggle-focus" {
-            key.to_owned()
-        } else {
-            key.replacen("toggle-", "show-", 1)
-        };
-        let (x, y) = rt.find(&restore).expect("the same pane can be restored");
-        assert!(y >= TITLEBAR);
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        for _ in 0..40 {
-            rt.frame(1.0 / 60.0);
+        let dock = pane.replace("-pane", "-dock");
+        for round in 0..2 {
+            let (x, y) = rt.find(key).expect("the footer toggle draws");
+            assert!(y > 700.0, "{key} should sit in the footer, at y={y}");
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            for _ in 0..40 {
+                rt.frame(1.0 / 60.0);
+            }
+            let (rect, _) = rt.presented(&dock).unwrap();
+            if round == 0 {
+                assert!(rect[2] < 1.5, "{dock} folded to {rect:?}, want width 0");
+            } else {
+                assert!(rect[2] > 100.0, "{dock} reopened to {rect:?}");
+            }
         }
         assert!(rt.find(pane).is_some());
-        if key != "toggle-focus" {
-            let dock = pane.replace("-pane", "-dock");
-            let (rect, _) = rt.presented(&dock).unwrap();
-            assert!(rect[2] > 100.0, "{dock} reopened to {rect:?}");
+    }
+    // Focus Mode still rides on the content header button.
+    for _ in 0..2 {
+        let (x, y) = rt.find("toggle-focus").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
         }
     }
+    assert!(rt.find("content-pane").is_some());
+    let (rect, _) = rt.presented("files-dock").unwrap();
+    assert!(rect[2] > 100.0, "files-dock restored after focus: {rect:?}");
 }
 
 #[test]
@@ -261,10 +253,10 @@ fn collapsed_panes_can_be_restored_in_place() {
     rt.frame(0.0);
     assert!(rt.find("settings").is_some());
     for key in [
-        "show-changes",
-        "show-commits",
-        "toggle-files",
-        "show-files",
+        "status-toggle-changes",
+        "status-toggle-commits",
+        "status-toggle-files",
+        "status-toggle-files",
         "toggle-focus",
         "toggle-focus",
     ] {
@@ -527,25 +519,15 @@ fn the_image_comparison_draws_before_and_after() {
 
 #[test]
 fn folding_a_pane_slides_without_flashing() {
-    // Folding retargets the pane's slot width (to the 34pt strip) and the
+    // Folding retargets the pane's slot width (to zero) and the
     // slot springs: the pane body keeps its full width, clipped by the slot,
-    // Content slides to fill, and nothing fades. Neighbours that end where
+    // Content slides to fill. Neighbours that end where
     // they started (Commits when Changes folds) must not move at all.
     let panes = ["files-pane", "content-pane", "changes-pane", "commits-pane"];
-    for (toggle, show, dock, folded) in [
-        (
-            "toggle-changes",
-            "show-changes",
-            "changes-dock",
-            "changes-pane",
-        ),
-        ("toggle-files", "show-files", "files-dock", "files-pane"),
-        (
-            "toggle-commits",
-            "show-commits",
-            "commits-dock",
-            "commits-pane",
-        ),
+    for (key, dock, folded) in [
+        ("status-toggle-changes", "changes-dock", "changes-pane"),
+        ("status-toggle-files", "files-dock", "files-pane"),
+        ("status-toggle-commits", "commits-dock", "commits-pane"),
     ] {
         let mut rt = Runtime::new(
             state_with_tabs(),
@@ -567,7 +549,6 @@ fn folding_a_pane_slides_without_flashing() {
         let (bdock, _) = rt.presented(dock).unwrap();
         let mut saw_slide = false;
         for round in 0..2 {
-            let key = if round == 0 { toggle } else { show };
             let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
             rt.pointer_down(x, y);
             rt.pointer_up(x, y);
@@ -591,7 +572,7 @@ fn folding_a_pane_slides_without_flashing() {
                         );
                     }
                 }
-                if toggle == "toggle-changes" {
+                if key == "status-toggle-changes" {
                     let (commits, _) = rt.presented("commits-pane").unwrap();
                     let want = before[3].0;
                     assert!(
@@ -600,14 +581,14 @@ fn folding_a_pane_slides_without_flashing() {
                     );
                 }
                 let (rect, _) = rt.presented(dock).unwrap();
-                let lo = bdock[2].min(34.0);
-                let hi = bdock[2].max(34.0);
+                let lo = bdock[2].min(0.0);
+                let hi = bdock[2].max(0.0);
                 if rect[2] > lo + 20.0 && rect[2] < hi - 20.0 {
                     saw_slide = true;
                 }
             }
             let (rect, _) = rt.presented(dock).unwrap();
-            let want_w = if round == 0 { 34.0 } else { bdock[2] };
+            let want_w = if round == 0 { 0.0 } else { bdock[2] };
             assert!(
                 (rect[2] - want_w).abs() < 1.5,
                 "{key}: {dock} settled at {}, want {want_w}",
@@ -620,7 +601,7 @@ fn folding_a_pane_slides_without_flashing() {
                 "{key}: {folded} settled opacity {folded_opacity}, want {want_opacity}"
             );
         }
-        assert!(saw_slide, "{toggle}: {dock} never slid through its widths");
+        assert!(saw_slide, "{key}: {dock} never slid through its widths");
     }
 }
 
@@ -764,7 +745,7 @@ fn folding_a_right_pane_while_stacked_lands_without_flashing() {
         rt.frame(1.0 / 60.0);
     }
     assert!(rt.state.viewer_layout().1, "the panes start stacked");
-    for toggle in ["toggle-changes", "show-changes"] {
+    for toggle in ["status-toggle-changes", "status-toggle-changes"] {
         let (x, y) = rt
             .find(toggle)
             .unwrap_or_else(|| panic!("missing {toggle}"));
