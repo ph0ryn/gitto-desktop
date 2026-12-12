@@ -830,6 +830,60 @@ fn folding_a_pane_slides_without_flashing() {
 }
 
 #[test]
+fn focus_toggle_is_icon_only_in_both_states() {
+    let mut rt = Runtime::new(
+        state_with_tabs(),
+        view,
+        (1470., 800.),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.0);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    // Collapsed: the expand icon tool, 28pt square like the other tools.
+    assert!(
+        rt.find_by_role("button", "Expand content").is_ok(),
+        "collapsed: the button reads as Expand content"
+    );
+    let (rect, _) = rt.presented("toggle-focus").unwrap();
+    assert!(
+        (rect[2] - 28.0).abs() < 1.5,
+        "collapsed: toggle-focus is icon-sized, got width {}",
+        rect[2]
+    );
+    let (x, y) = rt.find("toggle-focus").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+    // Expanded: still the icon tool, now reading as the collapse action —
+    // never the old "Restore panes" text button.
+    assert!(
+        rt.find_by_role("button", "Collapse content").is_ok(),
+        "expanded: the button reads as Collapse content"
+    );
+    assert!(
+        rt.find_all_by_role("button", "Restore panes").is_empty(),
+        "expanded: no Restore panes text button remains"
+    );
+    assert!(
+        rt.find_all_by_role("button", "Expand content").is_empty(),
+        "expanded: the Expand content name is gone"
+    );
+    let (rect, _) = rt.presented("toggle-focus").unwrap();
+    assert!(
+        (rect[2] - 28.0).abs() < 1.5,
+        "expanded: toggle-focus stays icon-sized, got width {}",
+        rect[2]
+    );
+}
+
+#[test]
 fn focus_mode_slides_without_flashing() {
     // Focus Mode retargets every slot to width 0 on the same springs:
     // side panes clip and fade away at the tail while Content grows over them.

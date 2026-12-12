@@ -9,7 +9,18 @@ use crate::settings::DiffLayout;
 use gitto_core::DiffOutcome;
 
 use super::super::theme::{Palette, SUBROW, code_font, neutral_kit, small, strong, ui_font};
-use super::super::widgets::{action_button, empty_hint, header_row, text_notice, tool};
+use super::super::widgets::{empty_hint, header_row, text_notice, tool};
+
+/// Four arrows pointing inward: the collapse counterpart of the kit's
+/// outward-corner `FIT` glyph, drawn in the same stroke style and on the
+/// same 16-unit grid so the toggle swaps glyphs without changing size.
+/// The kit has no inward-corner glyph, so this stays a local custom icon
+/// like `PANEL_LEFT` in `ui/status.rs`.
+static COLLAPSE: rune::Icon = rune::Icon {
+    name: "gitto-collapse",
+    view: 16.0,
+    body: r#"<path d="M2.5 2.5L6 6M6 2.5V6H2.5M13.5 2.5L10 6M10 2.5V6H13.5M13.5 13.5L10 10M10 13.5V10H13.5M2.5 13.5L6 10M6 13.5V10H2.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 
 pub(in crate::ui) fn content_pane(state: &State, p: &Palette) -> El {
     let mut pane = col()
@@ -79,8 +90,14 @@ pub(in crate::ui) fn content_pane(state: &State, p: &Palette) -> El {
         };
         s.set_mode(next);
     });
+    // Icon-only in both states: the glyph and the accessible name swap
+    // with Focus Mode, and the expanded state keeps the selection fill
+    // the old text button carried.
     let expand = if state.layout.focus {
-        action_button("toggle-focus", "Restore panes", p, |s| s.toggle_focus()).fill(p.selection)
+        tool("toggle-focus", "Collapse content", &COLLAPSE, p)
+            .checked(true)
+            .fill(p.selection)
+            .on_press(|s: &mut State| s.toggle_focus())
     } else {
         tool("toggle-focus", "Expand content", &g::FIT, p)
             .on_press(|s: &mut State| s.toggle_focus())
