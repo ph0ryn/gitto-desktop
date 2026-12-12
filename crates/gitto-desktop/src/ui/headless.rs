@@ -756,7 +756,8 @@ fn the_pane_filters_sit_centred_in_their_toolbars() {
 
 #[test]
 fn the_mode_button_and_floating_diff_tools_switch_the_content() {
-    let (state, _id, _dir) = loaded_state(false, false);
+    // A single file is open: the Diff button belongs to that file's view.
+    let (state, _id, _dir) = loaded_state(false, true);
     let mut rt = Runtime::new(
         state,
         view,
@@ -816,6 +817,56 @@ fn the_mode_button_and_floating_diff_tools_switch_the_content() {
         "the button stays, unhighlighted, in the File view"
     );
     assert!(rt.find("mode-file").is_none());
+}
+
+#[test]
+fn the_diff_button_stays_out_of_the_overview_and_sits_left_of_find() {
+    // A single file is open: the Diff button draws, left of the find tool
+    // in the Content header.
+    let (state, _id, _dir) = loaded_state(false, true);
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1600.0, 800.0),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.0);
+    // The header's width gate reads the layout width, which the root's
+    // layout callback publishes after the first frame.
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    let (diff, _) = rt.presented("mode-diff").expect("the Diff button");
+    let (find, _) = rt.presented("find-content").expect("the find tool");
+    assert!(
+        diff[0] + diff[2] <= find[0] + 1.,
+        "the Diff button sits left of the find tool: {diff:?} vs {find:?}"
+    );
+
+    // The overview (no file selected) keeps the find tool but carries no
+    // Diff button at all: it is not a resident control.
+    let (state, _id, _dir) = loaded_state(false, false);
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1600.0, 800.0),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.0);
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        rt.find("mode-diff").is_none(),
+        "no Diff button in the overview"
+    );
+    assert!(rt.find("find-content").is_some(), "the find tool stays");
 }
 
 #[test]

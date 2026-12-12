@@ -101,9 +101,17 @@ pub(in crate::ui) fn content_pane(state: &State, p: &Palette) -> El {
             .on_press(|s: &mut State| s.toggle_focus())
     };
     header = header.child(crumb);
+    // The Diff button switches the shown file between its text and its
+    // diff (`docs/spec.md:57`, `SourceMode` in `session.rs`), so it draws
+    // only while a file is open — exactly when the crumb above shows a
+    // path instead of "Overview". In the overview there is no file to
+    // switch, and the button is absent rather than resident.
+    if path.is_some() {
+        header = header.child(mode_button);
+    }
     if state.viewer_layout().0.content >= 550. {
         // Highlighted like the Diff button while the find bar is open
-        // (`mode_button` below): selection fill plus the checked state.
+        // (`mode_button` above): selection fill plus the checked state.
         let find_tool = tool("find-content", "Find in content", &g::SEARCH, p)
             .checked(state.find.open)
             .fill(if state.find.open {
@@ -120,7 +128,7 @@ pub(in crate::ui) fn content_pane(state: &State, p: &Palette) -> El {
             });
         header = header.child(find_tool);
     }
-    header = header.child(mode_button).child(expand);
+    header = header.child(expand);
     pane = pane.child(header);
     if state.find.open {
         pane = pane.child(find_bar(state, p));
