@@ -53,8 +53,12 @@ pub(super) fn palette(
     } else {
         preset as usize as f32
     };
-    // Context menus sit directly over other content, so keep the tint
-    // stronger than the workspace and vary it in single-layer steps.
+    // Every overlay surface (modal panels, toasts, floating tools and
+    // context menus) sits directly over other content, so all of them
+    // share one fixed mapping from the transparency level: -0.055 per
+    // step, reaching 0.67 at Ultra rather than deriving the alpha from
+    // the surrounding glass transmission. Off (and reduced transparency,
+    // which zeroes `level`) stays fully opaque at 1.0.
     let menu_alpha = 1. - level * 0.055;
     let strength = match preset {
         _ if reduced_transparency => 0.,
@@ -93,7 +97,7 @@ pub(super) fn palette(
             changes: area(0x132036, 0.62),
             header: Color::WHITE.alpha(0.045),
             code: area(0x0C1527, 0.50),
-            menu: area(0x16243A, 0.12),
+            menu: Color::srgb(0x16243A).alpha(menu_alpha),
             context_menu: Color::srgb(0x16243A).alpha(menu_alpha),
         }
     } else {
@@ -117,7 +121,7 @@ pub(super) fn palette(
             changes: area(0xF4FAFF, 1.375),
             header: Color::srgb(0x477AB2).alpha(0.055),
             code: area(0xFFFFFF, 1.0),
-            menu: area(0xF6FAFF, 0.275),
+            menu: Color::srgb(0xF6FAFF).alpha(menu_alpha),
             context_menu: Color::srgb(0xF6FAFF).alpha(menu_alpha),
         }
     }

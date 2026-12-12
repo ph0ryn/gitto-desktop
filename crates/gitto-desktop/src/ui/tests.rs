@@ -107,7 +107,48 @@ fn transparency_scales_the_material_but_not_the_ink() {
 }
 
 #[test]
-fn light_ultra_and_context_menus_have_distinct_transmission() {
+fn overlay_surfaces_share_one_uniform_alpha_mapping() {
+    use Transparency::*;
+    let levels = [Off, Low, Mid, High, XHigh, Max, Ultra];
+    for dark in [true, false] {
+        let mut previous: Option<f32> = None;
+        for preset in levels {
+            let settings = Settings {
+                light_transparency: preset,
+                dark_transparency: preset,
+                ..Settings::default()
+            };
+            let p = palette(&settings, dark, false);
+            // Modal/toast/diff-tools (`menu`) and context menus share the
+            // same mapping, in both themes.
+            assert_eq!(p.menu.a, p.context_menu.a, "preset={preset:?}, dark={dark}");
+            if preset == Off {
+                assert_eq!(p.menu.a, 1., "Off stays fully opaque");
+            } else if let Some(previous) = previous {
+                assert!(
+                    (previous - p.menu.a - 0.055).abs() < 0.001,
+                    "preset={preset:?}, dark={dark}: step {}",
+                    previous - p.menu.a
+                );
+            }
+            if preset == Ultra {
+                assert!(
+                    (0.65..=0.85).contains(&p.menu.a),
+                    "Ultra alpha {} must stay readable over content",
+                    p.menu.a
+                );
+            }
+            previous = Some(p.menu.a);
+            // Reduced transparency keeps the saved choice but goes opaque.
+            let reduced = palette(&settings, dark, true);
+            assert_eq!(reduced.menu.a, 1.);
+            assert_eq!(reduced.context_menu.a, 1.);
+        }
+    }
+}
+
+#[test]
+fn light_ultra_glass_is_more_transparent_than_overlays() {
     let settings = Settings {
         light_transparency: Transparency::Ultra,
         dark_transparency: Transparency::Ultra,
@@ -119,7 +160,7 @@ fn light_ultra_and_context_menus_have_distinct_transmission() {
     assert!((dark.code.a - 0.43).abs() < 0.001);
     for p in [light, dark] {
         assert!(p.context_menu.a > p.code.a && p.context_menu.a < 0.75);
-        assert!(p.context_menu.a < p.menu.a);
+        assert_eq!(p.context_menu.a, p.menu.a);
         assert_eq!(palette(&settings, p.dark, true).context_menu.a, 1.);
     }
 }
