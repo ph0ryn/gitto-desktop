@@ -4,9 +4,9 @@ use rune::{Color, TextStyle};
 
 use crate::app::State;
 
-pub(super) const TITLEBAR: f32 = 42.0;
+pub(super) const TITLEBAR: f32 = 54.0;
 
-pub(super) const HEADER: f32 = 44.0;
+pub(super) const HEADER: f32 = 50.0;
 
 pub(super) const SUBROW: f32 = 38.0;
 
@@ -17,9 +17,10 @@ pub struct Palette {
     pub text: Color,
     pub muted: Color,
     pub border: Color,
-    /// Pane divider line. Solid, unlike `border`: the divider column has no
-    /// pane fill beneath it, so a translucent colour shows the glass
-    /// material through and renders far brighter than intended.
+    pub rim: Color,
+    pub control: Color,
+    pub hover: Color,
+    pub field: Color,
     pub divider: Color,
     pub accent: Color,
     pub addition: Color,
@@ -47,38 +48,46 @@ pub(super) fn palette(
     if dark {
         Palette {
             dark,
-            text: Color::srgb(0xEFF2F7),
-            muted: Color::srgb(0xB7C1D0),
-            border: Color::WHITE.alpha(0.13),
-            divider: Color::srgb(0x383C44),
-            accent: Color::srgb(0x81A8F8),
-            addition: Color::srgb(0x72C58B),
-            deletion: Color::srgb(0xF0808A),
-            selection: Color::srgb(0x7FB4FF).alpha(0.20),
-            titlebar: area(0x10141C, 0.53, opaque),
-            side: area(0x1B1F26, 0.80, opaque),
-            changes: area(0x20242C, 1.0, opaque),
-            header: area(0x1E222A, 1.0, opaque),
-            code: area(0x15181E, 1.0, opaque),
-            menu: area(0x222731, 0.90, opaque),
+            text: Color::srgb(0xF6F9FF),
+            muted: Color::srgb(0xC1CDDE),
+            border: Color::WHITE.alpha(0.15),
+            rim: Color::WHITE.alpha(0.32),
+            control: Color::WHITE.alpha(0.09),
+            hover: Color::WHITE.alpha(0.10),
+            field: Color::srgb(0x051126).alpha(0.32),
+            divider: Color::TRANSPARENT,
+            accent: Color::srgb(0x94DCFF),
+            addition: Color::srgb(0x83E4BC),
+            deletion: Color::srgb(0xFF99A7),
+            selection: Color::srgb(0x54BCFF).alpha(0.27),
+            titlebar: area(0x08152B, 0.64, opaque),
+            side: area(0x152238, 0.48, opaque),
+            changes: area(0x132036, 0.54, opaque),
+            header: Color::WHITE.alpha(0.045),
+            code: area(0x0C1527, 0.63, opaque),
+            menu: area(0x16243A, 0.91, opaque),
         }
     } else {
         Palette {
             dark,
-            text: Color::srgb(0x222B39),
-            muted: Color::srgb(0x536179),
-            border: Color::srgb(0xDDE2EA),
-            divider: Color::srgb(0xDDE2EA),
-            accent: Color::srgb(0x245BC3),
-            addition: Color::srgb(0x237445),
-            deletion: Color::srgb(0xBE374A),
-            selection: Color::srgb(0x245BC3).alpha(0.12),
-            titlebar: area(0xD7E2F2, 0.55, opaque),
-            side: area(0xF4F6FA, 0.86, opaque),
-            changes: area(0xFFFFFF, 1.0, opaque),
-            header: area(0xFAFBFD, 1.0, opaque),
-            code: area(0xFFFFFF, 1.0, opaque),
-            menu: area(0xFAFBFE, 0.90, opaque),
+            text: Color::srgb(0x102239),
+            muted: Color::srgb(0x445975),
+            border: Color::srgb(0x244877).alpha(0.15),
+            rim: Color::WHITE.alpha(0.94),
+            control: Color::WHITE.alpha(0.55),
+            hover: Color::srgb(0x4485BA).alpha(0.15),
+            field: Color::WHITE.alpha(0.63),
+            divider: Color::TRANSPARENT,
+            accent: Color::srgb(0x065BA9),
+            addition: Color::srgb(0x086849),
+            deletion: Color::srgb(0xAF2645),
+            selection: Color::srgb(0x218AF0).alpha(0.18),
+            titlebar: area(0xDFECFA, 0.72, opaque),
+            side: area(0xF7FBFF, 0.51, opaque),
+            changes: area(0xF4FAFF, 0.60, opaque),
+            header: Color::srgb(0x477AB2).alpha(0.055),
+            code: area(0xFFFFFF, 0.71, opaque),
+            menu: area(0xF6FAFF, 0.92, opaque),
         }
     }
 }
@@ -91,8 +100,12 @@ pub(super) fn strong(state: &State) -> TextStyle {
     TextStyle::new(state.settings.font_size, 600.0)
 }
 
+pub(super) fn heading(state: &State) -> TextStyle {
+    TextStyle::new(state.settings.font_size + 2., 650.)
+}
+
 pub(super) fn small(state: &State) -> TextStyle {
-    TextStyle::new((state.settings.font_size - 1.).max(12.), 400.0)
+    TextStyle::new((state.settings.font_size - 1.).max(11.), 400.0)
 }
 
 pub(super) fn code_font(state: &State) -> TextStyle {

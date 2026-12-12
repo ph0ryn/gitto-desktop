@@ -18,12 +18,17 @@ fn palettes_follow_the_theme_and_transparency_choice() {
     assert!((opaque.titlebar.a - 1.0).abs() < f32::EPSILON);
     let dark = palette(&settings, true, false);
     assert!(dark.dark);
-    // The pane divider column has no pane fill beneath it, so a translucent
-    // colour lets the glass material show through as a bright line. The
-    // dark divider is the solid blend the translucent border intended over
-    // the pane surfaces; the light divider keeps the border colour.
-    assert_eq!(dark.divider, Color::srgb(0x383C44));
-    assert_eq!(light.divider, light.border);
+    for dark in [true, false] {
+        for reduced in [false, true] {
+            let p = palette(&settings, dark, reduced);
+            for fill in [p.titlebar, p.side, p.changes, p.code, p.menu] {
+                assert!(fill.a > 0.0);
+                assert_eq!(fill.a == 1.0, reduced, "{fill:?}, dark={dark}");
+            }
+            // The space between surfaces shows the continuous window tint.
+            assert_eq!(p.divider, Color::TRANSPARENT);
+        }
+    }
     let mut forced = settings;
     forced.theme = ThemeChoice::Light;
     assert!(!palette(&forced, true, false).dark);

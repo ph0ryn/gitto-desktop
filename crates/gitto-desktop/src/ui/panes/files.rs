@@ -12,7 +12,8 @@ use crate::settings::FILES_WIDTH;
 
 use super::super::theme::{Palette, neutral_kit, strong, ui_font};
 use super::super::widgets::{
-    file_symbol, filter_input, filter_toolbar, folder_symbol, pane_header, tool,
+    TREE_INDENT, TREE_ROW, file_symbol, filter_input, filter_toolbar, folder_symbol, pane_header,
+    tool,
 };
 
 pub(in crate::ui) fn files_pane(state: &State, p: &Palette) -> El {
@@ -37,9 +38,12 @@ pub(in crate::ui) fn files_pane(state: &State, p: &Palette) -> El {
         .key("files-pane")
         .w(FILES_WIDTH)
         .h_full()
+        .px(8.)
+        .pb(8.)
         .fill(p.side)
         .child(pane_header(state, p, "Files", count))
         .child(filter)
+        .gap(3.)
         .child(tree_list(p, state.tree_rows()))
 }
 
@@ -98,11 +102,11 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow) -> El {
         .key(format!("tree-row-{}", entry.path.display()))
         .w_full()
         .h(TREE_ROW)
-        .pl(10.0 + entry.depth as f32 * 15.0)
+        .pl(10.0 + entry.depth as f32 * TREE_INDENT)
         .help(entry.path.display())
-        .hover_fill(p.muted.alpha(0.07))
+        .hover(p.hover)
         .pr(8.0)
-        .gap(4.0)
+        .gap(7.0)
         .center_y()
         .arrives_whole()
         // Rows a folder gains/loses animate in and out over TREE_ANIM seconds
@@ -115,6 +119,8 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow) -> El {
             rune::Curve::tween(TREE_ANIM, rune::Easing::EASE_IN_OUT),
         )
         .focusable(true)
+        .radius(10.)
+        .cursor(rune::Cursor::Pointer)
         .role("treeitem")
         .label(entry.path.display())
         .on_secondary_press(move |s: &mut State, press, _| {
@@ -149,7 +155,7 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow) -> El {
     }
     for level in 0..entry.depth {
         item = item.child(
-            el().absolute(16. + 15. * level as f32, 0.)
+            el().absolute(16. + TREE_INDENT * level as f32, 0.)
                 .w(1.)
                 .h(TREE_ROW)
                 .fill(p.border),
@@ -170,10 +176,10 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow) -> El {
             } else {
                 ui_font(state)
             })
-            .color(if entry.status.is_some() {
+            .color(if selected || entry.status.is_some() {
                 p.text
             } else {
-                p.text.alpha(0.85)
+                p.text.alpha(0.90)
             })
             .truncate()
             .grow(1.0),
@@ -253,8 +259,6 @@ pub(in crate::ui) fn status_dot_color(status: ChangeStatus, p: &Palette) -> Colo
         ChangeStatus::Modified | ChangeStatus::TypeChanged => p.accent,
     }
 }
-
-const TREE_ROW: f32 = 28.0;
 
 /// Folder open/close animation duration, both directions. 0.3 s is the pane
 /// slide convention this app already rides on: pane slots in `workspace`

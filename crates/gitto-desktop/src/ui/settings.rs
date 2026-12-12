@@ -19,7 +19,7 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
         .h_full()
         .gap(2.0)
         .padding(6.0)
-        .radius(8.0)
+        .radius(14.)
         .fill(p.muted.alpha(0.06))
         .border(1.0, p.border);
     for (index, category) in categories.iter().enumerate() {
@@ -30,13 +30,14 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
             .h(32.0)
             .px(10.0)
             .center_y()
-            .radius(6.0)
+            .radius(10.)
             .fill(if selected {
                 p.selection
             } else {
                 Color::TRANSPARENT
             })
-            .hover_fill(p.selection)
+            .cursor(rune::Cursor::Pointer)
+            .hover(p.selection)
             .focusable(true)
             .role("button")
             .checked(selected)
@@ -143,8 +144,6 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
                     .px(6.0)
                     .gap(8.0)
                     .center_y()
-                    .radius(6.0)
-                    .hover_fill(p.muted.alpha(0.07))
                     .child(
                         text(binding.label)
                             .font(ui_font(state))
@@ -156,7 +155,7 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
                             .h(22.0)
                             .px(8.0)
                             .center_y()
-                            .radius(5.0)
+                            .radius(9.)
                             .fill(p.muted.alpha(0.09))
                             .border(1.0, p.border)
                             .child(
@@ -164,8 +163,7 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
                                     .font(small(state))
                                     .color(p.text),
                             ),
-                    )
-                    .on_press(|_: &mut State| {});
+                    );
                 right = right.child(item);
             }
         }
@@ -190,7 +188,7 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
                 action_button("settings-close", "Close", p, |s: &mut State| {
                     s.close_overlay()
                 })
-                .fill(field_fill(p))
+                .fill(p.field)
                 .border(1.0, p.border),
             ),
         )
@@ -231,12 +229,6 @@ fn shortcut_label(keys: &str) -> String {
     }
 }
 
-/// A small bordered field surface, matching the text inputs in the other
-/// dialogs (`p.code` at half alpha behind a `p.border` frame).
-fn field_fill(p: &Palette) -> Color {
-    p.code.alpha(0.5)
-}
-
 fn settings_row(
     state: &State,
     p: &Palette,
@@ -255,8 +247,8 @@ fn settings_row(
         .px(3.0)
         .gap(2.0)
         .center_y()
-        .radius(7.0)
-        .fill(field_fill(p))
+        .radius(12.)
+        .fill(p.field)
         .border(1.0, p.border);
     for (index, option) in options.iter().enumerate() {
         let selected = index == active;
@@ -266,13 +258,14 @@ fn settings_row(
             .h(24.0)
             .px(9.0)
             .center_y()
-            .radius(5.0)
+            .radius(9.)
             .fill(if selected {
                 p.selection
             } else {
                 Color::TRANSPARENT
             })
-            .hover_fill(p.selection)
+            .cursor(rune::Cursor::Pointer)
+            .hover(p.selection)
             .focusable(true)
             .role("button")
             .label((*option).to_owned())
@@ -322,6 +315,7 @@ fn toggle_row(
         .gap(8.0)
         .center_y()
         .focusable(true)
+        .cursor(rune::Cursor::Pointer)
         .role("switch")
         .label(label.to_owned())
         .checked(on)
@@ -341,7 +335,7 @@ fn toggle_row(
                 .center_y()
                 .justify_center()
                 .radius(12.0)
-                .fill(if on { p.selection } else { field_fill(p) })
+                .fill(if on { p.selection } else { p.field })
                 .border(1.0, p.border)
                 .child(
                     text(if on { "On" } else { "Off" })
@@ -364,10 +358,11 @@ fn step_button(
         .key(key)
         .size(26.0, 26.0)
         .center()
-        .radius(6.0)
-        .fill(field_fill(p))
+        .radius(10.)
+        .fill(p.field)
         .border(1.0, p.border)
-        .hover_fill(p.selection)
+        .cursor(rune::Cursor::Pointer)
+        .hover(p.selection)
         .focusable(true)
         .role("button")
         .label(label)
@@ -412,8 +407,8 @@ fn number_row(
                 .min_w(44.0)
                 .h(26.0)
                 .center()
-                .radius(6.0)
-                .fill(field_fill(p))
+                .radius(10.)
+                .fill(p.field)
                 .border(1.0, p.border)
                 .child(text(format!("{value:.1}")).font(small(state)).color(p.text)),
         )

@@ -54,22 +54,42 @@ fn dock(
         .opacity(if shown { 1.0 } else { 0.0 })
         .opacity_motion(fade)
         .transition(Transition::none())
-        .child(pane_el.w_full().h_full().min_w(0.0).min_h(0.0));
+        .child(pane_el);
     if !shown {
         body = body.inert().a11y_hidden();
     }
     // clip_x, not clip_soft: a soft clip only fades edges and never crops,
     // so the full-width body would bleed past the folded slot over its
     // neighbours (the rune-kit dock also fades its body out and lets the
-    // main pane paint over the overflow; ours stays opaque, so crop hard).
+    // main pane paint over the overflow; our panes are translucent).
     el().key(host_key).h_full().clip_x().child(body)
+}
+
+// Keep the split geometry intact. The insets on either side expose the
+// shared glass underneath and leave the resize handle clear of the rows.
+fn surface(pane: El, p: &Palette) -> El {
+    const RADIUS: f32 = 18.;
+    el().w_full().h_full().padding(5.).child(
+        pane.w_full()
+            .h_full()
+            .min_w(0.)
+            .min_h(0.)
+            .radius(RADIUS)
+            .continuous_corners()
+            .gradient(
+                rune::Color::WHITE.alpha(if p.dark { 0.045 } else { 0.32 }),
+                rune::Color::TRANSPARENT,
+            )
+            .clip_rounded(RADIUS)
+            .border_gradient(1., p.rim, p.border),
+    )
 }
 
 fn viewer(state: &State, p: &Palette, widths: crate::settings::PaneWidths, stacked: bool) -> El {
     let kit = neutral_kit(p);
     let shown = state.layout.shown();
     let files = dock(
-        files_pane(state, p),
+        surface(files_pane(state, p), p),
         "files-dock",
         "files-body",
         if shown.files {
@@ -84,7 +104,7 @@ fn viewer(state: &State, p: &Palette, widths: crate::settings::PaneWidths, stack
         rune_kit::shell::SplitPane::vertical(
             state.stack_ratio,
             dock(
-                changes_pane(state, p),
+                surface(changes_pane(state, p), p),
                 "changes-dock",
                 "changes-body",
                 widths.changes,
@@ -92,7 +112,7 @@ fn viewer(state: &State, p: &Palette, widths: crate::settings::PaneWidths, stack
                 false,
             ),
             dock(
-                commits_pane(state, p),
+                surface(commits_pane(state, p), p),
                 "commits-dock",
                 "commits-body",
                 widths.changes,
@@ -112,7 +132,7 @@ fn viewer(state: &State, p: &Palette, widths: crate::settings::PaneWidths, stack
         rune_kit::shell::SplitPane::horizontal(
             widths.changes / (widths.changes + widths.commits).max(1.0),
             dock(
-                changes_pane(state, p),
+                surface(changes_pane(state, p), p),
                 "changes-dock",
                 "changes-body",
                 if shown.changes {
@@ -124,7 +144,7 @@ fn viewer(state: &State, p: &Palette, widths: crate::settings::PaneWidths, stack
                 false,
             ),
             dock(
-                commits_pane(state, p),
+                surface(commits_pane(state, p), p),
                 "commits-dock",
                 "commits-body",
                 if shown.commits {
@@ -151,7 +171,7 @@ fn viewer(state: &State, p: &Palette, widths: crate::settings::PaneWidths, stack
     let right_w = widths.changes + widths.commits;
     let inner = rune_kit::shell::SplitPane::horizontal(
         widths.content / (widths.content + right_w).max(1.0),
-        content_pane(state, p),
+        surface(content_pane(state, p), p),
         right,
     )
     .key("split-content-right")

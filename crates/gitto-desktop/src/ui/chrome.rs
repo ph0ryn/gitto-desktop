@@ -9,7 +9,7 @@ use crate::app::State;
 use gitto_core::ViewRequest;
 
 use super::theme::{Palette, TITLEBAR, strong, ui_font};
-use super::widgets::{text_button, tool};
+use super::widgets::{PIN, button, text_button, tool};
 
 pub(super) fn start_screen(state: &State, p: &Palette) -> El {
     let mut screen = col()
@@ -19,11 +19,11 @@ pub(super) fn start_screen(state: &State, p: &Palette) -> El {
         .grow(1.0)
         .min_h(0.0)
         .center()
-        .gap(10.0);
+        .gap(18.0);
     screen = screen
         .child(
             text("gitto")
-                .font(TextStyle::new(28.0, 600.0))
+                .font(TextStyle::new(36.0, 650.0))
                 .color(p.text),
         )
         .child(
@@ -39,13 +39,13 @@ pub(super) fn start_screen(state: &State, p: &Palette) -> El {
                     text_button("start-new-tab", "Repositories", p)
                         .fill(p.code)
                         .border(1., p.border)
-                        .size(120.0, 30.0)
+                        .size(128.0, 36.0)
                         .on_press(|s: &mut State| s.open_new_tab_overlay()),
                 )
                 .child(
                     text_button("start-add", "Open Repository…", p)
                         .fill(p.selection)
-                        .size(160.0, 30.0)
+                        .size(164.0, 36.0)
                         .on_press(|s: &mut State| s.want_folder_pick = true),
                 ),
         );
@@ -59,21 +59,13 @@ fn picker(
     state: &State,
     p: &Palette,
 ) -> El {
-    row()
-        .key(key)
+    button(key, label, p)
         .max_w(170.)
-        .h(28.)
-        .px(8.)
+        .h(32.)
+        .px(11.)
         .gap(6.)
-        .center_y()
-        .radius(6.)
-        .fill(p.code.alpha(0.55))
-        .hover_fill(p.selection)
-        .focusable(true)
-        .role("button")
-        .label(label.to_owned())
         .help(label.to_owned())
-        .child(icon(glyph, 16.).color(p.muted))
+        .child(icon(glyph, 16.).color(p.accent))
         .child(
             text(label.to_owned())
                 .font(strong(state))
@@ -82,6 +74,7 @@ fn picker(
                 .min_w(0.)
                 .color(p.text),
         )
+        .child(icon(&g::CHEVRON_DOWN, 12.).color(p.muted))
 }
 
 pub(super) fn titlebar(state: &State, p: &Palette, left_width: Option<f32>) -> El {
@@ -91,14 +84,13 @@ pub(super) fn titlebar(state: &State, p: &Palette, left_width: Option<f32>) -> E
         .w_full()
         .h(TITLEBAR)
         .px(10.)
-        .gap(4.)
-        .center_y()
-        .fill(p.titlebar);
+        .gap(6.)
+        .center_y();
     let mut left = row()
         .key("header-left")
         .h_full()
         .center_y()
-        .gap(4.)
+        .gap(6.)
         .child(traffic_light_space());
     let repo = active.map_or("Repositories", |tab| tab.title.as_str());
     left = left
@@ -121,7 +113,7 @@ pub(super) fn titlebar(state: &State, p: &Palette, left_width: Option<f32>) -> E
     const PIN_WIDTH: f32 = 152.;
     let side = left_width.unwrap_or(426.) + 30.;
     let capacity = ((state.window_width - 2. * side) / PIN_WIDTH) as usize;
-    let mut right = row().gap(4.).center_y().h_full();
+    let mut right = row().gap(6.).center_y().h_full();
     let entries = state
         .registry
         .entries()
@@ -134,10 +126,15 @@ pub(super) fn titlebar(state: &State, p: &Palette, left_width: Option<f32>) -> E
         bar = bar.child(wing().child(left).child(drag_space("drag-left")));
         let selected = active.map(|tab| tab.registration.to_string());
         let width = count as f32 * PIN_WIDTH;
+        let mut kit = neutral_kit(p);
+        kit.c.pressed = p.control;
+        kit.c.text_faint = p.muted;
+        kit.c.icon_base = p.accent;
+        kit.c.icon_muted = p.muted;
         let strip = TabStrip::new("pinned-tabs", TabOrientation::Horizontal)
             .viewport_width(Some(width))
-            .gap(4.)
-            .row_height(28.)
+            .gap(6.)
+            .row_height(32.)
             .active(selected.as_deref())
             .drag_state(&state.drag, |s: &mut State| &mut s.drag)
             .on_select(|s: &mut State, key: &str, _| s.open_registration(key.parse().unwrap()))
@@ -148,18 +145,21 @@ pub(super) fn titlebar(state: &State, p: &Palette, left_width: Option<f32>) -> E
             .tabs(entries.map(|item| {
                 let id = item.id;
                 TabItem::new(id.to_string(), item.name.clone())
+                    .icon(&PIN)
                     .closable(false)
                     .decorate(move |slot, _| {
-                        slot.radius(6.)
+                        slot.radius(15.)
+                            .clip_rounded(15.)
+                            .cursor(rune::Cursor::Grab)
                             .help(item.worktree.display().to_string())
                             .on_secondary_press(move |s: &mut State, press, _| {
                                 s.tab_context = Some((id, press))
                             })
                     })
             }))
-            .build(&neutral_kit(p));
-        bar = bar.child(el().w(width).h(28.).child(strip));
-        right = wing().gap(4.).child(drag_space("drag-right"));
+            .build(&kit);
+        bar = bar.child(el().w(width).h(32.).child(strip));
+        right = wing().gap(6.).child(drag_space("drag-right"));
     } else {
         bar = bar.child(left).child(drag_space("drag-left"));
     }
@@ -167,7 +167,9 @@ pub(super) fn titlebar(state: &State, p: &Palette, left_width: Option<f32>) -> E
         right = right
             .child(
                 text_button("compare-open", "Compare", p)
-                    .w(76.)
+                    .size(86., 32.)
+                    .radius(16.)
+                    .fill(p.selection)
                     .help(state.comparison_label())
                     .on_press(State::open_compare),
             )

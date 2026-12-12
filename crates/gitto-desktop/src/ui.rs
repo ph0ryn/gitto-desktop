@@ -55,7 +55,19 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .system_material(SystemMaterial::Glass);
 
-    let mut shell = col().key("shell").w_full().h_full();
+    let mut shell = col()
+        .key("shell")
+        .fill(p.titlebar)
+        .linear_gradient(
+            2.1,
+            [
+                (0., p.accent.alpha(0.13)),
+                (0.46, rune::Color::TRANSPARENT),
+                (1., p.accent.alpha(0.07)),
+            ],
+        )
+        .w_full()
+        .h_full();
     shell = shell.child(titlebar(
         state,
         &p,

@@ -10,7 +10,7 @@ use gitto_core::CompareMode;
 
 use super::settings::settings_panel;
 use super::theme::{Palette, small, strong, ui_font};
-use super::widgets::{action_button, tool};
+use super::widgets::{PIN, action_button, button, tool};
 
 pub(super) fn overlay(state: &State, p: &Palette) -> Option<El> {
     match &state.overlay {
@@ -79,10 +79,11 @@ fn scrim(state: &State, p: &Palette, panel: El) -> El {
                 .key("overlay-panel")
                 .gap(10.0)
                 .padding(16.0)
-                .radius(12.0)
+                .radius(22.)
+                .continuous_corners()
                 .fill(p.menu)
                 .backdrop_blur(18.0)
-                .border(1.0, p.border)
+                .border_gradient(1., p.rim, p.border)
                 .shadow(8.0, 24.0, Color::BLACK.alpha(0.25))
                 .modal(true, |s: &mut State| s.close_overlay())
                 .child(panel),
@@ -115,8 +116,8 @@ fn new_tab_panel(state: &State, p: &Palette, query: &rune::TextEdit) -> El {
                     .min_w(0.)
                     .h(32.0)
                     .px(8.0)
-                    .radius(6.0)
-                    .fill(p.code.alpha(0.5))
+                    .radius(10.)
+                    .fill(p.field)
                     .on_edit(|s: &mut State| match &mut s.overlay {
                         Overlay::NewTab { query } => query,
                         _ => unreachable!("the New Tab query is only edited in its overlay"),
@@ -173,11 +174,12 @@ fn new_tab_panel(state: &State, p: &Palette, query: &rune::TextEdit) -> El {
             .px(8.0)
             .gap(8.0)
             .center_y()
-            .radius(6.0)
+            .radius(10.)
             .focusable(true)
             .role("button")
             .label(name.clone())
-            .hover_fill(p.selection)
+            .cursor(rune::Cursor::Pointer)
+            .hover(p.selection)
             .on_press(move |s: &mut State| s.open_registration(id));
         item = item.child(icon(&g::FOLDER, 16.).color(p.accent));
         item = item
@@ -223,11 +225,6 @@ fn new_tab_panel(state: &State, p: &Palette, query: &rune::TextEdit) -> El {
         )))
 }
 
-static PIN: rune::Icon = rune::Icon {
-    name: "gitto-pin",
-    view: 20.,
-    body: r#"<path d="M8 3h9v9l-2-2-4 4v3l-8-8h3l4-4zM7 13l-5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>"#,
-};
 static TRASH: rune::Icon = rune::Icon {
     name: "gitto-trash",
     view: 20.,
@@ -241,8 +238,8 @@ fn revisions_panel(state: &State, p: &Palette, picker: &crate::app::RevisionPick
         .w_full()
         .h(32.)
         .px(8.)
-        .radius(6.)
-        .fill(p.code.alpha(0.5))
+        .radius(10.)
+        .fill(p.field)
         .color(p.text)
         .label("Find revision")
         .placeholder("Search branches, tags or enter a full commit ID", p.muted)
@@ -301,8 +298,9 @@ fn revisions_panel(state: &State, p: &Palette, picker: &crate::app::RevisionPick
                 .gap(8.)
                 .px(8.)
                 .center_y()
-                .radius(6.)
-                .hover_fill(p.selection)
+                .radius(10.)
+                .cursor(rune::Cursor::Pointer)
+                .hover(p.selection)
                 .focusable(true)
                 .role("button")
                 .label(format!("{kind} {name}"))
@@ -367,12 +365,12 @@ fn compare_panel(state: &State, p: &Palette, draft: &CompareDraft) -> El {
             .h(26.0)
             .px(9.0)
             .center_y()
-            .radius(5.0)
-            .fill(if selected {
-                p.selection
-            } else {
-                Color::TRANSPARENT
-            })
+            .radius(11.)
+            .cursor(rune::Cursor::Pointer)
+            .hover(p.hover)
+            .press(p.selection)
+            .border(1., p.border)
+            .fill(if selected { p.selection } else { p.control })
             .focusable(true)
             .role("button")
             .label(label.to_owned())
@@ -457,12 +455,12 @@ fn compare_side(state: &State, p: &Palette, from: bool, side: &CompareSide) -> E
                 .h(24.0)
                 .px(7.0)
                 .center_y()
-                .radius(5.0)
-                .fill(if selected {
-                    p.selection
-                } else {
-                    Color::TRANSPARENT
-                })
+                .radius(11.)
+                .cursor(rune::Cursor::Pointer)
+                .hover(p.hover)
+                .press(p.selection)
+                .border(1., p.border)
+                .fill(if selected { p.selection } else { p.control })
                 .focusable(true)
                 .role("button")
                 .label((*label).to_owned())
@@ -497,8 +495,8 @@ fn compare_side(state: &State, p: &Palette, from: bool, side: &CompareSide) -> E
                 .w_full()
                 .h(28.0)
                 .px(6.0)
-                .radius(5.0)
-                .fill(p.code.alpha(0.35))
+                .radius(9.)
+                .fill(p.field)
                 .on_edit(move |s: &mut State| s.compare_name_mut(from)),
         );
     }
@@ -560,12 +558,12 @@ fn compare_commit_picks(state: &State, p: &Palette, draft: &CompareDraft) -> El 
                 .h(20.0)
                 .px(6.0)
                 .center()
-                .radius(4.0)
-                .fill(if selected {
-                    p.selection
-                } else {
-                    Color::TRANSPARENT
-                })
+                .radius(11.)
+                .cursor(rune::Cursor::Pointer)
+                .hover(p.hover)
+                .press(p.selection)
+                .border(1., p.border)
+                .fill(if selected { p.selection } else { p.control })
                 .focusable(true)
                 .role("button")
                 .label(format!("{label} {short}"))
@@ -597,8 +595,8 @@ fn search_panel(state: &State, p: &Palette) -> El {
             .w_full()
             .h(32.0)
             .px(8.0)
-            .radius(6.0)
-            .fill(p.code.alpha(0.5))
+            .radius(10.)
+            .fill(p.field)
             .on_edit(|s: &mut State| &mut s.search_mut().query)
             .on_submit(|s: &mut State, _| s.run_search()),
     );
@@ -643,11 +641,12 @@ fn search_panel(state: &State, p: &Palette) -> El {
                 .px(6.0)
                 .gap(8.0)
                 .center_y()
-                .radius(5.0)
+                .radius(9.)
                 .focusable(true)
                 .role("button")
                 .label(format!("{}:{line}", path.display()))
-                .hover_fill(p.selection)
+                .cursor(rune::Cursor::Pointer)
+                .hover(p.selection)
                 .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     s.open_search_hit(path.clone(), line);
                     tx.scroll_center_unless_visible_in_instant("tree-list", format!("tree-{path}"));
@@ -723,15 +722,8 @@ fn dialog_panel(
             DialogAction::Relocate(id) => (false, Some(*id), None),
             DialogAction::Remove(id) => (false, None, Some(*id)),
         };
-        let button = row()
-            .key(format!("dialog-{label}"))
-            .size(96.0, 28.0)
-            .center()
-            .radius(6.0)
-            .focusable(true)
-            .role("button")
-            .label(label.to_owned())
-            .hover_fill(p.selection)
+        let button = button(format!("dialog-{label}"), label, p)
+            .size(96., 28.)
             .on_press(move |s: &mut State| {
                 if let Some(id) = relocate {
                     s.relocate_registration(id, true);

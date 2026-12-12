@@ -10,7 +10,7 @@ use crate::settings::DiffLayout;
 use gitto_core::DiffOutcome;
 
 use super::super::theme::{Palette, SUBROW, code_font, neutral_kit, small, strong, ui_font};
-use super::super::widgets::{empty_hint, header_row, text_notice, tool};
+use super::super::widgets::{button, empty_hint, header_row, text_notice, tool};
 
 /// Four arrows pointing inward: the collapse counterpart of the kit's
 /// outward-corner `FIT` glyph, drawn in the same stroke style and on the
@@ -24,12 +24,7 @@ static COLLAPSE: rune::Icon = rune::Icon {
 };
 
 pub(in crate::ui) fn content_pane(state: &State, p: &Palette) -> El {
-    let mut pane = col()
-        .key("content-pane")
-        .grow(1.0)
-        .min_w(360.0)
-        .h_full()
-        .fill(p.code);
+    let mut pane = col().key("content-pane").grow(1.0).h_full().fill(p.code);
     let tab = state.tabs.active_tab();
     let can_back = tab.map(|tab| tab.navigation.can_back()).unwrap_or(false);
     let can_forward = tab.map(|tab| tab.navigation.can_forward()).unwrap_or(false);
@@ -43,19 +38,21 @@ pub(in crate::ui) fn content_pane(state: &State, p: &Palette) -> El {
                 .as_ref()
                 .or(file.versions.old_path.as_ref())
         });
-    let mut header = header_row("content-header", p)
-        .gap(2.)
-        .child(
-            tool("nav-back", "Back", &g::CHEVRON_LEFT, p)
-                .opacity(if can_back { 1. } else { 0.35 })
-                .on_press(|s: &mut State| s.back()),
-        )
-        .child(
-            tool("nav-forward", "Forward", &g::CHEVRON_RIGHT, p)
-                .opacity(if can_forward { 1. } else { 0.35 })
-                .on_press(|s: &mut State| s.forward()),
-        );
-    let mut crumb = row().grow(1.).min_w(0.).center_y().px(4.);
+    let mut header = header_row("content-header")
+        .gap(6.)
+        .px(12.)
+        .fill(p.header)
+        .child(navigation_button(
+            tool("nav-back", "Back", &g::CHEVRON_LEFT, p),
+            can_back,
+            State::back,
+        ))
+        .child(navigation_button(
+            tool("nav-forward", "Forward", &g::CHEVRON_RIGHT, p),
+            can_forward,
+            State::forward,
+        ));
+    let mut crumb = row().grow(1.).min_w(0.).center_y().px(8.);
     if let Some(path) = path {
         crumb = crumb.help(path.display());
         if let Some(parent) = path.parent() {
@@ -112,7 +109,7 @@ pub(in crate::ui) fn content_pane(state: &State, p: &Palette) -> El {
             .fill(if state.find.open {
                 p.selection
             } else {
-                Color::TRANSPARENT
+                p.control
             })
             .on_press(|s: &mut State| {
                 if s.find.open {
@@ -133,6 +130,14 @@ pub(in crate::ui) fn content_pane(state: &State, p: &Palette) -> El {
         pane = pane.child(tools);
     }
     pane
+}
+
+fn navigation_button(tool: El, enabled: bool, action: fn(&mut State)) -> El {
+    if enabled {
+        tool.on_press(action)
+    } else {
+        tool.disabled(true).inert().opacity(0.35)
+    }
 }
 
 /// The in-content search, inserted under the Content header (`ui.md`: FindBar).
@@ -169,8 +174,9 @@ fn find_bar(state: &State, p: &Palette) -> El {
                 .min_w(0.)
                 .h(SUBROW - 8.0)
                 .px(6.0)
-                .radius(5.0)
-                .fill(p.code.alpha(0.35))
+                .radius(12.)
+                .fill(p.field)
+                .border(1., p.border)
                 .on_edit(|s: &mut State| &mut s.find.query)
                 .on_submit(|s: &mut State, tx: &mut rune::Tx| s.find_next(true, tx)),
         )
@@ -182,28 +188,15 @@ fn find_bar(state: &State, p: &Palette) -> El {
                 .truncate(),
         )
         .child(
-            text("‹")
-                .key("find-prev")
-                .font(ui_font(state))
-                .color(p.text)
-                .px(3.0)
+            tool("find-prev", "Previous match", &g::CHEVRON_LEFT, p)
                 .on_press(|s: &mut State, tx: &mut rune::Tx| s.find_next(false, tx)),
         )
         .child(
-            text("›")
-                .key("find-next")
-                .font(ui_font(state))
-                .color(p.text)
-                .px(3.0)
+            tool("find-next", "Next match", &g::CHEVRON_RIGHT, p)
                 .on_press(|s: &mut State, tx: &mut rune::Tx| s.find_next(true, tx)),
         )
         .child(
-            text("×")
-                .key("find-close")
-                .font(ui_font(state))
-                .color(p.muted)
-                .px(3.0)
-                .on_press(|s: &mut State| s.close_find()),
+            tool("find-close", "Close find", &g::CLOSE, p).on_press(|s: &mut State| s.close_find()),
         )
 }
 
@@ -221,23 +214,12 @@ fn mode_button(
     } else {
         "Switch to diff"
     };
-    row()
-        .key("mode-diff")
-        .h(28.0)
-        .px(10.0)
-        .center_y()
-        .radius(6.0)
-        .focusable(true)
-        .role("button")
-        .label(help.to_owned())
-        .help(help.to_owned())
+    button("mode-diff", help, p)
+        .h(28.)
+        .px(12.)
+        .help(help)
         .checked(active)
-        .fill(if active {
-            p.selection
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover_fill(p.selection)
+        .fill(if active { p.selection } else { p.control })
         .on_press(on_press)
         .child(
             text("Diff")
@@ -278,7 +260,7 @@ fn diff_tools(state: &State, p: &Palette) -> Option<El> {
             .pin(None, None, Some(12.0), Some(12.0))
             .gap(2.0)
             .padding(3.0)
-            .radius(8.0)
+            .radius(16.)
             .fill(p.menu)
             .backdrop_blur(12.0)
             .border(1.0, p.border)
@@ -316,17 +298,15 @@ fn layout_segment(
         .h(24.0)
         .px(8.0)
         .center_y()
-        .radius(5.0)
+        .radius(12.)
         .focusable(true)
         .role("button")
         .label(format!("Show {label} diff"))
         .checked(active)
-        .fill(if active {
-            p.selection
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover_fill(p.selection)
+        .fill(if active { p.selection } else { p.control })
+        .cursor(rune::Cursor::Pointer)
+        .hover(p.hover)
+        .press(p.selection)
         .on_press(move |s: &mut State| {
             s.settings.diff_layout = layout;
             s.save_settings();
@@ -402,14 +382,18 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
     let path = side.version.path().display();
     let language = rune_kit::syntax::lang_for_path(&path).map(str::to_owned);
     let wrap = state.settings.wrap;
-    let kit = neutral_kit(p);
+    // The pane supplies the reading surface. Keep the gutter translucent too.
+    let mut kit = neutral_kit(p);
+    kit.c.layer_01 = p.header;
     let handle = state.code_layout.clone();
     let code = rune_kit::CodeView::new(content)
+        .plain()
         .language_opt(language)
         .wrap(wrap)
         .wrap_anywhere(wrap)
         .by_line(wrap)
         .style(code_font(state))
+        .padding(16., 14.)
         .active_line(
             state
                 .find_current_line()
@@ -440,7 +424,10 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
 
 /// The Kit diff of the whole comparison or the selected file.
 fn diff_panel(state: &State, p: &Palette) -> El {
-    let kit = neutral_kit(p);
+    let mut kit = neutral_kit(p);
+    // Rune composites row tints onto an opaque base for syntax contrast.
+    // Match that base to the file surface, then blend the finished view.
+    kit.c.bg_base = p.code;
     let mut panel = col().key("diff-panel").w_full().grow(1.0).min_h(0.0);
     if let Some(header) = diff_header(state, p) {
         panel = panel.child(header);
@@ -460,7 +447,8 @@ fn diff_panel(state: &State, p: &Palette) -> El {
         .scroll_bar(true)
         .on_visible_file(|s: &mut State, file| s.note_visible_file(file))
         .on_visible_rows(|s: &mut State, range| s.mark_visible_diff(range))
-        .build(state, &kit),
+        .build(state, &kit)
+        .opacity(if p.code.a < 1. { 0.94 } else { 1. }),
     )
 }
 
@@ -601,7 +589,8 @@ fn image_side(
                     el().key(format!("image-{label}"))
                         .w(width * scale)
                         .h(height * scale)
-                        .radius(6.0)
+                        .radius(14.)
+                        .border(1., p.border)
                         .pixels(image.pixels()),
                 );
             } else {
@@ -609,7 +598,8 @@ fn image_side(
                     el().key(format!("image-{label}"))
                         .w(220.0)
                         .h(160.0)
-                        .radius(6.0)
+                        .radius(14.)
+                        .border(1., p.border)
                         .pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
                 );
             }
@@ -630,7 +620,8 @@ fn image_side(
                 .h(120.0)
                 .center()
                 .padding(8.0)
-                .radius(6.0)
+                .radius(14.)
+                .border(1., p.border)
                 .fill(p.header)
                 .child(text(reason).font(small(state)).color(p.muted).wrap()),
         );

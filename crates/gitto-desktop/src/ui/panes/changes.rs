@@ -7,13 +7,15 @@ use crate::app::State;
 use crate::settings::CHANGES_WIDTH;
 
 use super::super::theme::{Palette, badge_font, small, strong, ui_font};
-use super::super::widgets::{empty_hint, file_symbol, folder_symbol, pane_header};
+use super::super::widgets::{TREE_INDENT, TREE_ROW, file_symbol, folder_symbol, pane_header};
 
 pub(in crate::ui) fn changes_pane(state: &State, p: &Palette) -> El {
     let mut pane = col()
         .key("changes-pane")
         .w(CHANGES_WIDTH)
         .h_full()
+        .px(8.)
+        .pb(8.)
         .fill(p.changes);
     let (count, additions, deletions) = state
         .active_view()
@@ -43,7 +45,16 @@ pub(in crate::ui) fn changes_pane(state: &State, p: &Palette) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default());
     if changes.is_empty() {
-        list = list.child(empty_hint(state, p, "No changes", "No files differ."));
+        list = list.child(
+            col()
+                .key("empty")
+                .w_full()
+                .h_full()
+                .center()
+                .gap(10.)
+                .child(icon(&g::CHECK, 26.).color(p.muted))
+                .child(text("No changes").font(ui_font(state)).color(p.muted)),
+        );
     } else {
         let count = changes.len();
         let palette = *p;
@@ -54,7 +65,7 @@ pub(in crate::ui) fn changes_pane(state: &State, p: &Palette) -> El {
                 .growth(rune::GrowthSpec::default())
                 .virtual_rows(
                     count,
-                    30.0,
+                    TREE_ROW,
                     |_: &State, i| format!("change-row-{i}").into(),
                     move |state: &State, i| match changes.get(i) {
                         Some(crate::app::ChangeItem::Group {
@@ -72,21 +83,23 @@ pub(in crate::ui) fn changes_pane(state: &State, p: &Palette) -> El {
                             let mut item = row()
                                 .key(format!("folder-{}-{}", key.1, key.2))
                                 .w_full()
-                                .h(30.)
-                                .pl(9. + *depth as f32 * 15.)
+                                .h(TREE_ROW)
+                                .pl(9. + *depth as f32 * TREE_INDENT)
                                 .pr(9.)
                                 .gap(5.)
                                 .center_y()
                                 .focusable(true)
+                                .radius(10.)
+                                .cursor(rune::Cursor::Pointer)
                                 .role("treeitem")
                                 .label(key.2.display())
                                 .help(key.2.display())
-                                .hover_fill(palette.muted.alpha(0.07));
+                                .hover(palette.hover);
                             for level in 0..*depth {
                                 item = item.child(
-                                    el().absolute(15. + 15. * level as f32, 0.)
+                                    el().absolute(15. + TREE_INDENT * level as f32, 0.)
                                         .w(1.)
-                                        .h(30.)
+                                        .h(TREE_ROW)
                                         .fill(palette.border),
                                 );
                             }
@@ -142,10 +155,11 @@ fn group_row(state: &State, p: &Palette, label: &str, additions: u32, deletions:
     row()
         .key(format!("change-group-{label}"))
         .w_full()
-        .h(30.)
-        .px(12.)
+        .h(TREE_ROW)
+        .px(8.)
         .center_y()
-        .fill(p.muted.alpha(0.04))
+        .radius(9.)
+        .fill(p.header)
         .child(
             text(label.to_owned())
                 .font(badge_font())
@@ -177,11 +191,13 @@ fn change_row(
     let mut item = row()
         .key(format!("change-{index}"))
         .w_full()
-        .h(30.0)
+        .h(TREE_ROW)
         .px(8.0)
         .gap(6.0)
         .center_y()
         .focusable(true)
+        .radius(10.)
+        .cursor(rune::Cursor::Pointer)
         .role("row")
         .label(format!("{name}, {}", change_status_label(change)))
         .on_press(move |s: &mut State, tx: &mut rune::Tx| {
@@ -201,15 +217,15 @@ fn change_row(
         item = item.fill(p.accent.alpha(0.10));
     }
     if (change.new_path.is_some() || change.old_path.is_some()) && !selected {
-        item = item.hover_fill(p.muted.alpha(0.07));
+        item = item.hover(p.hover);
     }
     if depth > 0 {
-        item = item.pl(9. + depth as f32 * 15.);
+        item = item.pl(9. + depth as f32 * TREE_INDENT);
         for level in 0..depth {
             item = item.child(
-                el().absolute(15. + 15. * level as f32, 0.)
+                el().absolute(15. + TREE_INDENT * level as f32, 0.)
                     .w(1.)
-                    .h(30.)
+                    .h(TREE_ROW)
                     .fill(p.border),
             );
         }

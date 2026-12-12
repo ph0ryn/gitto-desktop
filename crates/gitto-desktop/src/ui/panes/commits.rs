@@ -8,7 +8,7 @@ use crate::settings::COMMITS_WIDTH;
 use gitto_core::ViewRequest;
 
 use super::super::theme::{Palette, neutral_kit, small, strong, ui_font};
-use super::super::widgets::{filter_input, filter_toolbar, pane_header};
+use super::super::widgets::{button, filter_input, filter_toolbar, pane_header};
 
 /// Funnel glyph for the scope toggle (the kit glyphs have no filter icon).
 static FILTER_ICON: rune::Icon = rune::Icon {
@@ -20,12 +20,17 @@ static FILTER_ICON: rune::Icon = rune::Icon {
 /// Tooltip and accessible name of the scope toggle.
 const SCOPE_HELP: &str = "Show only commits touching the currently open file";
 
+const COMMIT_ROW: f32 = 82.;
+
 pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
     let mut pane = col()
         .key("commits-pane")
         .w(COMMITS_WIDTH)
         .h_full()
-        .fill(p.side);
+        .px(8.)
+        .pb(8.)
+        .fill(p.side)
+        .gap(3.);
     let commits = state.commits();
     let header = pane_header(state, p, "Commits", commits.len());
     pane = pane.child(header);
@@ -46,21 +51,14 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
     // toggling only flips the flag and the list stays unfiltered, as
     // before; the icon button looks the same either way.
     toolbar = toolbar.child(
-        row()
-            .key("commit-scope")
-            .size(28.0, 28.0)
-            .center()
-            .radius(6.0)
+        button("commit-scope", SCOPE_HELP, p)
+            .size(28., 28.)
             .fill(if state.commit_for_file {
                 p.selection
             } else {
-                Color::TRANSPARENT
+                p.control
             })
-            .hover_fill(p.selection)
-            .focusable(true)
-            .role("button")
             .checked(state.commit_for_file)
-            .label(SCOPE_HELP)
             .help(SCOPE_HELP)
             .on_press(|s: &mut State| s.set_commit_for_file(!s.commit_for_file))
             .child(icon(&FILTER_ICON, 16.).color(if state.commit_for_file {
@@ -78,12 +76,14 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
     pane = pane.child(
         row()
             .key("back-to-work")
+            .radius(11.)
             .w_full()
-            .h(34.)
-            .px(12.)
+            .h(38.)
+            .px(9.)
             .gap(8.)
             .center_y()
             .focusable(true)
+            .cursor(rune::Cursor::Pointer)
             .role("button")
             .label("Working Tree")
             .checked(working)
@@ -92,7 +92,7 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
             } else {
                 Color::TRANSPARENT
             })
-            .hover_fill(p.muted.alpha(0.08))
+            .hover(p.hover)
             .on_press(|s: &mut State| s.select_commit(None))
             .child(icon(&g::FOLDER_OPEN, 16.).color(if working { p.accent } else { p.muted }))
             .child(text("Working Tree").font(strong(state)).color(p.text)),
@@ -133,7 +133,7 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
             .growth(rune::GrowthSpec::default())
             .virtual_rows(
                 filtered.len(),
-                74.0,
+                COMMIT_ROW,
                 move |_: &State, i| format!("commit-row-{i}").into(),
                 move |state: &State, i| {
                     let Some(CommitRow {
@@ -151,7 +151,8 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
                     // follow. `oid` here is the full hex (`commit.id.to_hex()`
                     // in `commits_pane`), never the truncated display form.
                     let menu_oid = oid.clone();
-                    let meta = format!("{}   {}   {}", &oid[..8], author, relative_time(time));
+                    let short_id = oid[..8].to_owned();
+                    let meta = format!("{}  ·  {}", author, relative_time(time));
                     let marker = el()
                         .size(7., 7.)
                         .radius(4.)
@@ -171,11 +172,13 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
                     row()
                         .key(format!("commit-{i}"))
                         .w_full()
-                        .h(74.)
-                        .px(12.)
+                        .h(COMMIT_ROW)
+                        .px(9.)
                         .gap(9.)
                         .center_y()
                         .focusable(true)
+                        .radius(10.)
+                        .cursor(rune::Cursor::Pointer)
                         .role("row")
                         .label(summary.clone())
                         .help(format!(
@@ -189,7 +192,7 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
                         } else {
                             Color::TRANSPARENT
                         })
-                        .hover_fill(p2.muted.alpha(0.07))
+                        .hover(p2.hover)
                         .on_secondary_press(move |s: &mut State, press, _| {
                             s.tab_context = None;
                             s.tree_context = None;
@@ -202,7 +205,7 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
                                 .grow(1.)
                                 .shrink()
                                 .min_w(0.)
-                                .gap(5.)
+                                .gap(7.)
                                 .child(
                                     text(summary)
                                         .font(if selected {
@@ -216,11 +219,19 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
                                         .max_lines(2),
                                 )
                                 .child(
-                                    text(meta)
-                                        .font(small(state))
-                                        .color(p2.muted)
+                                    row()
                                         .w_full()
-                                        .truncate(),
+                                        .gap(8.)
+                                        .center_y()
+                                        .child(text(short_id).font(small(state)).color(p2.accent))
+                                        .child(
+                                            text(meta)
+                                                .font(small(state))
+                                                .color(p2.muted)
+                                                .grow(1.)
+                                                .min_w(0.)
+                                                .truncate(),
+                                        ),
                                 ),
                         )
                 },

@@ -28,20 +28,19 @@ fn pane_button(p: &Palette, pane: Pane, title: &str, shown: bool, glyph: &'stati
     let label = format!("Toggle {title} pane");
     row()
         .key(key)
-        .size(24.0, 20.0)
+        .size(30., 24.)
         .center()
-        .radius(4.0)
+        .radius(10.)
+        .border(1., p.border)
+        .cursor(rune::Cursor::Pointer)
         .focusable(true)
         .role("button")
         .label(label.clone())
         .help(label)
         .checked(shown)
-        .fill(if shown {
-            p.selection
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover_fill(p.selection)
+        .fill(if shown { p.selection } else { p.control })
+        .hover(p.hover)
+        .press(p.selection)
         .on_press(move |s: &mut State, tx: &mut rune::Tx| s.toggle_pane_committed(pane, tx))
         .child(icon(glyph, 15.).color(if shown { p.accent } else { p.muted }))
 }
@@ -51,11 +50,9 @@ pub(super) fn status_bar(state: &State, p: &Palette) -> El {
         .key("statusbar")
         .w_full()
         .h(STATUS)
-        .px(10.0)
+        .px(14.0)
         .gap(10.0)
-        .center_y()
-        .fill(p.header)
-        .border_sides([1.0, 0.0, 0.0, 0.0], p.border);
+        .center_y();
     let shown = state.layout.shown();
     if state.tabs.active_tab().is_some() {
         bar = bar.child(pane_button(
@@ -162,11 +159,14 @@ pub(super) fn toast_stack(state: &State, p: &Palette) -> Option<El> {
                         .key(format!("toast-close-{id}"))
                         .size(20.0, 20.0)
                         .center()
-                        .radius(4.0)
+                        .radius(10.)
+                        .border(1., p.border)
+                        .cursor(rune::Cursor::Pointer)
                         .focusable(true)
                         .role("button")
                         .label("Dismiss")
-                        .hover_fill(p.selection)
+                        .hover(p.hover)
+                        .press(p.selection)
                         .on_press(move |s: &mut State| s.dismiss_toast(id))
                         .child(text("×").font(small(state)).color(p.muted)),
                 ),
@@ -192,7 +192,7 @@ fn toast_shell(key: &str, p: &Palette) -> El {
 
 // ----- overlays ----------------------------------------------------------------
 
-const STATUS: f32 = 26.0;
+const STATUS: f32 = 36.0;
 
 /// Human-readable byte size for the footer: plain bytes below 1 KiB, then
 /// one-decimal binary units (`12.3 KiB`, `1.5 MiB`). No formatter existed in

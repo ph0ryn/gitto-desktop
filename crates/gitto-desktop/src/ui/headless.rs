@@ -1429,9 +1429,9 @@ fn expanding_and_collapsing_a_folder_animate_at_the_same_speed() {
     let open_y = rect[1];
     let open_sibling_y = sibling(&rt).0[1];
     assert!(
-        (open_sibling_y - closed_y - 4.0 * 28.0).abs() < 1.0,
+        (open_sibling_y - closed_y - 4.0 * 34.0).abs() < 1.0,
         "open sibling at {open_sibling_y}, want {}",
-        closed_y + 4.0 * 28.0
+        closed_y + 4.0 * 34.0
     );
 
     // Close: the rows fade/collapse and the sibling below slides back up
@@ -1470,7 +1470,7 @@ fn expanding_and_collapsing_a_folder_animate_at_the_same_speed() {
         assert!(
             (opacity - 1.0).abs() < 0.01
                 && (rect[1] - open_y).abs() < 1.0
-                && (rect[3] - 28.0).abs() < 1.0,
+                && (rect[3] - 34.0).abs() < 1.0,
             "settled open b.rs at {rect:?} opacity {opacity}"
         );
         assert!(
@@ -1793,5 +1793,25 @@ fn visible_pins_are_centered_on_the_window_and_show_longer_names() {
         assert!(first[2] >= 140., "{first:?}");
         let (branch, _) = rt.presented("branch-open").unwrap();
         assert!(branch[0] + branch[2] < first[0]);
+    }
+}
+
+#[test]
+fn pane_surfaces_leave_room_for_the_resize_handles() {
+    let mut rt = Runtime::new(
+        state_with_tabs(),
+        view,
+        (1470., 800.),
+        Env {
+            system_dark: true,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    let panes = ["files-pane", "content-pane", "changes-pane", "commits-pane"]
+        .map(|key| rt.presented(key).unwrap().0);
+    for pair in panes.windows(2) {
+        let gap = pair[1][0] - pair[0][0] - pair[0][2];
+        assert!(gap >= 8., "resize handle needs 8pt between panes: {pair:?}");
     }
 }
