@@ -217,6 +217,7 @@ impl Repository {
                 "--is-inside-work-tree",
                 "--is-bare-repository",
                 "--show-object-format",
+                "--show-cdup",
             ])
             .map_err(|error| match error {
                 GitError::Unavailable(message) => DiscoverError::GitUnavailable(message),
@@ -232,14 +233,13 @@ impl Repository {
             });
         }
 
-        let mut lines = output
-            .stdout
-            .split(|byte| *byte == b'\n')
-            .filter(|line| !line.is_empty());
+        // --show-cdup returns an empty line at the worktree root.
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut lines = stdout.lines();
         let mut next = |what: &str| -> Result<String, DiscoverError> {
             lines
                 .next()
-                .map(|line| String::from_utf8_lossy(line).trim().to_owned())
+                .map(str::to_owned)
                 .ok_or_else(|| DiscoverError::GitFailed {
                     status: output.status,
                     stderr: format!("git rev-parse did not report {what}"),
@@ -265,16 +265,7 @@ impl Repository {
             }
         })?;
 
-        let toplevel = runner
-            .run(&["rev-parse", "--path-format=absolute", "--show-toplevel"])
-            .map_err(|error| DiscoverError::GitUnavailable(error.to_string()))?;
-        if !toplevel.success() {
-            return Err(DiscoverError::GitFailed {
-                status: toplevel.status,
-                stderr: toplevel.stderr.trim().to_owned(),
-            });
-        }
-        let worktree = PathBuf::from(String::from_utf8_lossy(&toplevel.stdout).trim().to_owned());
+        let worktree = canonical.join(next("the path back to the worktree root")?);
         let worktree = fs::canonicalize(&worktree).unwrap_or(worktree);
 
         let common_dir = fs::canonicalize(&common_dir).unwrap_or(common_dir);

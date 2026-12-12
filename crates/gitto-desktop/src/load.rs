@@ -576,19 +576,20 @@ pub fn load_view(
     let repo = Repository::discover(&worktree).map_err(describe)?;
     let options = ReadOptions::new(context.limits.clone()).with_cancel(context.cancel.clone());
     let comparison = repo.open_view(&request).map_err(describe)?;
-    let changes = repo.changes(&comparison, &options).map_err(describe)?;
+    // Listing the target files does not depend on status or diff statistics.
+    let (changes, entries) = std::thread::scope(|scope| {
+        let listing = scope.spawn(|| repo.all_files(comparison.new));
+        let changes = repo.changes(&comparison, &options);
+        (
+            changes,
+            listing.join().expect("file listing thread panicked"),
+        )
+    });
+    let changes = changes.map_err(describe)?;
     if options.is_cancelled() {
         return Err("the read was cancelled".to_owned());
     }
-    let tree = repo
-        .tree_with_changes(
-            &comparison,
-            &changes,
-            TreeOptions {
-                include_unmodified: true,
-            },
-        )
-        .map_err(describe)?;
+    let tree = FileTree::from_entries(entries.map_err(describe)?, &changes, TreeOptions::default());
     if options.is_cancelled() {
         return Err("the read was cancelled".to_owned());
     }

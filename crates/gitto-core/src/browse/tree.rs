@@ -119,6 +119,17 @@ impl Repository {
     ) -> Result<FileTree, TreeError> {
         let base = self.all_files(comparison.new)?;
 
+        Ok(FileTree::from_entries(base, changes, tree_options))
+    }
+}
+
+impl FileTree {
+    /// Combine the target files and change marks after independent reads.
+    pub fn from_entries(
+        base: Vec<FileEntry>,
+        changes: &crate::browse::changes::ChangeList,
+        tree_options: TreeOptions,
+    ) -> Self {
         let mut marks: BTreeMap<RepoPath, ChangeMark> = BTreeMap::new();
         let mut deleted_modes: BTreeMap<RepoPath, FileMode> = BTreeMap::new();
         for change in &changes.changes {
@@ -177,9 +188,11 @@ impl Repository {
 
         let roots = assemble(&files, &directories);
         let file_count = files.len();
-        Ok(FileTree { roots, file_count })
+        FileTree { roots, file_count }
     }
+}
 
+impl Repository {
     /// Lists the files of one version.
     ///
     /// The working tree yields tracked files that still exist plus untracked

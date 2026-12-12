@@ -109,7 +109,16 @@ impl Repository {
         );
         let want_conflicts = matches!(kind, ComparisonKind::WorkingTree);
 
-        let staged_stats = if want_staged {
+        // Only tracked rows with a change on this side consume numstat.
+        let tracked = || {
+            entries.iter().filter(|entry| {
+                matches!(
+                    entry.kind,
+                    StatusKind::Changed | StatusKind::Renamed | StatusKind::Copied
+                )
+            })
+        };
+        let staged_stats = if want_staged && tracked().any(|entry| entry.index_status != b'.') {
             index_by_path(diffstat::numstat(
                 &runner,
                 DiffRange::Worktree { staged: true },
@@ -117,14 +126,15 @@ impl Repository {
         } else {
             HashMap::new()
         };
-        let unstaged_stats = if want_unstaged {
-            index_by_path(diffstat::numstat(
-                &runner,
-                DiffRange::Worktree { staged: false },
-            )?)
-        } else {
-            HashMap::new()
-        };
+        let unstaged_stats =
+            if want_unstaged && tracked().any(|entry| entry.worktree_status != b'.') {
+                index_by_path(diffstat::numstat(
+                    &runner,
+                    DiffRange::Worktree { staged: false },
+                )?)
+            } else {
+                HashMap::new()
+            };
 
         let mut changes = Vec::new();
         let mut has_conflicts = false;
