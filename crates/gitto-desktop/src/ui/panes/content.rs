@@ -507,20 +507,20 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
 }
 
 /// The one scroll bar style for the whole Content pane, file and diff alike:
-/// a 14 pt gutter strip (room the caller reserves beside/below the viewport)
-/// with a 10 pt thumb pill in palette `muted` at 55% alpha (85% hovered),
-/// over a faint muted trough, always shown while the content overflows.
-/// The trough fill matters beyond visibility: kit certifies only
-/// trough-free vertical styles for its pose-chrome lane, so with a trough the
+/// a 12 pt gutter strip (room the caller reserves beside/below the viewport)
+/// with an 8 pt thumb pill in palette `muted` at 35% alpha (55% hovered),
+/// always shown while the content overflows. No trough is painted: the
+/// strip stays the pane background. The transparent trough slot exists only
+/// to keep the style off kit's certified pose-chrome lane (kit certifies
+/// only trough-free vertical styles, `scroll_bar/pose_chrome.rs`), so the
 /// vertical bar paints as an ordinary element in the reserved strip — the
 /// same lane as the horizontal bar — instead of platform scroll chrome
 /// drawn over the viewport's edge.
 fn content_scroll_bar(p: &Palette) -> ScrollBarStyle {
-    ScrollBarStyle::native(p.muted.alpha(0.55), p.muted.alpha(0.85))
-        .webkit_parts(14.0, 2.0, 4.0)
+    ScrollBarStyle::native(p.muted.alpha(0.35), p.muted.alpha(0.55))
+        .webkit_parts(12.0, 2.0, 4.0)
         .always_visible()
-        .track(p.muted.alpha(0.14))
-        .track_hover(p.muted.alpha(0.20))
+        .track(Color::TRANSPARENT)
 }
 
 /// The Kit diff of the whole comparison or the selected file.
@@ -551,29 +551,19 @@ fn diff_panel(state: &State, p: &Palette) -> El {
     .on_visible_rows(|s: &mut State, range| s.mark_visible_diff(range));
     // The same gutter-mode bars as the file view, mounted by the diff view
     // itself — vertical only while wrapped, both axes while unwrapped. The
-    // unwrapped horizontal track starts after the line-number gutter (the
-    // widest file's, since one bar serves the whole viewport) instead of
-    // running under the sticky numbers; kit gives the vertical track the
-    // same track offset, which still clears the sticky file header. The
     // strips' room is reserved by padding the diff root on the right (and
     // below while unwrapped), so both tracks sit over the pane background
     // outside the scroll viewport and the bottom-right corner stays empty.
+    // The style carries no track offset: kit derives the unwrapped
+    // horizontal bar from the same single style (`style.horizontal()`), so
+    // offsetting its start past the line-number gutter would push the
+    // vertical track down by the same amount; with offset 0 kit starts the
+    // vertical track at the viewport top (below the sticky header), and
+    // the horizontal track begins at the viewport's left edge in the
+    // reserved strip below the rows.
     let style = content_scroll_bar(p);
     let strip = style.strip();
     let wrap = state.settings.wrap;
-    let style = if wrap {
-        style
-    } else {
-        let diff = state.active_diff();
-        let files = match diff.only() {
-            Some(f) => f..f.saturating_add(1).min(diff.files().len()),
-            None => 0..diff.files().len(),
-        };
-        let gutter_w = files
-            .map(|f| diff_view.annotation_gutter_w(diff, f))
-            .fold(0.0_f32, f32::max);
-        style.track_offset(gutter_w, 0.0)
-    };
     let diff = diff_view.scroll_bar_styled(style).build(state, &kit);
     let diff = if wrap {
         diff.pr(strip)

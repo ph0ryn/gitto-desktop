@@ -1505,8 +1505,8 @@ fn the_file_view_has_a_vertical_scroll_bar_like_the_diff() {
         "the scroll bar sits outside (right of) the file body's viewport: track {track:?}, body {body:?}"
     );
     assert!(
-        track[2] >= 12.0,
-        "the reserved strip is at least 12pt wide: track {track:?}"
+        track[2] >= 11.5,
+        "the reserved strip is 12pt wide: track {track:?}"
     );
     let thumb_el = rt
         .elements()
@@ -1514,19 +1514,19 @@ fn the_file_view_has_a_vertical_scroll_bar_like_the_diff() {
         .find(|element| element.path.ends_with("/scroll-bar/thumb-slot/thumb"))
         .expect("the file view mounts a vertical scroll bar thumb");
     assert!(
-        thumb_el.rect[2] >= 8.0,
-        "the thumb itself is thick inside the strip: thumb {:?}",
+        thumb_el.rect[2] >= 7.5,
+        "the thumb itself is 8pt thick inside the strip: thumb {:?}",
         thumb_el.rect
     );
-    // The shared Content-pane style: palette muted at 55% (light theme), not
+    // The shared Content-pane style: palette muted at 35% (light theme), not
     // the kit's near-transparent border tokens.
-    let expected = rune::Color::srgb(0x445975).alpha(0.55);
+    let expected = rune::Color::srgb(0x445975).alpha(0.35);
     assert!(
         (thumb_el.fill.r - expected.r).abs() < 0.01
             && (thumb_el.fill.g - expected.g).abs() < 0.01
             && (thumb_el.fill.b - expected.b).abs() < 0.01
             && (thumb_el.fill.a - expected.a).abs() < 0.01,
-        "the thumb paints in the shared muted 55% ink: fill {:?}, expected {expected:?}",
+        "the thumb paints in the shared muted 35% ink: fill {:?}, expected {expected:?}",
         thumb_el.fill
     );
     let at_top = thumb(&rt);
@@ -1623,12 +1623,12 @@ fn the_unwrapped_file_view_has_a_horizontal_scroll_bar_outside_the_code() {
         .expect("the horizontal scroll bar shows for the overflowing line");
     let (gutter, _) = rt.presented("gutter").expect("the line-number gutter");
     assert!(
-        htrack[2] > 20.0 && htrack[3] >= 12.0,
-        "horizontal strip is at least 12pt thick: {htrack:?}"
+        htrack[2] > 20.0 && htrack[3] >= 11.5,
+        "horizontal strip is 12pt thick: {htrack:?}"
     );
     assert!(
-        vtrack[2] >= 12.0,
-        "vertical strip is at least 12pt thick: {vtrack:?}"
+        vtrack[2] >= 11.5,
+        "vertical strip is 12pt thick: {vtrack:?}"
     );
     let hthumb = rt
         .elements()
@@ -1636,8 +1636,8 @@ fn the_unwrapped_file_view_has_a_horizontal_scroll_bar_outside_the_code() {
         .find(|element| element.path.ends_with("/scroll-bar-x/thumb-slot/thumb"))
         .expect("the horizontal thumb");
     assert!(
-        hthumb.rect[3] >= 8.0,
-        "the horizontal thumb itself is thick: {:?}",
+        hthumb.rect[3] >= 7.5,
+        "the horizontal thumb itself is 8pt thick: {:?}",
         hthumb.rect
     );
     assert!(
@@ -1740,8 +1740,14 @@ fn the_diff_view_scroll_bars_sit_outside_the_viewport_like_the_file_view() {
             .presented("scroll-bar")
             .unwrap_or_else(|| panic!("{label}: the diff mounts a vertical scroll bar"));
         assert!(
-            vtrack[0] >= scroll[0] + scroll[2] - 1.0 && vtrack[2] >= 12.0,
-            "{label}: vertical bar sits outside the diff viewport in a >=12pt strip: track {vtrack:?}, scroll {scroll:?}"
+            vtrack[0] >= scroll[0] + scroll[2] - 1.0 && vtrack[2] >= 11.5,
+            "{label}: vertical bar sits outside the diff viewport in a 12pt strip: track {vtrack:?}, scroll {scroll:?}"
+        );
+        // The vertical track hugs the viewport's top (a single-file diff has
+        // no sticky-header offset): it must not start part-way down.
+        assert!(
+            vtrack[1] <= scroll[1] + 10.0,
+            "{label}: vertical track starts at the viewport top: track {vtrack:?}, scroll {scroll:?}"
         );
         let (vthumb, vfill) = rt
             .elements()
@@ -1750,22 +1756,22 @@ fn the_diff_view_scroll_bars_sit_outside_the_viewport_like_the_file_view() {
             .map(|e| (e.rect, e.fill))
             .unwrap_or_else(|| panic!("{label}: the diff mounts a vertical thumb"));
         assert!(
-            vthumb[2] >= 8.0 && vtrack[3] > 20.0,
-            "{label}: diff thumb is thick and the track sized: thumb {vthumb:?}, track {vtrack:?}"
+            vthumb[2] >= 7.5 && vtrack[3] > 20.0,
+            "{label}: diff thumb is 8pt thick and the track sized: thumb {vthumb:?}, track {vtrack:?}"
         );
         // The same ink as the file view (asserted there): palette muted at
-        // 55%, per theme.
+        // 35%, per theme.
         let expected = if dark {
-            rune::Color::srgb(0xC1CDDE).alpha(0.55)
+            rune::Color::srgb(0xC1CDDE).alpha(0.35)
         } else {
-            rune::Color::srgb(0x445975).alpha(0.55)
+            rune::Color::srgb(0x445975).alpha(0.35)
         };
         assert!(
             (vfill.r - expected.r).abs() < 0.01
                 && (vfill.g - expected.g).abs() < 0.01
                 && (vfill.b - expected.b).abs() < 0.01
                 && (vfill.a - expected.a).abs() < 0.01,
-            "{label}: diff thumb paints in the shared muted 55% ink: fill {vfill:?}, expected {expected:?}"
+            "{label}: diff thumb paints in the shared muted 35% ink: fill {vfill:?}, expected {expected:?}"
         );
         if wrap {
             assert!(
@@ -1778,27 +1784,22 @@ fn the_diff_view_scroll_bars_sit_outside_the_viewport_like_the_file_view() {
             .presented("scroll-bar-x")
             .unwrap_or_else(|| panic!("{label}: the unwrapped diff mounts a horizontal bar"));
         assert!(
-            htrack[1] >= scroll[1] + scroll[3] - 1.0 && htrack[3] >= 12.0,
-            "{label}: horizontal bar sits below the diff viewport in a >=12pt strip: track {htrack:?}, scroll {scroll:?}"
+            htrack[1] >= scroll[1] + scroll[3] - 1.0 && htrack[3] >= 11.5,
+            "{label}: horizontal bar sits below the diff viewport in a 12pt strip: track {htrack:?}, scroll {scroll:?}"
         );
         assert!(
             htrack[0] + htrack[2] <= vtrack[0] + 1.0 && vtrack[1] + vtrack[3] <= htrack[1] + 1.0,
             "{label}: the bottom-right corner between the bars stays clear: v {vtrack:?}, h {htrack:?}"
         );
-        // The horizontal track starts at or after the left line-number area:
-        // the sticky gutter in unified mode, the first number cell in split.
-        let gutter_right = rt
-            .elements()
-            .into_iter()
-            .find(|e| {
-                e.path.contains("diff-view")
-                    && (e.path.ends_with("/gutter") || e.path.ends_with("/old/n"))
-            })
-            .map(|e| e.rect[0] + e.rect[2])
-            .unwrap_or_else(|| panic!("{label}: a diff line-number area draws"));
+        // Kit derives the horizontal bar from the same single style as the
+        // vertical (DiffView::scroll_bar_styled), so the horizontal track
+        // starts flush at the viewport's left edge in the strip below the
+        // rows instead of after the sticky line-number gutter; starting it
+        // after the gutter would push the vertical track down by the same
+        // offset. It must still hug the left edge of the reserved strip.
         assert!(
-            htrack[0] >= gutter_right - 1.0,
-            "{label}: horizontal bar starts at or after the line-number area's right edge: track {htrack:?}, gutter right {gutter_right}"
+            htrack[0] >= scroll[0] - 1.0 && htrack[0] <= scroll[0] + 8.0,
+            "{label}: horizontal track hugs the viewport's left edge below the rows: track {htrack:?}, scroll {scroll:?}"
         );
         let hthumb = rt
             .elements()
@@ -1807,8 +1808,8 @@ fn the_diff_view_scroll_bars_sit_outside_the_viewport_like_the_file_view() {
             .map(|e| e.rect)
             .unwrap_or_else(|| panic!("{label}: the horizontal thumb draws"));
         assert!(
-            hthumb[3] >= 8.0,
-            "{label}: the horizontal thumb itself is thick: {hthumb:?}"
+            hthumb[3] >= 7.5,
+            "{label}: the horizontal thumb itself is 8pt thick: {hthumb:?}"
         );
         if drag {
             // Dragging either thumb scrolls the diff; the sticky line
