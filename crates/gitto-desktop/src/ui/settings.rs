@@ -3,9 +3,9 @@
 use rune::{Color, El, ScrollSpec, col, row, text};
 
 use crate::app::State;
-use crate::settings::{CodeColors, ThemeChoice};
+use crate::settings::{CodeColors, ThemeChoice, Transparency};
 
-use super::theme::{Palette, small, strong, ui_font};
+use super::theme::{Palette, neutral_kit, small, strong, ui_font};
 use super::widgets::{action_button, wide_button};
 
 pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
@@ -74,6 +74,34 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
                     s.save_settings();
                 },
             ));
+            right = right.child(
+                text("Transparency")
+                    .font(strong(state))
+                    .color(p.text)
+                    .pt(10.),
+            );
+            if p.reduced_transparency {
+                right = right.child(
+                    text("Reduce Transparency is enabled in system settings.")
+                        .font(small(state))
+                        .color(p.muted),
+                );
+            }
+            right = right
+                .child(transparency_slider(
+                    state,
+                    p,
+                    "Light",
+                    state.settings.light_transparency,
+                    |s| &mut s.settings.light_transparency,
+                ))
+                .child(transparency_slider(
+                    state,
+                    p,
+                    "Dark",
+                    state.settings.dark_transparency,
+                    |s| &mut s.settings.dark_transparency,
+                ));
         }
         1 => {
             right = right
@@ -192,6 +220,55 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
                 .border(1.0, p.border),
             ),
         )
+}
+
+fn transparency_slider(
+    state: &State,
+    p: &Palette,
+    label: &str,
+    preset: Transparency,
+    edit: fn(&mut State) -> &mut Transparency,
+) -> El {
+    use Transparency::*;
+    const LEVELS: [(Transparency, &str); 5] = [
+        (Off, "Off"),
+        (Low, "Low"),
+        (Mid, "Mid"),
+        (High, "High"),
+        (Max, "Max"),
+    ];
+    let index = preset as usize;
+    let value = LEVELS[index].1;
+    let mut kit = neutral_kit(p);
+    kit.c.bg_accent = p.accent;
+    kit.c.layer_03 = p.border;
+    let slider = rune_kit::Slider::new(format!("transparency-{label}"), index as f32)
+        .range(0.0..=4.0)
+        .step(1.)
+        .width(196.)
+        .label(format!("{label} transparency"))
+        .hide_label()
+        .value_text(value)
+        .on_change(move |s: &mut State, position, done| {
+            *edit(s) = LEVELS[position as usize].0;
+            if done {
+                s.save_settings();
+            }
+        })
+        .build(&kit);
+    row()
+        .w_full()
+        .h(34.)
+        .center_y()
+        .gap(8.)
+        .child(
+            text(label.to_owned())
+                .font(ui_font(state))
+                .color(p.text)
+                .w(160.),
+        )
+        .child(slider)
+        .child(text(value).font(small(state)).color(p.muted))
 }
 
 fn theme_index(theme: ThemeChoice) -> usize {

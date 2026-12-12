@@ -448,7 +448,7 @@ fn diff_panel(state: &State, p: &Palette) -> El {
         .on_visible_file(|s: &mut State, file| s.note_visible_file(file))
         .on_visible_rows(|s: &mut State, range| s.mark_visible_diff(range))
         .build(state, &kit)
-        .opacity(if p.code.a < 1. { 0.94 } else { 1. }),
+        .opacity(1. - (1. - p.code.a) * 0.15),
     )
 }
 

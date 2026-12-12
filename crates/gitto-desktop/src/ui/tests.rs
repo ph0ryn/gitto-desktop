@@ -4,8 +4,7 @@ use super::chrome::window_titlebar;
 use super::panes::commits::relative_time;
 use super::panes::files::status_dot_color;
 use super::theme::{TITLEBAR, palette};
-use crate::settings::Settings;
-use crate::settings::ThemeChoice;
+use crate::settings::{Settings, ThemeChoice, Transparency};
 use gitto_core::ChangeStatus;
 
 #[test]
@@ -74,5 +73,28 @@ fn file_tree_dots_reuse_the_palette_tokens_for_each_kind() {
         assert_eq!(status_dot_color(S::Modified, &p), p.accent);
         assert_eq!(status_dot_color(S::TypeChanged, &p), p.accent);
         assert_eq!(status_dot_color(S::Conflicted, &p), p.deletion);
+    }
+}
+
+#[test]
+fn transparency_scales_the_material_but_not_the_ink() {
+    let settings_at = |amount| Settings {
+        light_transparency: amount,
+        dark_transparency: amount,
+        ..Settings::default()
+    };
+    for dark in [true, false] {
+        let off = palette(&settings_at(Transparency::Off), dark, false);
+        let mid = palette(&settings_at(Transparency::Mid), dark, false);
+        let max = palette(&settings_at(Transparency::Max), dark, false);
+        assert_eq!(off.titlebar.a, 1.);
+        assert_eq!(off.text, max.text);
+        assert!(off.side.a > mid.side.a && mid.side.a > max.side.a);
+        assert!(off.code.a > mid.code.a && mid.code.a > max.code.a);
+        assert!(max.code.a > max.side.a && max.side.a > 0.);
+        assert_eq!(
+            palette(&settings_at(Transparency::Max), dark, true).code.a,
+            1.
+        );
     }
 }

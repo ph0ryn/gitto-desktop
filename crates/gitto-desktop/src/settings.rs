@@ -19,6 +19,17 @@ pub enum ThemeChoice {
     Dark,
 }
 
+/// The strength of the glass effect, stored separately for each appearance.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Transparency {
+    Off,
+    Low,
+    Mid,
+    #[default]
+    High,
+    Max,
+}
+
 /// Which colours the code and diff surfaces use.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CodeColors {
@@ -40,6 +51,10 @@ pub enum DiffLayout {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     pub theme: ThemeChoice,
+    #[serde(default)]
+    pub light_transparency: Transparency,
+    #[serde(default)]
+    pub dark_transparency: Transparency,
     pub font_size: f32,
     /// Line height as a multiple of the font size.
     pub line_height: f32,
@@ -52,6 +67,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: ThemeChoice::System,
+            light_transparency: Transparency::default(),
+            dark_transparency: Transparency::default(),
             font_size: 13.0,
             line_height: 1.5,
             wrap: false,
@@ -355,10 +372,31 @@ mod tests {
     }
 
     #[test]
+    fn previous_settings_keep_their_theme_and_text_size() {
+        let mut prefs = Prefs::memory();
+        prefs
+            .set(
+                SETTINGS_KEY,
+                &serde_json::json!({
+                    "theme":"Light","font_size":16.0,"line_height":1.5,"wrap":true,
+                    "code_colors":"FollowTheme","diff_layout":"Unified"
+                }),
+            )
+            .unwrap();
+        let loaded = Settings::load(&prefs);
+        assert_eq!(loaded.theme, ThemeChoice::Light);
+        assert_eq!(loaded.font_size, 16.);
+        assert_eq!(loaded.light_transparency, Transparency::High);
+        assert_eq!(loaded.dark_transparency, Transparency::High);
+    }
+
+    #[test]
     fn settings_round_trip_through_prefs() {
         let mut prefs = Prefs::memory();
         let settings = Settings {
             theme: ThemeChoice::Dark,
+            light_transparency: Transparency::Low,
+            dark_transparency: Transparency::Max,
             wrap: true,
             font_size: 15.0,
             ..Settings::default()

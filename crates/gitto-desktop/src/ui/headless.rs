@@ -1815,3 +1815,35 @@ fn pane_surfaces_leave_room_for_the_resize_handles() {
         assert!(gap >= 8., "resize handle needs 8pt between panes: {pair:?}");
     }
 }
+
+#[test]
+fn appearance_sliders_snap_to_five_levels_independently() {
+    let mut rt = overlay_runtime(State::open_settings);
+    let theme = rt.state.settings.theme;
+    for (label, dark) in [("Light", false), ("Dark", true)] {
+        let other = palette(&rt.state.settings, !dark, false).side;
+        let mut previous = 1.1;
+        let ([x, y, w, h], _) = rt
+            .presented(&format!("transparency-{label}"))
+            .expect("transparency slider");
+        let y = y + h / 2.;
+        for index in 0..5 {
+            click(&mut rt, x + 2. + (w - 4.) * index as f32 / 4., y);
+            let current = palette(&rt.state.settings, dark, false);
+            assert!(current.side.a < previous);
+            assert_eq!(current.code.a == 1., index == 0);
+            assert_eq!(palette(&rt.state.settings, !dark, false).side, other);
+            assert_eq!(palette(&rt.state.settings, dark, true).side.a, 1.);
+            previous = current.side.a;
+        }
+        rt.pointer_down(x + w - 8., y);
+        rt.pointer_move(x + w * 0.55, y);
+        rt.frame(1. / 60.);
+        let preview = palette(&rt.state.settings, dark, false).side;
+        rt.pointer_up(x + w * 0.55, y);
+        rt.frame(1. / 60.);
+        click(&mut rt, x + w / 2., y);
+        assert_eq!(preview, palette(&rt.state.settings, dark, false).side);
+    }
+    assert_eq!(rt.state.settings.theme, theme);
+}

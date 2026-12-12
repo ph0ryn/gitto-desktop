@@ -3,6 +3,7 @@
 use rune::{Color, TextStyle};
 
 use crate::app::State;
+use crate::settings::Transparency;
 
 pub(super) const TITLEBAR: f32 = 54.0;
 
@@ -14,6 +15,7 @@ pub(super) const SUBROW: f32 = 38.0;
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub dark: bool,
+    pub reduced_transparency: bool,
     pub text: Color,
     pub muted: Color,
     pub border: Color,
@@ -34,20 +36,32 @@ pub struct Palette {
     pub menu: Color,
 }
 
-fn area(hex: u32, alpha: f32, opaque: bool) -> Color {
-    let color = Color::srgb(hex);
-    if opaque { color } else { color.alpha(alpha) }
-}
-
 pub(super) fn palette(
     settings: &crate::settings::Settings,
     system_dark: bool,
-    opaque: bool,
+    reduced_transparency: bool,
 ) -> Palette {
     let dark = settings.dark(system_dark);
+    let preset = if dark {
+        settings.dark_transparency
+    } else {
+        settings.light_transparency
+    };
+    let strength = match preset {
+        _ if reduced_transparency => 0.,
+        Transparency::Off => 0.,
+        Transparency::Low => 0.4,
+        Transparency::Mid => 0.65,
+        Transparency::High => 0.8,
+        Transparency::Max => 1.,
+    };
+    // Scale how much of the material passes through each layer. Text and
+    // selection colours stay fixed, even at maximum transparency.
+    let area = |hex, transmission: f32| Color::srgb(hex).alpha(1. - transmission * strength);
     if dark {
         Palette {
             dark,
+            reduced_transparency,
             text: Color::srgb(0xF6F9FF),
             muted: Color::srgb(0xC1CDDE),
             border: Color::WHITE.alpha(0.15),
@@ -60,16 +74,17 @@ pub(super) fn palette(
             addition: Color::srgb(0x83E4BC),
             deletion: Color::srgb(0xFF99A7),
             selection: Color::srgb(0x54BCFF).alpha(0.27),
-            titlebar: area(0x08152B, 0.64, opaque),
-            side: area(0x152238, 0.48, opaque),
-            changes: area(0x132036, 0.54, opaque),
+            titlebar: area(0x08152B, 0.50),
+            side: area(0x152238, 0.70),
+            changes: area(0x132036, 0.62),
             header: Color::WHITE.alpha(0.045),
-            code: area(0x0C1527, 0.63, opaque),
-            menu: area(0x16243A, 0.91, opaque),
+            code: area(0x0C1527, 0.50),
+            menu: area(0x16243A, 0.12),
         }
     } else {
         Palette {
             dark,
+            reduced_transparency,
             text: Color::srgb(0x102239),
             muted: Color::srgb(0x445975),
             border: Color::srgb(0x244877).alpha(0.15),
@@ -82,12 +97,12 @@ pub(super) fn palette(
             addition: Color::srgb(0x086849),
             deletion: Color::srgb(0xAF2645),
             selection: Color::srgb(0x218AF0).alpha(0.18),
-            titlebar: area(0xDFECFA, 0.72, opaque),
-            side: area(0xF7FBFF, 0.51, opaque),
-            changes: area(0xF4FAFF, 0.60, opaque),
+            titlebar: area(0xDFECFA, 0.40),
+            side: area(0xF7FBFF, 0.68),
+            changes: area(0xF4FAFF, 0.55),
             header: Color::srgb(0x477AB2).alpha(0.055),
-            code: area(0xFFFFFF, 0.71, opaque),
-            menu: area(0xF6FAFF, 0.92, opaque),
+            code: area(0xFFFFFF, 0.40),
+            menu: area(0xF6FAFF, 0.11),
         }
     }
 }
