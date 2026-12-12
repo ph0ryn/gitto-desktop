@@ -85,9 +85,15 @@ pub(super) fn status_bar(state: &State, p: &Palette) -> El {
         return bar;
     }
     // The diff layout and wrap switches float in the Content pane while a
-    // diff is showing (`ui/panes/content.rs`); the bar keeps only the line.
-    let line = state.active_view_line();
-    bar = bar.child(text(format!("Ln {line}")).font(small(state)).color(p.muted));
+    // diff is showing (`ui/panes/content.rs`); the bar keeps only the size.
+    if let Some(size) = state.active_file_size() {
+        bar = bar.child(
+            text(format_file_size(size))
+                .key("status-file-size")
+                .font(small(state))
+                .color(p.muted),
+        );
+    }
     bar = bar.child(text("UTF-8").font(small(state)).color(p.muted));
     bar = bar
         .child(pane_button(
@@ -187,3 +193,39 @@ fn toast_shell(key: &str, p: &Palette) -> El {
 // ----- overlays ----------------------------------------------------------------
 
 const STATUS: f32 = 26.0;
+
+/// Human-readable byte size for the footer: plain bytes below 1 KiB, then
+/// one-decimal binary units (`12.3 KiB`, `1.5 MiB`). No formatter existed in
+/// the codebase before this (only the integer-MiB limit message in
+/// `app.rs`), so this is the addition.
+pub(super) fn format_file_size(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = 1024 * KIB;
+    const GIB: u64 = 1024 * MIB;
+    if bytes < KIB {
+        format!("{bytes} B")
+    } else if bytes < MIB {
+        format!("{:.1} KiB", bytes as f64 / KIB as f64)
+    } else if bytes < GIB {
+        format!("{:.1} MiB", bytes as f64 / MIB as f64)
+    } else {
+        format!("{:.1} GiB", bytes as f64 / GIB as f64)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_file_size;
+
+    #[test]
+    fn formats_byte_sizes() {
+        assert_eq!(format_file_size(0), "0 B");
+        assert_eq!(format_file_size(42), "42 B");
+        assert_eq!(format_file_size(1023), "1023 B");
+        assert_eq!(format_file_size(1024), "1.0 KiB");
+        assert_eq!(format_file_size(1536), "1.5 KiB");
+        assert_eq!(format_file_size(12_345), "12.1 KiB");
+        assert_eq!(format_file_size(1024 * 1024), "1.0 MiB");
+        assert_eq!(format_file_size(3 * 1024 * 1024 * 1024 / 2), "1.5 GiB");
+    }
+}

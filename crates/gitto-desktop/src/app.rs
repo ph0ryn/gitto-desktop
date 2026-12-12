@@ -2114,11 +2114,15 @@ impl State {
             .and_then(|data| data.view.as_ref())
     }
 
-    pub fn active_view_line(&self) -> u32 {
-        self.tabs
-            .active_tab()
-            .map(|tab| tab.point().line)
-            .unwrap_or(1)
+    /// Byte size of the single file the Content pane shows, if any.
+    ///
+    /// Mirrors the File view's side choice (`file_side` with `New`): the new
+    /// side, or the old side of a deletion. `None` when no single file is
+    /// displayed (whole-comparison diff, before load, a failure), when the
+    /// displayed side is absent, or when it has no byte size (a submodule).
+    pub fn active_file_size(&self) -> Option<u64> {
+        let file = self.active_view()?.file.as_ref()?;
+        content_size(&file_side(file, VersionSide::New).state)
     }
 
     pub fn active_selection(&self) -> Option<&Selection> {
@@ -3397,6 +3401,24 @@ pub(crate) fn file_side(file: &LoadedFile, side: VersionSide) -> &gitto_core::Si
 
 fn file_side_text(file: &LoadedFile, side: VersionSide) -> Option<&str> {
     crate::load::side_text(file_side(file, side))
+}
+
+/// Byte size of one loaded version, as shown in the footer.
+///
+/// Text, binary and too-large versions carry their true size
+/// (`ContentState::Binary`/`TooLarge` record it even when the bytes were
+/// not kept); a symlink's size is its target string. An absent or
+/// unreadable version, and a submodule (a commit, not bytes), have none.
+pub(crate) fn content_size(state: &gitto_core::ContentState) -> Option<u64> {
+    use gitto_core::ContentState;
+    match state {
+        ContentState::Text { bytes } => Some(bytes.len() as u64),
+        ContentState::Binary { size, .. } | ContentState::TooLarge { size, .. } => Some(*size),
+        ContentState::Symlink { target } => Some(target.len() as u64),
+        ContentState::Submodule { .. } | ContentState::Absent | ContentState::Unreadable { .. } => {
+            None
+        }
+    }
 }
 
 /// Classifies one side of an image comparison without decoding it
@@ -4868,6 +4890,52 @@ mod tests {
             "a decodable side needs no reason"
         );
         assert!(image_state_label(&ImageState::Unsupported).is_some());
+    }
+
+    #[test]
+    fn content_sizes_follow_the_loaded_state() {
+        use gitto_core::ContentState;
+
+        assert_eq!(
+            content_size(&ContentState::Text {
+                bytes: b"one\n".to_vec()
+            }),
+            Some(4)
+        );
+        assert_eq!(
+            content_size(&ContentState::Binary {
+                size: 99,
+                head: Vec::new(),
+                full: None
+            }),
+            Some(99)
+        );
+        assert_eq!(
+            content_size(&ContentState::TooLarge {
+                size: 123,
+                text: true
+            }),
+            Some(123)
+        );
+        assert_eq!(
+            content_size(&ContentState::Symlink {
+                target: b"a/b".to_vec()
+            }),
+            Some(3)
+        );
+        assert_eq!(content_size(&ContentState::Absent), None);
+        assert_eq!(
+            content_size(&ContentState::Unreadable {
+                failure: gitto_core::ReadFailure::NotFound
+            }),
+            None
+        );
+        assert_eq!(
+            content_size(&ContentState::Submodule {
+                commit: gitto_core::Oid::from_hex("0".repeat(40).as_str()).unwrap()
+            }),
+            None
+        );
     }
 
     #[test]

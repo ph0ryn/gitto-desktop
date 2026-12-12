@@ -1069,3 +1069,55 @@ fn tree_rows_carry_each_files_change_status() {
     assert_eq!(status("c.txt"), Some(Some(S::Deleted)));
     assert_eq!(status("d.txt"), Some(Some(S::Added)));
 }
+
+#[test]
+fn the_footer_shows_the_displayed_files_size() {
+    // The harness exposes element boxes, not glyphs, so the size text itself
+    // is pinned through `active_file_size` (the value the footer formats)
+    // plus the keyed element's presence in the footer row.
+    let (state, _id, _dir) = loaded_state(false, true);
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200.0, 800.0),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.0);
+    let file = rt.state.active_view().and_then(|view| view.file.as_ref());
+    let file = file.expect("a single file is selected");
+    assert_eq!(
+        file.versions.new_path.as_ref().map(|path| path.display()),
+        Some("a.txt".to_owned()),
+        "the fixture selects a.txt first"
+    );
+    // a.txt on disk is "one\ntwo\nthree\n" (the new side of the pair).
+    assert_eq!(rt.state.active_file_size(), Some(14));
+    let (_, y) = rt
+        .find("status-file-size")
+        .expect("the file size draws in the footer");
+    assert!(y > 700.0, "the file size sits in the footer, at y={y}");
+    assert!(rt.find("statusbar").is_some());
+
+    // No single file (whole-comparison diff): no size, as there was no
+    // meaningful Ln value to mirror — the footer keeps the rest.
+    let (state, _id, _dir) = loaded_state(false, false);
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200.0, 800.0),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.0);
+    assert_eq!(rt.state.active_file_size(), None);
+    assert!(
+        rt.find("status-file-size").is_none(),
+        "no single file, no size"
+    );
+    assert!(rt.find("statusbar").is_some(), "the footer itself stays");
+}
