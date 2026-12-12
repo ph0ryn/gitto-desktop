@@ -5,7 +5,7 @@
 //! view runs again; Git and file reading happen on the worker
 //! (`docs/architecture.md:34-53`).
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -375,6 +375,8 @@ pub struct State {
     pub views: HashMap<u64, TabData>,
     pub history: HashMap<u64, HistoryPage>,
     pub selection: HashMap<u64, Selection>,
+    pub folded_changes: BTreeSet<(u64, &'static str, RepoPath)>,
+    pub stack_ratio: f32,
     pub expanded: HashMap<u64, BTreeSet<RepoPath>>,
     pub tree_filter: TextEdit,
     pub commit_filter: TextEdit,
@@ -438,6 +440,8 @@ pub struct State {
     dropped_frames: u64,
 }
 
+pub const FOLDED_WIDTH: f32 = 34.;
+
 impl State {
     /// Loads settings, the registry and the session. `server` is the running
     /// IPC endpoint, if this instance owns it.
@@ -460,6 +464,8 @@ impl State {
             history: HashMap::new(),
             selection: HashMap::new(),
             expanded: HashMap::new(),
+            folded_changes: BTreeSet::new(),
+            stack_ratio: 0.5,
             tree_filter: TextEdit::default(),
             commit_filter: TextEdit::default(),
             commit_for_file: false,
@@ -1022,9 +1028,23 @@ impl State {
         let Some(tab) = self.tabs.active() else {
             return;
         };
+        let Some(path) = self
+            .active_view()
+            .and_then(|view| view.changes.changes.get(index))
+            .and_then(|change| change.new_path.as_ref().or(change.old_path.as_ref()))
+            .cloned()
+        else {
+            return;
+        };
+        self.tree_filter = TextEdit::default();
+        self.reveal(tab, &path);
         self.selection.insert(tab, Selection::Change(index));
         if let Some(tab) = self.tabs.get_mut(tab) {
-            tab.rechecking = false;
+            let mut next = ViewPoint::diff(tab.point().request.clone());
+            next.file = Some(path);
+            if tab.point() != &next {
+                tab.navigation.record(next);
+            }
         }
         self.reload_explicit(tab);
     }
@@ -1039,6 +1059,8 @@ impl State {
         if let Some(point) = self.tabs.get_mut(tab) {
             let mut next = point.point().clone();
             next.file = Some(path);
+            next.mode = SourceMode::File;
+            next.line_file = None;
             next.line = 1;
             let current = point.point().clone();
             if next != current {
@@ -1212,6 +1234,7 @@ impl State {
         self.history.remove(&id);
         self.selection.remove(&id);
         self.expanded.remove(&id);
+        self.folded_changes.retain(|(tab, _, _)| *tab != id);
         self.images.remove(&id);
         self.persist_all();
         if let Some(active) = self.tabs.active() {
@@ -1493,7 +1516,9 @@ impl State {
             active: self.tabs.active_tab().map(|tab| tab.registration),
             layout: self.layout,
         };
-        let _ = snapshot.save(&mut self.prefs);
+        if let Err(error) = snapshot.save(&mut self.prefs) {
+            self.status.failure = Some(error.to_string());
+        }
     }
 
     fn persist_all(&mut self) {
@@ -1526,11 +1551,6 @@ impl State {
         self.layout.visibility.rail = self.settings.tab_placement
             == crate::settings::TabPlacement::Left
             && !self.settings.tabs_hidden;
-    }
-
-    pub fn set_layout(&mut self) {
-        let _ = self.prefs.set("layout", &self.layout);
-        self.persist_session();
     }
 
     pub fn restore(&mut self, snapshot: SessionSnapshot) {
@@ -1642,7 +1662,7 @@ impl State {
         let query = self.tree_filter.text.trim().to_lowercase();
         let expanded = self.expanded.get(&tab).cloned().unwrap_or_default();
         let mut rows = Vec::new();
-        for node in &view.tree.roots {
+        for node in folders_first(&view.tree.roots) {
             push_tree(&mut rows, node, 0, &expanded, &query, self);
         }
         rows
@@ -1717,6 +1737,9 @@ impl State {
             self.tabs.active_tab().map(|tab| &tab.point().request),
             Some(ViewRequest::Compare(_))
         );
+        let Some(tab) = self.tabs.active() else {
+            return Vec::new();
+        };
         let mut items: Vec<ChangeItem> = Vec::new();
         let group_of = |change: &FileChange, has_conflicts: bool| -> &'static str {
             if has_conflicts && change.status == gitto_core::ChangeStatus::Conflicted {
@@ -1770,7 +1793,35 @@ impl State {
                 additions,
                 deletions,
             });
-            items.extend(group.into_iter().map(ChangeItem::Change));
+            let mut folders = BTreeMap::<RepoPath, Vec<usize>>::new();
+            let mut root = Vec::new();
+            for index in group {
+                let change = &view.changes.changes[index];
+                if let Some(folder) = change
+                    .new_path
+                    .as_ref()
+                    .or(change.old_path.as_ref())
+                    .and_then(RepoPath::parent)
+                {
+                    folders.entry(folder).or_default().push(index);
+                } else {
+                    root.push(index);
+                }
+            }
+            for (path, indices) in folders {
+                let key = (tab, label, path);
+                let folded = self.folded_changes.contains(&key);
+                let unread = indices.iter().any(|&i| !self.is_row_read(i));
+                items.push(ChangeItem::Folder {
+                    key,
+                    folded,
+                    unread,
+                });
+                if !folded {
+                    items.extend(indices.into_iter().map(ChangeItem::Change));
+                }
+            }
+            items.extend(root.into_iter().map(ChangeItem::Change));
         }
         items
     }
@@ -2184,16 +2235,18 @@ impl State {
             .request_search(ticket, &worktree, request, self.limits.clone());
     }
 
-    /// Opens a search hit's line, keeping the current Diff or File mode.
+    /// A match can be outside the diff, so open the full file.
     pub fn open_search_hit(&mut self, path: RepoPath, line: u32) {
         let Some(id) = self.tabs.active() else {
             return;
         };
+        self.tree_filter = TextEdit::default();
         self.selection.insert(id, Selection::Path(path.clone()));
         self.reveal(id, &path);
         if let Some(tab) = self.tabs.get_mut(id) {
             let mut next = tab.point().clone();
             next.file = Some(path.clone());
+            next.mode = SourceMode::File;
             next.line = line.max(1);
             next.line_file = Some(path);
             if *tab.point() != next {
@@ -2209,23 +2262,69 @@ impl State {
         self.save_settings();
     }
 
-    pub fn hide_pane(&mut self, pane: crate::settings::Pane) {
+    pub fn toggle_pane(&mut self, pane: crate::settings::Pane) {
         use crate::settings::Pane;
+        let shown = self.layout.shown();
+        self.layout.focus = false;
         match pane {
-            Pane::Rail => self.settings.tabs_hidden = true,
-            Pane::Files => self.layout.visibility.files = false,
-            Pane::Changes => self.layout.visibility.changes = false,
-            Pane::Commits => self.layout.visibility.commits = false,
+            Pane::Files => self.layout.visibility.files = !shown.files,
+            Pane::Changes => self.layout.visibility.changes = !shown.changes,
+            Pane::Commits => self.layout.visibility.commits = !shown.commits,
+            Pane::Rail => self.toggle_tabs_hidden(),
         }
-        self.update_layout();
-        if pane == Pane::Rail {
-            self.save_settings();
+        self.persist_session();
+    }
+
+    pub fn viewer_layout(&self) -> (crate::settings::PaneWidths, bool) {
+        let mut layout = self.layout;
+        let shown = layout.shown();
+        layout.visibility.rail = self.settings.tab_placement == crate::settings::TabPlacement::Left
+            && !self.settings.tabs_hidden
+            && !layout.focus;
+        let compact = self.window_width < 1050.;
+        let rail = layout.visibility.rail && (self.settings.rail_collapsed || compact);
+        if rail {
+            layout.visibility.rail = false;
         }
+        let rail_width = if rail { 48. } else { 0. };
+        let stacked = shown.changes
+            && shown.commits
+            && self.window_width
+                - if layout.visibility.rail {
+                    layout.rail
+                } else {
+                    rail_width
+                }
+                < 1150.;
+        if stacked {
+            layout.visibility.commits = false;
+        }
+        // Keep a named strip at the position of every folded pane. Focus hides
+        // the strips as well, leaving only the content header to restore them.
+        let folded = |visible| {
+            if visible || layout.focus {
+                0.
+            } else {
+                FOLDED_WIDTH
+            }
+        };
+        let handles = [
+            folded(shown.files),
+            folded(shown.changes),
+            folded(shown.commits),
+        ];
+        let mut widths =
+            layout.widths(self.window_width - rail_width - handles.iter().sum::<f32>());
+        widths.files += handles[0];
+        widths.changes += handles[1];
+        widths.commits += handles[2];
+        widths.rail += rail_width;
+        (widths, stacked)
     }
 
     pub fn toggle_focus(&mut self) {
         self.layout.focus = !self.layout.focus;
-        self.update_layout();
+        self.persist_session();
     }
 
     pub fn collapse_all(&mut self) {
@@ -2239,30 +2338,26 @@ impl State {
         self.tree_filter = TextEdit::default();
     }
 
-    pub fn update_layout(&mut self) {
-        let _ = self.prefs.set("layout", &self.layout);
-        self.persist_session();
-    }
-
     /// Divider drags convert a ratio back into the points the user chose.
     pub fn set_files_ratio(&mut self, ratio: f32) {
-        self.layout.files = (ratio * self.window_width).clamp(crate::settings::FILES_MIN, 520.0);
-        self.update_layout();
+        self.layout.files = (ratio * (self.window_width - self.viewer_layout().0.rail))
+            .clamp(crate::settings::FILES_MIN, 520.0);
+        self.persist_session();
     }
 
     pub fn reset_files_width(&mut self) {
         self.layout.files = crate::settings::FILES_WIDTH;
-        self.update_layout();
+        self.persist_session();
     }
 
     pub fn set_rail_ratio(&mut self, ratio: f32) {
         self.layout.rail = (ratio * self.window_width).clamp(crate::settings::RAIL_MIN, 320.0);
-        self.update_layout();
+        self.persist_session();
     }
 
     pub fn reset_rail(&mut self) {
         self.layout.rail = crate::settings::RAIL_WIDTH;
-        self.update_layout();
+        self.persist_session();
     }
 
     pub fn set_changes_ratio(&mut self, ratio: f32) {
@@ -2272,40 +2367,47 @@ impl State {
             total - crate::settings::COMMITS_MIN,
         );
         self.layout.commits = (total - self.layout.changes).max(crate::settings::COMMITS_MIN);
-        self.update_layout();
+        self.persist_session();
     }
 
     pub fn reset_changes_width(&mut self) {
         self.layout.changes = crate::settings::CHANGES_WIDTH;
         self.layout.commits = crate::settings::COMMITS_WIDTH;
-        self.update_layout();
+        self.persist_session();
     }
 
     pub fn set_content_ratio(&mut self, ratio: f32) {
-        let side = (self.window_width
-            - if self.layout.visibility.rail {
-                self.layout.rail
+        let (widths, stacked) = self.viewer_layout();
+        let side = (self.window_width - widths.rail - widths.files).max(1.);
+        let right = side * (1. - ratio)
+            - if !self.layout.visibility.changes || !self.layout.visibility.commits {
+                FOLDED_WIDTH
             } else {
-                0.0
-            }
-            - if self.layout.visibility.files {
-                self.layout.files
+                0.
+            };
+        if stacked || !self.layout.visibility.commits || !self.layout.visibility.changes {
+            let pane = if self.layout.visibility.changes {
+                crate::settings::Pane::Changes
             } else {
-                0.0
-            })
-        .max(1.0);
-        let right = (side * (1.0 - ratio)).max(crate::settings::CHANGES_MIN * 2.0);
+                crate::settings::Pane::Commits
+            };
+            *self.layout.width_mut(pane) =
+                right.clamp(PaneLayout::min_width(pane), PaneLayout::max_width(pane));
+            self.persist_session();
+            return;
+        }
+        let right = right.max(crate::settings::CHANGES_MIN + crate::settings::COMMITS_MIN);
         let weight = (self.layout.changes + self.layout.commits).max(1.0);
         self.layout.changes =
             (right * self.layout.changes / weight).clamp(crate::settings::CHANGES_MIN, 560.0);
         self.layout.commits = (right - self.layout.changes).max(crate::settings::COMMITS_MIN);
-        self.update_layout();
+        self.persist_session();
     }
 
     pub fn reset_content_width(&mut self) {
         self.layout.changes = crate::settings::CHANGES_WIDTH;
         self.layout.commits = crate::settings::COMMITS_WIDTH;
-        self.update_layout();
+        self.persist_session();
     }
 
     // ----- diff model -----------------------------------------------------------
@@ -2831,6 +2933,11 @@ pub fn endpoint_label(endpoint: &Endpoint) -> String {
 
 /// One row of the Changes pane.
 pub enum ChangeItem {
+    Folder {
+        key: (u64, &'static str, RepoPath),
+        folded: bool,
+        unread: bool,
+    },
     Group {
         label: &'static str,
         additions: u32,
@@ -2848,6 +2955,13 @@ pub struct TreeRow {
     pub is_dir: bool,
     pub changed: bool,
     pub unread: bool,
+}
+
+fn folders_first(nodes: &[TreeNode]) -> impl Iterator<Item = &TreeNode> {
+    nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Directory)
+        .chain(nodes.iter().filter(|n| n.kind != NodeKind::Directory))
 }
 
 fn push_tree(
@@ -2875,7 +2989,7 @@ fn push_tree(
             unread: subtree_unread(node, state),
         });
         if open {
-            for child in &node.children {
+            for child in folders_first(&node.children) {
                 push_tree(rows, child, depth + 1, expanded, query, state);
             }
         }
@@ -3119,6 +3233,23 @@ mod tests {
         );
         state.rebuild_diff(id, None);
         (state, id, dir)
+    }
+
+    #[test]
+    fn folds_are_restored_from_the_session_without_a_second_layout_record() {
+        let mut s = state();
+        s.toggle_pane(crate::settings::Pane::Files);
+        assert!(
+            !crate::persist::SessionSnapshot::load(&s.prefs)
+                .layout
+                .visibility
+                .files
+        );
+        assert!(
+            s.prefs
+                .get::<crate::settings::PaneLayout>("layout")
+                .is_none()
+        );
     }
 
     #[test]

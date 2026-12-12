@@ -1,17 +1,14 @@
-//! The window: glass plane, title bar with tabs, four panes, status bar and
-//! overlays.
-//!
-//! Sizes and colours come from `ui.md`: title bar 38, pane header 40, sub row
-//! 32, tree row 26, status 24. Each area tints one shared material plane rather
-//! than moving its own backdrop.
+//! Desktop workspace, repository tabs and browsing panes.
 
 use std::path::PathBuf;
 
-use rune::{Color, Cx, El, ScrollSpec, SystemMaterial, TextStyle, col, el, row, text};
+use rune::{Color, Cx, El, ScrollSpec, SystemMaterial, TextStyle, col, el, icon, row, text};
+use rune_kit::glyphs as g;
 use rune_kit::shell::{TabItem, TabOrientation, TabReorder, TabStrip};
 
 use crate::app::{
-    CompareDraft, CompareKind, CompareSide, ImagePair, ImageState, Overlay, State, TreeRow,
+    CompareDraft, CompareKind, CompareSide, FOLDED_WIDTH, ImagePair, ImageState, Overlay, State,
+    TreeRow,
 };
 use crate::load::Selection;
 use crate::session::SourceMode;
@@ -21,11 +18,11 @@ use crate::settings::{
 };
 use gitto_core::{CompareMode, DiffOutcome, ViewRequest};
 
-const TITLEBAR: f32 = 38.0;
-const HEADER: f32 = 40.0;
-const SUBROW: f32 = 32.0;
-const TREE_ROW: f32 = 26.0;
-const STATUS: f32 = 24.0;
+const TITLEBAR: f32 = 46.0;
+const HEADER: f32 = 44.0;
+const SUBROW: f32 = 38.0;
+const TREE_ROW: f32 = 28.0;
+const STATUS: f32 = 26.0;
 
 /// Colours of one theme, with the alpha each area tints the material with.
 #[derive(Clone, Copy)]
@@ -63,28 +60,28 @@ fn palette(settings: &crate::settings::Settings, system_dark: bool, opaque: bool
             addition: Color::srgb(0x72C58B),
             deletion: Color::srgb(0xF0808A),
             selection: Color::srgb(0x7FB4FF).alpha(0.20),
-            titlebar: area(0x121722, 0.36, opaque),
-            side: area(0x171C25, 0.60, opaque),
-            changes: area(0x191E27, 0.69, opaque),
-            header: area(0x1A1F29, 0.54, opaque),
-            code: area(0x15181E, 0.95, opaque),
+            titlebar: area(0x16191F, 0.90, opaque),
+            side: area(0x1B1F26, 0.97, opaque),
+            changes: area(0x20242C, 1.0, opaque),
+            header: area(0x1E222A, 1.0, opaque),
+            code: area(0x15181E, 1.0, opaque),
             menu: area(0x222731, 0.90, opaque),
         }
     } else {
         Palette {
             dark,
             text: Color::srgb(0x222B39),
-            muted: Color::srgb(0x505D70),
-            border: Color::BLACK.alpha(0.10),
-            accent: Color::srgb(0x3164C5),
+            muted: Color::srgb(0x536179),
+            border: Color::srgb(0xDDE2EA),
+            accent: Color::srgb(0x245BC3),
             addition: Color::srgb(0x237445),
             deletion: Color::srgb(0xBE374A),
-            selection: Color::srgb(0x3164C5).alpha(0.12),
-            titlebar: area(0xF3F6FC, 0.36, opaque),
-            side: area(0xF5F7FB, 0.60, opaque),
-            changes: area(0xF8FAFD, 0.69, opaque),
-            header: area(0xF8FAFE, 0.54, opaque),
-            code: area(0xFFFFFF, 0.95, opaque),
+            selection: Color::srgb(0x245BC3).alpha(0.12),
+            titlebar: area(0xE9EDF3, 0.94, opaque),
+            side: area(0xF4F6FA, 0.99, opaque),
+            changes: area(0xFFFFFF, 1.0, opaque),
+            header: area(0xFAFBFD, 1.0, opaque),
+            code: area(0xFFFFFF, 1.0, opaque),
             menu: area(0xFAFBFE, 0.90, opaque),
         }
     }
@@ -99,7 +96,7 @@ fn strong(state: &State) -> TextStyle {
 }
 
 fn small(state: &State) -> TextStyle {
-    TextStyle::new((state.settings.font_size - 1.5).max(10.0), 400.0)
+    TextStyle::new((state.settings.font_size - 1.).max(12.), 400.0)
 }
 
 fn code_font(state: &State) -> TextStyle {
@@ -131,9 +128,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         .system_material(SystemMaterial::Glass);
 
     let mut shell = col().key("shell").w_full().h_full();
-    if !state.settings.tabs_hidden && state.settings.tab_placement == TabPlacement::Top {
-        shell = shell.child(titlebar(state, &p));
-    }
+    shell = shell.child(titlebar(state, &p));
     if state.tabs.is_empty() {
         shell = shell.child(start_screen(state, &p));
     } else {
@@ -151,6 +146,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
 fn start_screen(state: &State, p: &Palette) -> El {
     let mut screen = col()
         .key("start-screen")
+        .fill(p.side)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -163,7 +159,7 @@ fn start_screen(state: &State, p: &Palette) -> El {
                 .color(p.text),
         )
         .child(
-            text("Open a repository to browse its history, changes and files.")
+            text("Browse files, review changes and explore commit history.")
                 .font(ui_font(state))
                 .color(p.muted),
         )
@@ -172,12 +168,15 @@ fn start_screen(state: &State, p: &Palette) -> El {
                 .key("start-actions")
                 .gap(10.0)
                 .child(
-                    text_button("start-new-tab", "New Tab", p)
+                    text_button("start-new-tab", "Repositories", p)
+                        .fill(p.code)
+                        .border(1., p.border)
                         .size(120.0, 30.0)
                         .on_press(|s: &mut State| s.open_new_tab_overlay()),
                 )
                 .child(
-                    text_button("start-add", "Add Repository…", p)
+                    text_button("start-add", "Open Repository…", p)
+                        .fill(p.selection)
                         .size(160.0, 30.0)
                         .on_press(|s: &mut State| s.want_folder_pick = true),
                 ),
@@ -187,22 +186,32 @@ fn start_screen(state: &State, p: &Palette) -> El {
 
 // ----- title bar and tabs ------------------------------------------------------
 
-fn titlebar(state: &State, p: &Palette) -> El {
-    let mut bar = row()
-        .key("titlebar")
-        .w_full()
-        .h(TITLEBAR)
-        .px(10.0)
-        .gap(4.0)
-        .center_y()
-        .fill(p.titlebar)
-        .border_sides([0.0, 0.0, 1.0, 0.0], p.border);
-    bar = bar.child(traffic_light_space());
+fn tool(key: &str, label: &str, glyph: &'static rune::Icon, p: &Palette) -> El {
+    row()
+        .key(key.to_owned())
+        .size(28., 28.)
+        .center()
+        .radius(6.)
+        .focusable(true)
+        .role("button")
+        .label(label.to_owned())
+        .help(label.to_owned())
+        .hover_fill(p.selection)
+        .child(icon(glyph, 16.).color(p.text))
+}
+
+fn tab_strip(
+    state: &State,
+    p: &Palette,
+    key: &'static str,
+    orientation: TabOrientation,
+    collapsed: bool,
+) -> El {
     let active = state
         .tabs
         .active_tab()
         .map(|tab| tab.registration.to_string());
-    let strip = TabStrip::new("tabs", TabOrientation::Horizontal)
+    TabStrip::new(key, orientation)
         .active(active.as_deref())
         .drag_state(&state.drag, |s: &mut State| &mut s.drag)
         .on_select(|s: &mut State, key: &str, _| {
@@ -218,26 +227,112 @@ fn titlebar(state: &State, p: &Palette) -> El {
         .on_reorder(|s: &mut State, reorder: TabReorder, _| {
             s.reorder_tab(&reorder.id, reorder.from, reorder.to);
         })
+        .hover_none(true)
         .fill(Color::TRANSPARENT)
         .tabs(state.tabs.entries().iter().map(|item| {
-            TabItem::new(item.registration.to_string(), item.title.clone())
+            let title = if collapsed {
+                String::new()
+            } else {
+                item.title.clone()
+            };
+            TabItem::new(item.registration.to_string(), title)
                 .pinned(item.pinned)
-                .avatar(text("●").font(small(state)).color(p.muted))
+                .closable(!collapsed && !item.pinned)
+                .avatar(if collapsed {
+                    text(item.title.chars().take(2).collect::<String>())
+                        .font(strong(state))
+                        .color(p.text)
+                        .help(item.title.clone())
+                } else {
+                    icon(&g::FOLDER, 15.).color(p.accent)
+                })
         }))
-        .build(&rune_kit::Kit::neutral(p.dark));
-    bar = bar.child(strip);
-    bar = bar.child(drag_space());
-    let p2 = *p;
-    bar = bar
-        .child(text_button("tab-new", "+", &p2).on_press(|s: &mut State| s.open_new_tab_overlay()));
-    bar = bar
-        .child(text_button("tab-menu", "⌄", &p2).on_press(|s: &mut State| s.toggle_tabs_hidden()));
-    bar = bar.child(text_button("settings", "⚙", &p2).on_press(|s: &mut State| s.open_settings()));
-    bar
+        .build(&rune_kit::Kit::neutral(p.dark))
 }
 
+fn titlebar(state: &State, p: &Palette) -> El {
+    let horizontal =
+        !state.settings.tabs_hidden && state.settings.tab_placement == TabPlacement::Top;
+    let mut bar = row()
+        .key(if horizontal { "titlebar" } else { "window-bar" })
+        .w_full()
+        .h(TITLEBAR)
+        .px(10.)
+        .gap(4.)
+        .center_y()
+        .fill(p.titlebar)
+        .border_sides([0., 0., 1., 0.], p.border)
+        .child(traffic_light_space());
+    if horizontal && !state.tabs.is_empty() {
+        let strip = tab_strip(state, p, "tabs", TabOrientation::Horizontal, false);
+        bar = bar.child(
+            row()
+                .min_w(0.)
+                .max_w(state.tabs.entries().len() as f32 * 232.)
+                .grow(1.)
+                .shrink()
+                .center_y()
+                .child(strip),
+        );
+    } else {
+        let name = state
+            .tabs
+            .active_tab()
+            .map(|t| t.title.as_str())
+            .unwrap_or("gitto");
+        bar = bar.child(
+            text(name.to_owned())
+                .font(strong(state))
+                .color(p.text)
+                .truncate()
+                .max_w(220.)
+                .min_w(0.)
+                .shrink()
+                .window_drag(),
+        );
+    }
+    bar = bar.child(
+        tool("tab-new", "New tab", &g::PLUS, p).on_press(|s: &mut State| s.open_new_tab_overlay()),
+    );
+    if !state.tabs.is_empty() {
+        let tabs = if state.settings.tabs_hidden {
+            action_button("tab-menu", "Show tabs", p, |s| s.toggle_tabs_hidden()).fill(p.code)
+        } else {
+            tool("tab-menu", "Hide tabs", &TAB_ICON, p)
+                .on_press(|s: &mut State| s.toggle_tabs_hidden())
+        };
+        bar = bar.child(tabs);
+    }
+    bar = bar.child(drag_space());
+    if !state.tabs.is_empty() {
+        bar = bar.child(revision_picker(state, p)).child(
+            tool("search-open", "Search repository", &g::SEARCH, p)
+                .on_press(|s: &mut State| s.open_search()),
+        );
+    }
+    bar.child(
+        tool("settings", "Settings", &SETTINGS_ICON, p).on_press(|s: &mut State| s.open_settings()),
+    )
+}
+
+static TAB_ICON: rune::Icon = rune::Icon {
+    name: "gitto-tabs",
+    view: 20.,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M2 8h16M8 3v5"/></g>"#,
+};
+
+static SETTINGS_ICON: rune::Icon = rune::Icon {
+    name: "gitto-settings",
+    view: 20.,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 5h3m4 0h9M2 15h9m4 0h3"/><circle cx="7" cy="5" r="2.2"/><circle cx="13" cy="15" r="2.2"/></g>"#,
+};
+
 fn drag_space() -> El {
-    el().key("drag-space").grow(1.0).h_full().window_drag()
+    el().key("drag-space")
+        .min_w(16.)
+        .grow(1.)
+        .h_full()
+        .window_drag()
 }
 
 /// Room for the system window buttons on the left of the title bar.
@@ -293,12 +388,10 @@ fn action_button(
 // ----- panes -------------------------------------------------------------------
 
 fn workspace(state: &State, p: &Palette) -> El {
-    let widths = state.layout.widths(state.window_width.max(700.0));
-    let viewer = viewer(state, p, widths);
-    let inner = if state.settings.tab_placement == TabPlacement::Left && !state.settings.tabs_hidden
-    {
-        let mut rail = rail(state, p, widths.rail);
-        rail = rail.w(widths.rail.max(0.0));
+    let (widths, stacked) = state.viewer_layout();
+    let viewer = viewer(state, p, widths, stacked);
+    let inner = if widths.rail > 0. {
+        let rail = rail(state, p, widths.rail);
         let ratio = if widths.total() > 0.0 {
             widths.rail / widths.total()
         } else {
@@ -324,110 +417,104 @@ fn workspace(state: &State, p: &Palette) -> El {
 }
 
 fn rail(state: &State, p: &Palette, width: f32) -> El {
-    let collapsed = state.settings.rail_collapsed;
-    let mut rail = col()
+    let collapsed = width < crate::settings::RAIL_MIN;
+    col()
         .key("rail")
         .w(width)
         .h_full()
         .py(6.0)
         .gap(3.0)
         .fill(p.titlebar)
-        .border_sides([0.0, 0.0, 0.0, 1.0], p.border);
-    if !state.settings.tabs_hidden {
-        let active = state
-            .tabs
-            .active_tab()
-            .map(|tab| tab.registration.to_string());
-        let strip = TabStrip::new("rail-tabs", TabOrientation::Vertical)
-            .active(active.as_deref())
-            .drag_state(&state.drag, |s: &mut State| &mut s.drag)
-            .on_select(|s: &mut State, key: &str, _| {
-                if let Ok(registration) = key.parse() {
-                    s.activate_registration(registration);
-                }
-            })
-            .on_close(|s: &mut State, key: &str, _| {
-                if let Ok(registration) = key.parse() {
-                    s.close_registration(registration);
-                }
-            })
-            .on_reorder(|s: &mut State, reorder: TabReorder, _| {
-                s.reorder_tab(&reorder.id, reorder.from, reorder.to);
-            })
-            .fill(Color::TRANSPARENT)
-            .tabs(state.tabs.entries().iter().map(|item| {
-                let title = if collapsed {
-                    String::new()
-                } else {
-                    item.title.clone()
-                };
-                TabItem::new(item.registration.to_string(), title)
-                    .pinned(item.pinned)
-                    .closable(!collapsed && !item.pinned)
-                    .avatar(text("●").font(small(state)).color(p.muted))
-            }))
-            .build(&rune_kit::Kit::neutral(p.dark));
-        rail = rail.child(
+        .border_sides([0., 0., 0., 1.], p.border)
+        .child(
             col()
                 .key("rail-tabs-box")
                 .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .child(strip),
-        );
-        rail = rail.child(
-            text_button("rail-new", "+", p).on_press(|s: &mut State| s.open_new_tab_overlay()),
-        );
-        rail = rail.child(
-            text_button("rail-settings", "⚙", p).on_press(|s: &mut State| s.open_settings()),
-        );
-    }
-    rail
+                .grow(1.)
+                .min_h(0.)
+                .child(tab_strip(
+                    state,
+                    p,
+                    "rail-tabs",
+                    TabOrientation::Vertical,
+                    collapsed,
+                )),
+        )
 }
 
-fn viewer(state: &State, p: &Palette, widths: crate::settings::PaneWidths) -> El {
+fn viewer(state: &State, p: &Palette, widths: crate::settings::PaneWidths, stacked: bool) -> El {
     let kit = rune_kit::Kit::neutral(p.dark);
     let content = content_pane(state, p);
     let shown = state.layout.shown();
+    if state.layout.focus {
+        return content.w_full();
+    }
     let right_panes = shown.changes || shown.commits;
     let side_panes = shown.files;
 
     let mut inner = content;
     if right_panes {
-        let mut right = None;
-        if shown.changes && shown.commits {
-            let ratio = widths.changes / (widths.changes + widths.commits).max(1.0);
-            right = Some(
-                rune_kit::shell::SplitPane::horizontal(
-                    ratio,
-                    changes_pane(state, p),
-                    commits_pane(state, p),
-                )
-                .key("split-right")
-                .min_sizes(190.0, 190.0)
-                .divider_width(1.0)
-                .divider_color(p.border)
-                .handle_size(8.0)
-                .on_change(|s: &mut State, ratio| s.set_changes_ratio(ratio))
-                .on_double_press(|s: &mut State| s.reset_changes_width())
-                .build(&kit),
-            );
+        let right = if stacked {
+            rune_kit::shell::SplitPane::vertical(
+                state.stack_ratio,
+                changes_pane(state, p),
+                commits_pane(state, p),
+            )
+            .key("stack-right")
+            .min_sizes(120., 148.)
+            .divider_width(1.)
+            .divider_color(p.border)
+            .handle_size(8.)
+            .on_change(|s: &mut State, ratio| s.stack_ratio = ratio)
+            .on_double_press(|s: &mut State| s.stack_ratio = 0.5)
+            .build(&kit)
+        } else if shown.changes && shown.commits {
+            rune_kit::shell::SplitPane::horizontal(
+                widths.changes / (widths.changes + widths.commits),
+                changes_pane(state, p),
+                commits_pane(state, p),
+            )
+            .key("split-right")
+            .min_sizes(190., 190.)
+            .divider_width(1.)
+            .divider_color(p.border)
+            .handle_size(8.)
+            .on_change(|s: &mut State, ratio| s.set_changes_ratio(ratio))
+            .on_double_press(|s: &mut State| s.reset_changes_width())
+            .build(&kit)
         } else if shown.changes {
-            right = Some(changes_pane(state, p).w(widths.changes));
-        } else if shown.commits {
-            right = Some(commits_pane(state, p).w(widths.commits));
-        }
-        let right = right.unwrap();
+            row()
+                .child(changes_pane(state, p).w(0.).grow(1.).min_w(0.))
+                .child(pane_toggle(p, Pane::Commits, true))
+        } else {
+            row()
+                .child(pane_toggle(p, Pane::Changes, true))
+                .child(commits_pane(state, p).w(0.).grow(1.).min_w(0.))
+        };
         let ratio = widths.content / (widths.content + widths.changes + widths.commits).max(1.0);
         inner = rune_kit::shell::SplitPane::horizontal(ratio, inner, right)
             .key("split-content-right")
-            .min_sizes(360.0, 190.0)
+            .min_sizes(
+                360.0,
+                if !stacked && shown.changes && shown.commits {
+                    380.
+                } else {
+                    190.
+                },
+            )
             .divider_width(1.0)
             .divider_color(p.border)
             .handle_size(8.0)
             .on_change(|s: &mut State, ratio| s.set_content_ratio(ratio))
             .on_double_press(|s: &mut State| s.reset_content_width())
             .build(&kit);
+    } else {
+        inner = row()
+            .w_full()
+            .h_full()
+            .child(inner)
+            .child(pane_toggle(p, Pane::Changes, true))
+            .child(pane_toggle(p, Pane::Commits, true));
     }
     if side_panes {
         let ratio = widths.files
@@ -442,6 +529,12 @@ fn viewer(state: &State, p: &Palette, widths: crate::settings::PaneWidths) -> El
             .on_change(|s: &mut State, ratio| s.set_files_ratio(ratio))
             .on_double_press(|s: &mut State| s.reset_files_width())
             .build(&kit);
+    } else {
+        inner = row()
+            .w_full()
+            .h_full()
+            .child(pane_toggle(p, Pane::Files, true))
+            .child(inner.w(0.).min_w(0.).grow(1.));
     }
     let mut outer = el().key("viewer").w_full().h_full();
     if widths.scrolls {
@@ -460,106 +553,213 @@ fn viewer(state: &State, p: &Palette, widths: crate::settings::PaneWidths) -> El
     outer
 }
 
-fn pane_header(state: &State, p: &Palette, title: &str, meta: String, hide: Pane) -> El {
-    let mut header = row()
-        .key(format!("header-{}", title.to_lowercase()))
+fn header_row(key: &str, p: &Palette) -> El {
+    row()
+        .key(key.to_owned())
         .w_full()
         .h(HEADER)
-        .px(10.0)
-        .gap(8.0)
+        .px(12.)
+        .gap(6.)
         .center_y()
         .fill(p.header)
-        .border_sides([0.0, 0.0, 1.0, 0.0], p.border);
-    header = header.child(text(title.to_owned()).font(strong(state)).color(p.text));
-    if !meta.is_empty() {
-        header = header.child(text(meta).font(small(state)).color(p.muted));
-    }
-    header = header.child(el().grow(1.0));
-    header = header.child(
-        text("×")
-            .font(ui_font(state))
-            .color(p.muted)
-            .px(3.0)
-            .on_press(move |s: &mut State| s.hide_pane(hide)),
-    );
-    header
+        .border_sides([0., 0., 1., 0.], p.border)
+}
+
+fn pane_toggle(p: &Palette, pane: Pane, folded: bool) -> El {
+    let title = match pane {
+        Pane::Files => "Files",
+        Pane::Changes => "Changes",
+        Pane::Commits => "Commits",
+        Pane::Rail => "Tabs",
+    };
+    let hint = format!("{} {title}", if folded { "Show" } else { "Collapse" });
+    let arrow = if (pane == Pane::Files) ^ folded {
+        &g::CHEVRONS_LEFT
+    } else {
+        &g::CHEVRONS_RIGHT
+    };
+    let key = format!("toggle-{}", title.to_lowercase());
+    let button = if folded {
+        col()
+            .key(key)
+            .w(FOLDED_WIDTH)
+            .h_full()
+            .pt(14.)
+            .gap(9.)
+            .center_y()
+            .focusable(true)
+            .role("button")
+            .label(hint.clone())
+            .help(hint)
+            .fill(p.side)
+            .hover_fill(p.selection)
+            .border_sides(
+                if pane == Pane::Files {
+                    [0., 1., 0., 0.]
+                } else {
+                    [0., 0., 0., 1.]
+                },
+                p.border,
+            )
+            .child(icon(arrow, 16.).color(p.muted))
+            .child(
+                el().size(FOLDED_WIDTH, 76.).center().child(
+                    text(title)
+                        .font(TextStyle::new(12., 600.))
+                        .color(p.muted)
+                        .rotate(std::f32::consts::FRAC_PI_2),
+                ),
+            )
+    } else {
+        tool(&key, &hint, arrow, p)
+    };
+    button.on_press(move |s: &mut State| s.toggle_pane(pane))
+}
+
+fn pane_header(state: &State, p: &Palette, title: &str, count: usize, pane: Pane) -> El {
+    header_row(&format!("header-{}", title.to_lowercase()), p)
+        .child(
+            text(title.to_owned())
+                .font(strong(state))
+                .color(p.text)
+                .grow(1.),
+        )
+        .child(
+            row()
+                .px(6.)
+                .h(19.)
+                .center_y()
+                .radius(5.)
+                .fill(p.muted.alpha(0.09))
+                .child(text(count.to_string()).font(small(state)).color(p.muted)),
+        )
+        .child(pane_toggle(p, pane, false))
+}
+
+fn revision_picker(state: &State, p: &Palette) -> El {
+    let label = if matches!(
+        state.tabs.active_tab().map(|tab| &tab.point().request),
+        Some(ViewRequest::Commit(_))
+    ) {
+        format!("Commit {}", state.comparison_label())
+    } else {
+        state.comparison_label()
+    };
+    row()
+        .key("compare-open")
+        .h(28.)
+        .w(if label.len() > 18 { 210. } else { 150. })
+        .min_w(0.)
+        .center_y()
+        .px(8.)
+        .gap(6.)
+        .fill(p.code)
+        .border_sides([1.; 4], p.border)
+        .radius(6.)
+        .hover_fill(p.selection)
+        .focusable(true)
+        .role("button")
+        .label("Compare revisions")
+        .help(format!("Compare revisions · {label}"))
+        .on_press(|s: &mut State| s.open_compare())
+        .child(
+            text(label)
+                .font(strong(state))
+                .color(p.text)
+                .truncate()
+                .grow(1.)
+                .min_w(0.),
+        )
+        .child(icon(&g::CHEVRON_DOWN, 14.).color(p.muted))
 }
 
 fn files_pane(state: &State, p: &Palette) -> El {
-    let rows = state.tree_rows();
-    let mut pane = col().key("files-pane").w(FILES_WIDTH).h_full().fill(p.side);
-    let count = state
-        .active_view()
-        .map(|view| view.tree.file_count)
-        .unwrap_or(0);
-    pane = pane.child(pane_header(
-        state,
-        p,
-        "Files",
-        format!("{count}"),
-        Pane::Files,
-    ));
-    // Version selector and tree toolbar.
-    let mut toolbar = row()
+    let count = state.active_view().map_or(0, |v| v.tree.file_count);
+    let filter = row()
         .key("files-toolbar")
         .w_full()
         .h(SUBROW)
-        .px(8.0)
-        .gap(6.0)
-        .center_y();
-    toolbar = toolbar.child(
-        text(state.comparison_label())
-            .font(small(state))
-            .color(p.text)
-            .truncate()
-            .grow(1.0),
-    );
-    toolbar = toolbar.child(
-        text("Compare")
-            .key("compare-open")
-            .font(small(state))
-            .color(p.accent)
-            .on_press(|s: &mut State| s.open_compare()),
-    );
-    toolbar = toolbar.child(
-        text("⌕")
-            .font(ui_font(state))
-            .color(p.muted)
-            .on_press(|s: &mut State| s.focus_tree_filter()),
-    );
-    toolbar = toolbar.child(
-        text("⇲")
-            .font(ui_font(state))
-            .color(p.muted)
-            .on_press(|s: &mut State| s.collapse_all()),
-    );
-    pane = pane.child(toolbar);
-    pane = pane.child(tree_filter_field(state, p));
-    pane = pane.child(tree_list(state, p, rows));
-    pane
+        .center_y()
+        .gap(6.)
+        .px(10.)
+        .child(icon(&g::SEARCH, 14.).color(p.muted))
+        .child(
+            rune::text_input(&state.tree_filter, small(state))
+                .key("tree-filter")
+                .label("Filter files")
+                .placeholder("Filter files", p.muted)
+                .pt(6.)
+                .color(p.text)
+                .grow(1.)
+                .min_w(0.)
+                .h(28.)
+                .on_edit(|s: &mut State| &mut s.tree_filter),
+        )
+        .child(
+            tool("collapse-tree", "Collapse folders", &g::CHEVRON_UP, p)
+                .on_press(|s: &mut State| s.collapse_all()),
+        );
+    col()
+        .key("files-pane")
+        .w(FILES_WIDTH)
+        .h_full()
+        .fill(p.side)
+        .child(pane_header(state, p, "Files", count, Pane::Files))
+        .child(filter)
+        .child(tree_list(p, state.tree_rows()))
 }
 
-fn tree_filter_field(state: &State, p: &Palette) -> El {
-    let mut field = rune::text_input(&state.tree_filter, small(state))
-        .key("tree-filter")
-        .label("Filter files")
-        .placeholder("Filter files", p.muted)
-        .color(p.text)
-        .w_full()
-        .h(SUBROW - 4.0)
-        .px(6.0)
-        .radius(5.0)
-        .fill(p.code.alpha(0.35))
-        .on_edit(|s: &mut State| &mut s.tree_filter);
-    field = field.child(el());
-    field
+fn file_symbol(name: &str, p: &Palette) -> El {
+    let color = match name.rsplit_once('.').map(|(_, ext)| ext) {
+        Some("rs" | "toml" | "lock") => {
+            if p.dark {
+                0xF4AF76
+            } else {
+                0xB95819
+            }
+        }
+        Some("md" | "txt" | "png" | "svg") => {
+            if p.dark {
+                0x61D5CB
+            } else {
+                0x087E83
+            }
+        }
+        Some("ts" | "tsx" | "js" | "jsx" | "py" | "go" | "nix") => {
+            if p.dark {
+                0x89B5FF
+            } else {
+                0x3369D0
+            }
+        }
+        _ => return icon(rune_kit::file_icon(name), 16.).color(p.muted),
+    };
+    icon(rune_kit::file_icon(name), 16.).color(Color::srgb(color))
 }
 
-fn tree_list(_state: &State, p: &Palette, rows: Vec<TreeRow>) -> El {
+fn folder_symbol(open: bool, p: &Palette) -> El {
+    row()
+        .gap(3.)
+        .center_y()
+        .child(
+            icon(
+                if open {
+                    &g::CHEVRON_DOWN
+                } else {
+                    &g::CHEVRON_RIGHT
+                },
+                12.,
+            )
+            .color(p.muted),
+        )
+        .child(icon(if open { &g::FOLDER_OPEN } else { &g::FOLDER }, 16.).color(p.muted))
+}
+
+fn tree_list(p: &Palette, rows: Vec<TreeRow>) -> El {
     let p2 = *p;
     let row_count = rows.len();
-    let rows_for_key = rows.clone();
-    let rows_for_row = rows;
+    let rows_for_key = std::sync::Arc::new(rows);
+    let rows_for_row = rows_for_key.clone();
     col()
         .key("tree-list")
         .w_full()
@@ -598,7 +798,9 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow) -> El {
         .key(format!("tree-row-{}", entry.path.display()))
         .w_full()
         .h(TREE_ROW)
-        .pl(6.0 + entry.depth as f32 * 14.0)
+        .pl(10.0 + entry.depth as f32 * 15.0)
+        .help(entry.path.display())
+        .hover_fill(p.muted.alpha(0.07))
         .pr(8.0)
         .gap(4.0)
         .center_y()
@@ -616,26 +818,34 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow) -> El {
         .active_selection()
         .map(|selection| match selection {
             Selection::Path(path) => *path == entry.path,
-            Selection::Change(_) => false,
+            Selection::Change(index) => {
+                state
+                    .active_view()
+                    .and_then(|v| v.changes.changes.get(*index))
+                    .and_then(|c| c.new_path.as_ref().or(c.old_path.as_ref()))
+                    == Some(&entry.path)
+            }
         })
         .unwrap_or(false);
     if selected {
         item = item.fill(p.selection);
     }
-    item = item.child(
-        text(if is_dir {
-            if state.is_expanded(&entry.path) {
-                "▾"
-            } else {
-                "▸"
-            }
-        } else {
-            " "
-        })
-        .font(small(state))
-        .color(p.muted)
-        .w(12.0),
-    );
+    for level in 0..entry.depth {
+        item = item.child(
+            el().absolute(16. + 15. * level as f32, 0.)
+                .w(1.)
+                .h(TREE_ROW)
+                .fill(p.border),
+        );
+    }
+    item = item.child(if is_dir {
+        folder_symbol(
+            state.is_expanded(&entry.path) || !state.tree_filter.text.trim().is_empty(),
+            p,
+        )
+    } else {
+        row().pl(15.).child(file_symbol(&entry.name, p))
+    });
     item = item.child(
         text(entry.name.clone())
             .font(if unread {
@@ -652,7 +862,7 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow) -> El {
             .grow(1.0),
     );
     if entry.changed {
-        item = item.child(text("●").font(small(state)).color(p.accent));
+        item = item.child(el().size(6., 6.).radius(3.).fill(p.accent));
     }
     item
 }
@@ -668,68 +878,80 @@ fn content_pane(state: &State, p: &Palette) -> El {
     let can_back = tab.map(|tab| tab.navigation.can_back()).unwrap_or(false);
     let can_forward = tab.map(|tab| tab.navigation.can_forward()).unwrap_or(false);
     let mode = tab.map(|tab| tab.point().mode).unwrap_or(SourceMode::Diff);
-    let mut header = row()
-        .key("content-header")
-        .w_full()
-        .h(HEADER)
-        .px(8.0)
-        .gap(6.0)
-        .center_y()
-        .fill(p.header)
-        .border_sides([0.0, 0.0, 1.0, 0.0], p.border);
-    header = header.child(
-        text("‹")
-            .font(TextStyle::new(16.0, 500.0))
-            .color(if can_back { p.text } else { p.muted.alpha(0.5) })
-            .px(4.0)
-            .on_press(|s: &mut State| s.back()),
-    );
-    header = header.child(
-        text("›")
-            .font(TextStyle::new(16.0, 500.0))
-            .color(if can_forward {
-                p.text
-            } else {
-                p.muted.alpha(0.5)
-            })
-            .px(4.0)
-            .on_press(|s: &mut State| s.forward()),
-    );
-    let breadcrumb = tab
-        .and_then(|tab| tab.point().file.as_ref())
-        .map(|path| path.display())
-        .unwrap_or_else(|| "Choose a file".to_owned());
-    header = header.child(
-        text(breadcrumb)
-            .font(ui_font(state))
-            .color(p.text)
-            .truncate()
-            .grow(1.0),
-    );
-    header = header.child(segment(
-        state,
-        p,
-        "Diff",
-        mode == SourceMode::Diff,
-        |s: &mut State| s.set_mode(SourceMode::Diff),
-    ));
-    header = header.child(segment(
-        state,
-        p,
-        "File",
-        mode == SourceMode::File,
-        |s: &mut State| s.set_mode(SourceMode::File),
-    ));
-    header = header.child(
-        text("⤢")
-            .font(ui_font(state))
-            .color(if state.layout.focus {
-                p.accent
-            } else {
-                p.muted
-            })
-            .on_press(|s: &mut State| s.toggle_focus()),
-    );
+    let path = state
+        .active_view()
+        .and_then(|v| v.file.as_ref())
+        .and_then(|file| {
+            file.versions
+                .new_path
+                .as_ref()
+                .or(file.versions.old_path.as_ref())
+        });
+    let mut header = header_row("content-header", p)
+        .gap(2.)
+        .child(
+            tool("nav-back", "Back", &g::CHEVRON_LEFT, p)
+                .opacity(if can_back { 1. } else { 0.35 })
+                .on_press(|s: &mut State| s.back()),
+        )
+        .child(
+            tool("nav-forward", "Forward", &g::CHEVRON_RIGHT, p)
+                .opacity(if can_forward { 1. } else { 0.35 })
+                .on_press(|s: &mut State| s.forward()),
+        );
+    let mut crumb = row().grow(1.).min_w(0.).center_y().px(4.);
+    if let Some(path) = path {
+        crumb = crumb.help(path.display());
+        if let Some(parent) = path.parent() {
+            crumb = crumb.child(
+                text(format!("{parent}/"))
+                    .font(ui_font(state))
+                    .color(p.muted)
+                    .truncate()
+                    .shrink()
+                    .min_w(0.),
+            );
+        }
+        crumb = crumb.child(
+            text(path.name_display())
+                .font(strong(state))
+                .color(p.text)
+                .truncate()
+                .shrink()
+                .min_w(0.),
+        );
+    } else {
+        crumb = crumb.child(text("Overview").font(strong(state)).color(p.text));
+    }
+    let modes = row()
+        .padding(2.)
+        .radius(7.)
+        .fill(p.muted.alpha(0.09))
+        .child(segment(state, p, "Diff", mode == SourceMode::Diff, |s| {
+            s.set_mode(SourceMode::Diff)
+        }))
+        .child(segment(state, p, "File", mode == SourceMode::File, |s| {
+            s.set_mode(SourceMode::File)
+        }));
+    let expand = if state.layout.focus {
+        action_button("toggle-focus", "Restore panes", p, |s| s.toggle_focus()).fill(p.selection)
+    } else {
+        tool("toggle-focus", "Expand content", &g::FIT, p)
+            .on_press(|s: &mut State| s.toggle_focus())
+    };
+    header = header.child(crumb);
+    if state.viewer_layout().0.content >= 550. {
+        header = header.child(
+            tool("find-content", "Find in content", &g::SEARCH, p).on_press(|s: &mut State| {
+                if s.find.open {
+                    s.close_find()
+                } else {
+                    s.open_find()
+                }
+            }),
+        );
+    }
+    header = header.child(modes).child(expand);
     pane = pane.child(header);
     if state.find.open {
         pane = pane.child(find_bar(state, p));
@@ -838,7 +1060,7 @@ fn content_body(state: &State, p: &Palette, mode: SourceMode) -> El {
         );
     }
     let Some(view) = state.active_view() else {
-        return empty_hint(state, p, "Open a file", "Pick a file in Files or Changes.");
+        return empty_hint(state, p, "Loading…", "Reading the repository");
     };
     if mode == SourceMode::File && view.file.is_none() {
         return empty_hint(
@@ -853,8 +1075,12 @@ fn content_body(state: &State, p: &Palette, mode: SourceMode) -> El {
             return empty_hint(
                 state,
                 p,
-                "No file selected",
-                "Choose a change in Changes or a file in Files.",
+                if view.changes.changes.is_empty() {
+                    "No changes"
+                } else {
+                    "No preview available"
+                },
+                "Select a file to read its contents.",
             );
         }
         return diff_panel(state, p);
@@ -946,6 +1172,7 @@ fn diff_panel(state: &State, p: &Palette) -> El {
     }
     panel.child(
         rune_kit::diff::DiffView::new(|s: &State| &s.diff, |s: &mut State| &mut s.diff)
+            .header_height(if state.diff.only().is_some() { 0. } else { 36. })
             .key("diff-view")
             .focusable(true)
             .scroll_bar(true)
@@ -1058,11 +1285,7 @@ fn image_scale(state: &State, compare: bool, pair: &ImagePair) -> f32 {
         .map(|size| size[1])
         .fold(0.0_f32, f32::max)
         .max(1.0);
-    let content = state
-        .layout
-        .widths(state.window_width.max(700.0))
-        .content
-        .max(360.0);
+    let content = state.viewer_layout().0.content;
     let available = if compare {
         (content - 72.0) / 2.0
     } else {
@@ -1149,33 +1372,17 @@ fn changes_pane(state: &State, p: &Palette) -> El {
             )
         })
         .unwrap_or((0, 0, 0));
-    pane = pane.child(pane_header(
-        state,
-        p,
-        "Changes",
-        format!("{count}"),
-        Pane::Changes,
-    ));
-    let mut summary = row()
-        .key("changes-summary")
-        .w_full()
-        .h(SUBROW)
-        .px(10.0)
-        .gap(8.0)
-        .center_y();
-    summary = summary.child(
-        text(format!("+{additions}"))
-            .font(small(state))
-            .color(p.addition),
-    );
-    summary = summary.child(
-        text(format!("−{deletions}"))
-            .font(small(state))
-            .color(p.deletion),
-    );
-    pane = pane.child(summary);
     let changes = state.change_items();
-    let p2 = *p;
+    pane = pane.child(pane_header(state, p, "Changes", count, Pane::Changes));
+    if count > 0
+        && changes
+            .iter()
+            .filter(|r| matches!(r, crate::app::ChangeItem::Group { .. }))
+            .count()
+            > 1
+    {
+        pane = pane.child(group_row(state, p, "Total", additions, deletions));
+    }
     let mut list = col()
         .key("changes-list")
         .w_full()
@@ -1183,15 +1390,10 @@ fn changes_pane(state: &State, p: &Palette) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default());
     if changes.is_empty() {
-        list = list.child(empty_hint(
-            state,
-            p,
-            "No changes",
-            "This comparison has none.",
-        ));
+        list = list.child(empty_hint(state, p, "No changes", "No files differ."));
     } else {
         let count = changes.len();
-        let p3 = p2;
+        let palette = *p;
         list = list.child(
             col()
                 .key("changes-rows")
@@ -1199,19 +1401,54 @@ fn changes_pane(state: &State, p: &Palette) -> El {
                 .growth(rune::GrowthSpec::default())
                 .virtual_rows(
                     count,
-                    TREE_ROW + 4.0,
+                    30.0,
                     |_: &State, i| format!("change-row-{i}").into(),
-                    move |state: &State, i| match state.change_items().get(i) {
+                    move |state: &State, i| match changes.get(i) {
                         Some(crate::app::ChangeItem::Group {
                             label,
                             additions,
                             deletions,
-                        }) => group_row(state, &p3, label, *additions, *deletions),
+                        }) => group_row(state, &palette, label, *additions, *deletions),
+                        Some(crate::app::ChangeItem::Folder {
+                            key,
+                            folded,
+                            unread,
+                        }) => {
+                            let key = key.clone();
+                            row()
+                                .key(format!("folder-{}-{}", key.1, key.2))
+                                .w_full()
+                                .h(30.)
+                                .px(9.)
+                                .gap(5.)
+                                .center_y()
+                                .focusable(true)
+                                .role("treeitem")
+                                .label(key.2.display())
+                                .help(key.2.display())
+                                .hover_fill(palette.muted.alpha(0.07))
+                                .child(folder_symbol(!folded, &palette))
+                                .child(
+                                    text(key.2.display())
+                                        .font(if *unread {
+                                            strong(state)
+                                        } else {
+                                            ui_font(state)
+                                        })
+                                        .color(palette.text)
+                                        .truncate()
+                                        .grow(1.),
+                                )
+                                .on_press(move |s: &mut State| {
+                                    if !s.folded_changes.remove(&key) {
+                                        s.folded_changes.insert(key.clone());
+                                    }
+                                })
+                        }
                         Some(crate::app::ChangeItem::Change(index)) => state
-                            .file_changed_list()
-                            .get(*index)
-                            .cloned()
-                            .map(|change| change_row(state, &p3, *index, &change))
+                            .active_view()
+                            .and_then(|v| v.changes.changes.get(*index))
+                            .map(|change| change_row(state, &palette, *index, change))
                             .unwrap_or_else(el),
                         None => el(),
                     },
@@ -1222,21 +1459,10 @@ fn changes_pane(state: &State, p: &Palette) -> El {
     pane
 }
 
-fn group_row(state: &State, p: &Palette, label: &str, additions: u32, deletions: u32) -> El {
+fn stats(state: &State, p: &Palette, additions: u32, deletions: u32) -> El {
     row()
-        .key(format!("change-group-{label}"))
-        .w_full()
-        .h(TREE_ROW + 6.0)
-        .px(8.0)
-        .gap(8.0)
+        .gap(6.)
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], p.border)
-        .child(
-            text(label.to_owned())
-                .font(strong(state))
-                .color(p.text)
-                .grow(1.0),
-        )
         .child(
             text(format!("+{additions}"))
                 .font(small(state))
@@ -1247,6 +1473,23 @@ fn group_row(state: &State, p: &Palette, label: &str, additions: u32, deletions:
                 .font(small(state))
                 .color(p.deletion),
         )
+}
+
+fn group_row(state: &State, p: &Palette, label: &str, additions: u32, deletions: u32) -> El {
+    row()
+        .key(format!("change-group-{label}"))
+        .w_full()
+        .h(30.)
+        .px(12.)
+        .center_y()
+        .fill(p.muted.alpha(0.04))
+        .child(
+            text(label.to_owned())
+                .font(TextStyle::new(12., 600.))
+                .color(p.muted)
+                .grow(1.),
+        )
+        .child(stats(state, p, additions, deletions))
 }
 
 fn change_row(state: &State, p: &Palette, index: usize, change: &gitto_core::FileChange) -> El {
@@ -1266,64 +1509,70 @@ fn change_row(state: &State, p: &Palette, index: usize, change: &gitto_core::Fil
     let mut item = row()
         .key(format!("change-{index}"))
         .w_full()
-        .h(TREE_ROW + 4.0)
+        .h(30.0)
         .px(8.0)
         .gap(6.0)
         .center_y()
         .focusable(true)
         .role("row")
         .label(format!("{name}, {}", change_status_label(change)))
-        .on_press(move |s: &mut State| s.select_change(index));
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            s.select_change(index);
+            if let Some(path) = s
+                .tabs
+                .active_tab()
+                .and_then(|tab| tab.point().file.as_ref())
+            {
+                tx.scroll_center_unless_visible_in_instant("tree-list", format!("tree-{path}"));
+            }
+        });
     if selected {
         item = item.fill(p.selection);
-    } else if current {
+    } else if current && state.active_selection().is_none() {
         // The file the whole diff is scrolled to (`ui.md`, "ペイン間の同期").
         item = item.fill(p.accent.alpha(0.10));
     }
-    item = item.child(
-        text(match change.stage_check {
-            Some(true) => "☑",
-            Some(false) => "☐",
-            None => " ",
-        })
-        .font(ui_font(state))
-        .color(p.muted)
-        .w(16.0),
-    );
-    item = item.child(
-        text(change_status_glyph(change))
-            .font(small(state))
-            .color(p.muted)
-            .w(12.0),
-    );
-    item = item.child(
-        text(name)
-            .font(if read { ui_font(state) } else { strong(state) })
-            .color(p.text)
-            .truncate()
-            .grow(1.0),
-    );
-    item = item.child(
-        text(format!("+{}", change.additions))
-            .font(small(state))
-            .color(p.addition),
-    );
-    item = item.child(
-        text(format!("−{}", change.deletions))
-            .font(small(state))
-            .color(p.deletion),
-    );
-    item
-}
-
-fn change_status_glyph(change: &gitto_core::FileChange) -> &'static str {
-    match change.status {
-        gitto_core::ChangeStatus::Added | gitto_core::ChangeStatus::Untracked => "+",
-        gitto_core::ChangeStatus::Deleted => "−",
-        gitto_core::ChangeStatus::Renamed => "→",
-        gitto_core::ChangeStatus::Conflicted => "!",
-        _ => "◇",
+    if let Some(path) = change.new_path.as_ref().or(change.old_path.as_ref()) {
+        if !selected {
+            item = item.hover_fill(p.muted.alpha(0.07));
+        }
+        if path.depth() > 1 {
+            item = item
+                .pl(24.)
+                .child(el().absolute(15., 0.).w(1.).h(30.).fill(p.border));
+        }
     }
+    if let Some(staged) = change.stage_check {
+        let mut check = row()
+            .size(13., 13.)
+            .radius(3.)
+            .center()
+            .border_sides([1.; 4], p.muted);
+        if staged {
+            check = check
+                .fill(p.accent)
+                .child(icon(&g::CHECK_SMALL, 12.).color(p.code));
+        }
+        item = item.child(check);
+    }
+    item.child(file_symbol(&name, p))
+        .child(
+            text(name)
+                .help_when_truncated(
+                    change
+                        .new_path
+                        .as_ref()
+                        .or(change.old_path.as_ref())
+                        .map(|p| p.display())
+                        .unwrap_or_default(),
+                )
+                .font(if read { ui_font(state) } else { strong(state) })
+                .color(p.text)
+                .truncate()
+                .min_w(0.)
+                .grow(1.),
+        )
+        .child(stats(state, p, change.additions, change.deletions))
 }
 
 fn change_status_label(change: &gitto_core::FileChange) -> &'static str {
@@ -1341,13 +1590,8 @@ fn commits_pane(state: &State, p: &Palette) -> El {
         .h_full()
         .fill(p.side);
     let commits = state.commits();
-    pane = pane.child(pane_header(
-        state,
-        p,
-        "Commits",
-        format!("{}", commits.len()),
-        Pane::Commits,
-    ));
+    let header = pane_header(state, p, "Commits", commits.len(), Pane::Commits);
+    pane = pane.child(header);
     let mut toolbar = row()
         .key("commits-toolbar")
         .w_full()
@@ -1360,6 +1604,7 @@ fn commits_pane(state: &State, p: &Palette) -> El {
             .key("commit-filter")
             .label("Filter commits")
             .placeholder("Filter commits", p.muted)
+            .pt(7.)
             .color(p.text)
             .grow(1.0)
             .h(SUBROW - 8.0)
@@ -1396,24 +1641,46 @@ fn commits_pane(state: &State, p: &Palette) -> El {
     );
     pane = pane.child(toolbar);
     let query = state.commit_filter.text.to_lowercase();
-    let filtered: Vec<CommitRow> = std::iter::once(CommitRow {
-        oid: None,
-        summary: "Working Tree".to_owned(),
-        author: String::new(),
-        time: 0,
-    })
-    .chain(commits.iter().map(|commit| CommitRow {
-        oid: Some(commit.id.to_hex()),
-        summary: commit.summary.clone(),
-        author: commit.author_name.clone(),
-        time: commit.authored_at,
-    }))
-    .filter(|row| {
-        query.is_empty()
-            || row.summary.to_lowercase().contains(&query)
-            || row.author.to_lowercase().contains(&query)
-    })
-    .collect();
+    let working = matches!(
+        state.tabs.active_tab().map(|tab| &tab.point().request),
+        Some(ViewRequest::WorkingTree)
+    );
+    pane = pane.child(
+        row()
+            .key("back-to-work")
+            .w_full()
+            .h(34.)
+            .px(12.)
+            .gap(8.)
+            .center_y()
+            .focusable(true)
+            .role("button")
+            .label("Working Tree")
+            .checked(working)
+            .fill(if working {
+                p.selection
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover_fill(p.muted.alpha(0.08))
+            .on_press(|s: &mut State| s.select_commit(None))
+            .child(icon(&g::FOLDER_OPEN, 16.).color(if working { p.accent } else { p.muted }))
+            .child(text("Working Tree").font(strong(state)).color(p.text)),
+    );
+    let filtered: Vec<CommitRow> = commits
+        .iter()
+        .map(|commit| CommitRow {
+            oid: commit.id.to_hex(),
+            summary: commit.summary.clone(),
+            author: commit.author_name.clone(),
+            time: commit.authored_at,
+        })
+        .filter(|row| {
+            query.is_empty()
+                || row.summary.to_lowercase().contains(&query)
+                || row.author.to_lowercase().contains(&query)
+        })
+        .collect();
     let p2 = *p;
     let selected_commit = state
         .tabs
@@ -1436,7 +1703,7 @@ fn commits_pane(state: &State, p: &Palette) -> El {
             .growth(rune::GrowthSpec::default())
             .virtual_rows(
                 filtered.len(),
-                58.0,
+                74.0,
                 move |_: &State, i| format!("commit-row-{i}").into(),
                 move |state: &State, i| {
                     let Some(CommitRow {
@@ -1448,54 +1715,74 @@ fn commits_pane(state: &State, p: &Palette) -> El {
                     else {
                         return el();
                     };
-                    let selected = match (&oid, &selected_commit) {
-                        (Some(oid), Some(selected)) => oid == selected,
-                        (None, None) => true,
-                        _ => false,
-                    };
-                    let oid_for_press = oid.clone();
-                    let mut item = row()
+                    let selected = selected_commit.as_ref() == Some(&oid);
+                    let meta = format!("{}   {}   {}", &oid[..8], author, relative_time(time));
+                    let marker = el()
+                        .size(7., 7.)
+                        .radius(4.)
+                        .border_sides(
+                            [1.; 4],
+                            if selected {
+                                p2.accent
+                            } else {
+                                p2.muted.alpha(0.6)
+                            },
+                        )
+                        .fill(if selected {
+                            p2.accent
+                        } else {
+                            Color::TRANSPARENT
+                        });
+                    row()
                         .key(format!("commit-{i}"))
                         .w_full()
-                        .h(58.0)
-                        .px(10.0)
-                        .gap(8.0)
+                        .h(74.)
+                        .px(12.)
+                        .gap(9.)
                         .center_y()
                         .focusable(true)
                         .role("row")
                         .label(summary.clone())
-                        .on_press(move |s: &mut State| {
-                            s.select_commit_index(oid_for_press.as_deref())
-                        });
-                    if selected {
-                        item = item.fill(p2.selection);
-                    }
-                    item = item.child(text("●").font(small(state)).color(if selected {
-                        p2.accent
-                    } else {
-                        p2.muted
-                    }));
-                    let mut column = col().grow(1.0).gap(2.0).child(
-                        text(summary)
-                            .font(ui_font(state))
-                            .color(p2.text)
-                            .max_lines(2)
-                            .truncate(),
-                    );
-                    if let Some(oid) = oid {
-                        column = column.child(
-                            text(format!(
-                                "{} · {} · {}",
-                                &oid[..oid.len().min(8)],
-                                author,
-                                relative_time(time)
-                            ))
-                            .font(small(state))
-                            .color(p2.muted)
-                            .truncate(),
-                        );
-                    }
-                    item.child(column)
+                        .help(format!(
+                            "{}\n{} · {}",
+                            summary,
+                            author,
+                            crate::app::format_time(time)
+                        ))
+                        .fill(if selected {
+                            p2.selection
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .hover_fill(p2.muted.alpha(0.07))
+                        .on_press(move |s: &mut State| s.select_commit_index(Some(&oid)))
+                        .child(marker)
+                        .child(
+                            col()
+                                .grow(1.)
+                                .shrink()
+                                .min_w(0.)
+                                .gap(5.)
+                                .child(
+                                    text(summary)
+                                        .font(if selected {
+                                            strong(state)
+                                        } else {
+                                            ui_font(state)
+                                        })
+                                        .color(p2.text)
+                                        .w_full()
+                                        .wrap()
+                                        .max_lines(2),
+                                )
+                                .child(
+                                    text(meta)
+                                        .font(small(state))
+                                        .color(p2.muted)
+                                        .w_full()
+                                        .truncate(),
+                                ),
+                        )
                 },
             ),
     );
@@ -1503,10 +1790,10 @@ fn commits_pane(state: &State, p: &Palette) -> El {
     pane
 }
 
-/// One row of the Commits pane; no `oid` is the Working Tree row.
+/// One matching commit.
 #[derive(Clone)]
 struct CommitRow {
-    oid: Option<String>,
+    oid: String,
     summary: String,
     author: String,
     time: i64,
@@ -1544,21 +1831,18 @@ fn status_bar(state: &State, p: &Palette) -> El {
     let name = state
         .tabs
         .active_tab()
-        .map(|tab| tab.title.clone())
+        .map(|tab| tab.worktree.display().to_string())
         .unwrap_or_else(|| "gitto".to_owned());
     bar = bar.child(
-        text(format!("{name} › {}", state.comparison_label()))
+        text(name.clone())
+            .help_when_truncated(name)
             .font(small(state))
-            .color(p.text)
-            .truncate(),
+            .color(p.muted)
+            .truncate()
+            .min_w(0.)
+            .shrink()
+            .grow(1.),
     );
-    let files = state.file_changed_list().len();
-    bar = bar.child(
-        text(format!("{files} files"))
-            .font(small(state))
-            .color(p.muted),
-    );
-    bar = bar.child(el().grow(1.0));
     if let Some(failure) = &state.status.failure {
         bar = bar.child(
             text(failure.clone())
@@ -1578,11 +1862,70 @@ fn status_bar(state: &State, p: &Palette) -> El {
                 .max_w(360.0),
         );
     }
-    if let Some(tab) = state.tabs.active_tab()
-        && tab.rechecking
-    {
-        bar = bar.child(text("Re-reading").font(small(state)).color(p.accent));
+    let Some(tab) = state.tabs.active_tab() else {
+        return bar;
+    };
+    if tab.point().mode == SourceMode::Diff {
+        let split = state.settings.diff_layout == DiffLayout::Split;
+        bar = bar.child(
+            row()
+                .key("diff-layout")
+                .h_full()
+                .center_y()
+                .px(6.)
+                .gap(4.)
+                .hover_fill(p.selection)
+                .role("button")
+                .focusable(true)
+                .label("Switch diff layout")
+                .help(if split {
+                    "Switch to unified diff"
+                } else {
+                    "Switch to split diff"
+                })
+                .on_press(move |s: &mut State| {
+                    s.settings.diff_layout = if split {
+                        DiffLayout::Unified
+                    } else {
+                        DiffLayout::Split
+                    };
+                    s.save_settings();
+                })
+                .child(
+                    text(if split { "Split" } else { "Unified" })
+                        .font(small(state))
+                        .color(p.text),
+                )
+                .child(icon(&g::CHEVRONS_RIGHT, 12.).color(p.muted)),
+        );
     }
+    bar = bar.child(
+        row()
+            .key("wrap-lines")
+            .h_full()
+            .center_y()
+            .px(6.)
+            .hover_fill(p.selection)
+            .focusable(true)
+            .role("button")
+            .label("Wrap lines")
+            .checked(state.settings.wrap)
+            .help("Toggle line wrapping")
+            .on_press(|s: &mut State| s.toggle_wrap())
+            .child(
+                text(if state.settings.wrap {
+                    "Wrap on"
+                } else {
+                    "Wrap off"
+                })
+                .font(small(state))
+                .color(if state.settings.wrap {
+                    p.accent
+                } else {
+                    p.text
+                }),
+            ),
+    );
     let line = state.active_view_line();
     bar = bar.child(text(format!("Ln {line}")).font(small(state)).color(p.muted));
     bar = bar.child(text("UTF-8").font(small(state)).color(p.muted));
@@ -1705,13 +2048,17 @@ fn new_tab_panel(state: &State, p: &Palette, query: &rune::TextEdit) -> El {
         .key("new-tab-list")
         .w_full()
         .gap(2.0)
-        .max_h(320.0)
+        .max_h(218.0)
         .scroll(ScrollSpec::default());
     if entries.is_empty() {
         list = list.child(
-            text("No registered repositories.")
-                .font(small(state))
-                .color(p.muted),
+            text(if query_text.is_empty() {
+                "Open a folder to add your first repository."
+            } else {
+                "No matching repositories."
+            })
+            .font(small(state))
+            .color(p.muted),
         );
     }
     for (id, name, worktree, pinned) in entries {
@@ -1728,25 +2075,18 @@ fn new_tab_panel(state: &State, p: &Palette, query: &rune::TextEdit) -> El {
             .label(name.clone())
             .hover_fill(p.selection)
             .on_press(move |s: &mut State| s.open_registration(id));
-        item = item.child(
-            text(if pinned { "◆" } else { "○" })
-                .font(small(state))
-                .color(p.muted),
-        );
-        item = item.child(text(name).font(ui_font(state)).color(p.text).truncate());
-        item = item.child(
-            text(worktree.display().to_string())
-                .font(small(state))
-                .color(p.muted)
-                .truncate()
-                .grow(1.0),
-        );
-        item = item.child(
-            text("✕")
-                .font(small(state))
-                .color(p.muted)
-                .on_press(move |s: &mut State| s.unregister(id)),
-        );
+        item = item
+            .child(icon(if pinned { &g::STAR_FILLED } else { &g::FOLDER }, 16.).color(p.accent));
+        item = item
+            .child(text(name).font(strong(state)).color(p.text).truncate())
+            .child(
+                text(worktree.display().to_string())
+                    .font(small(state))
+                    .color(p.muted)
+                    .truncate()
+                    .min_w(0.)
+                    .grow(1.),
+            );
         list = list.child(item);
     }
     panel = panel.child(list);
@@ -1756,13 +2096,15 @@ fn new_tab_panel(state: &State, p: &Palette, query: &rune::TextEdit) -> El {
             .w_full()
             .gap(8.0)
             .justify_end()
+            .child(action_button("new-tab-close", "Cancel", p, |s| {
+                s.close_overlay()
+            }))
             .child(
-                text_button("add-repository", "Add Repository…", p)
-                    .on_press(|s: &mut State| s.want_folder_pick = true),
-            )
-            .child(
-                text_button("new-tab-close", "Close", p)
-                    .on_press(|s: &mut State| s.close_overlay()),
+                action_button("add-repository", "Open Repository…", p, |s| {
+                    s.close_overlay();
+                    s.want_folder_pick = true;
+                })
+                .fill(p.selection),
             ),
     );
     panel
@@ -2090,7 +2432,10 @@ fn search_panel(state: &State, p: &Palette) -> El {
                 .role("button")
                 .label(format!("{}:{line}", path.display()))
                 .hover_fill(p.selection)
-                .on_press(move |s: &mut State| s.open_search_hit(path.clone(), line));
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    s.open_search_hit(path.clone(), line);
+                    tx.scroll_center_unless_visible_in_instant("tree-list", format!("tree-{path}"));
+                });
             item = item
                 .child(
                     text(format!("{}:{line}", hit.path.display()))
@@ -2223,39 +2568,6 @@ fn settings_panel(state: &State, p: &Palette) -> El {
                     |s| {
                         s.settings.tabs_hidden = !s.settings.tabs_hidden;
                         s.save_settings();
-                    },
-                ))
-                .child(wide_button(
-                    state,
-                    p,
-                    "Show/hide panes",
-                    "Show Files",
-                    !state.layout.visibility.files,
-                    |s| {
-                        s.layout.visibility.files = !s.layout.visibility.files;
-                        s.update_layout();
-                    },
-                ))
-                .child(wide_button(
-                    state,
-                    p,
-                    "",
-                    "Show Changes",
-                    !state.layout.visibility.changes,
-                    |s| {
-                        s.layout.visibility.changes = !s.layout.visibility.changes;
-                        s.update_layout();
-                    },
-                ))
-                .child(wide_button(
-                    state,
-                    p,
-                    "",
-                    "Show Commits",
-                    !state.layout.visibility.commits,
-                    |s| {
-                        s.layout.visibility.commits = !s.layout.visibility.commits;
-                        s.update_layout();
                     },
                 ));
         }
@@ -2416,8 +2728,8 @@ fn settings_panel(state: &State, p: &Palette) -> El {
     }
     col()
         .key("settings")
-        .w(760.0)
-        .h(480.0)
+        .w(680.0)
+        .h(346.0)
         .gap(12.0)
         .child(
             row()
@@ -2837,6 +3149,151 @@ mod headless {
             );
         }
         state
+    }
+
+    #[test]
+    fn selecting_a_nested_change_reveals_it_in_the_file_tree() {
+        let (mut state, id, dir) = loaded_state(false, false);
+        std::fs::create_dir_all(dir.path().join("src/ui")).unwrap();
+        std::fs::write(dir.path().join("src/ui/list.rs"), "fn list() {}").unwrap();
+        let data = crate::load::load_view(
+            1,
+            dir.path().to_owned(),
+            ViewRequest::WorkingTree,
+            None,
+            vec![],
+            gitto_core::ReadLimits::default(),
+        )
+        .unwrap();
+        let index = data
+            .changes
+            .changes
+            .iter()
+            .position(|c| c.new_path.as_ref().unwrap().display() == "src/ui/list.rs")
+            .unwrap();
+        state.views.get_mut(&id).unwrap().view = Some(data);
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (1200., 800.),
+            Env {
+                system_dark: false,
+                scale: 1.,
+            },
+        );
+        rt.frame(0.);
+        assert_eq!(rt.state.tree_rows()[0].name, "src");
+        let row = rt
+            .state
+            .change_items()
+            .iter()
+            .position(|item| matches!(item,crate::app::ChangeItem::Change(i) if *i==index))
+            .unwrap();
+        let (x, y) = rt.find(&format!("change-row-{row}")).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.02);
+        let rows = rt.state.tree_rows();
+        assert_eq!(rows[2].name, "list.rs");
+        assert_eq!(rows[2].depth, 2);
+        let (x, y) = rt.find("tree-src/ui/list.rs").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.04);
+        assert_eq!(
+            rt.state.tabs.active_tab().unwrap().point().mode,
+            SourceMode::File
+        );
+        let (x, y) = rt.find(&format!("change-row-{row}")).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.06);
+        assert_eq!(
+            rt.state.tabs.active_tab().unwrap().point().mode,
+            SourceMode::Diff
+        );
+    }
+
+    #[test]
+    fn each_pane_owns_its_controls_and_its_restore_handle() {
+        let mut rt = Runtime::new(
+            state_with_tabs(),
+            view,
+            (1470., 800.),
+            Env {
+                system_dark: false,
+                scale: 1.,
+            },
+        );
+        rt.frame(0.);
+        for (key, pane) in [
+            ("toggle-files", "files-pane"),
+            ("toggle-changes", "changes-pane"),
+            ("toggle-commits", "commits-pane"),
+            ("toggle-focus", "content-pane"),
+        ] {
+            let (bounds, _) = rt.presented(pane).unwrap();
+            let (x, y) = rt.find(key).unwrap();
+            assert!(
+                x >= bounds[0]
+                    && x <= bounds[0] + bounds[2]
+                    && y >= bounds[1]
+                    && y < bounds[1] + HEADER,
+                "{key} should be in the {pane} header"
+            );
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.02);
+            if key != "toggle-focus" {
+                assert!(rt.find(pane).is_none());
+            }
+            let (x, y) = rt.find(key).expect("the same pane can be restored");
+            assert!(y >= TITLEBAR);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.04);
+            assert!(rt.find(pane).is_some());
+        }
+    }
+
+    #[test]
+    fn collapsed_panes_and_hidden_tabs_can_be_restored_in_place() {
+        let mut state = state_with_tabs();
+        state.settings.tabs_hidden = true;
+        state.layout.visibility.changes = false;
+        state.layout.visibility.commits = false;
+        state.window_width = 930.0;
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (930.0, 800.0),
+            Env {
+                system_dark: false,
+                scale: 2.0,
+            },
+        );
+        rt.frame(0.0);
+        assert!(rt.find("settings").is_some());
+        for key in [
+            "tab-menu",
+            "toggle-changes",
+            "toggle-commits",
+            "toggle-files",
+            "toggle-files",
+            "toggle-focus",
+            "toggle-focus",
+        ] {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+            assert!(x > 0.0 && x < 930.0);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.find("titlebar").is_some());
+        assert!(rt.find("files-pane").is_some());
+        let (cx, cy) = rt.find("changes-pane").unwrap();
+        let (hx, hy) = rt.find("commits-pane").unwrap();
+        assert!((cx - hx).abs() < 1.0 && cy < hy && hx < 930.0);
     }
 
     #[test]
