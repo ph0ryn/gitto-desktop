@@ -463,7 +463,7 @@ fn secondary_click_on_a_tree_row_copies_its_relative_and_absolute_path() {
     assert!(rt.state.tree_context.is_none(), "choosing closes the menu");
     settle(&mut rt);
     assert!(
-        rt.find("tree-context-target").is_none(),
+        wash_alpha(&rt, "tree-context-target") < 0.01,
         "closing the menu hands the row back to plain hover"
     );
 
@@ -608,7 +608,7 @@ fn secondary_click_on_a_commit_row_copies_its_full_sha() {
         rt.frame(1.0 / 60.0);
     }
     assert!(
-        rt.find("commit-context-target").is_none(),
+        wash_alpha(&rt, "commit-context-target") < 0.01,
         "closing the menu hands the row back to plain hover"
     );
     assert!(
@@ -2362,6 +2362,139 @@ fn assert_wash_covers(rt: &Runtime<State>, wash: &str, row: &str) {
     }
 }
 
+/// The fill alpha of the wash element `key` (0 when it carries no fill).
+fn wash_alpha(rt: &Runtime<State>, key: &str) -> f32 {
+    rt.elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .map_or(0., |e| e.fill.a)
+}
+
+/// `(path, rect, target, exiting)` for every element under `subtree` whose
+/// text is exactly `text`, in `elements()` order.
+fn text_snapshots(
+    rt: &Runtime<State>,
+    subtree: &str,
+    text: &str,
+) -> Vec<(String, [f32; 4], [f32; 4], bool)> {
+    rt.elements()
+        .iter()
+        .filter(|e| e.path.contains(subtree) && e.text.as_deref() == Some(text))
+        .map(|e| (e.path.clone(), e.rect, e.target, e.exiting))
+        .collect()
+}
+
+/// Assert the row subtree's `text` element is settled in the very first
+/// frame after the menu opens: one copy, same path as `before`, presented
+/// rect on its target (no exiting ghost, no mid-flight rect).
+fn assert_content_settled(
+    rt: &Runtime<State>,
+    subtree: &str,
+    text: &str,
+    before: &[(String, [f32; 4], [f32; 4], bool)],
+) {
+    let after = text_snapshots(rt, subtree, text);
+    assert_eq!(
+        after.len(),
+        before.len(),
+        "one {text:?} element under {subtree} (no ghost copy): {after:?}"
+    );
+    for ((path, rect, target, exiting), (before_path, _, _, _)) in after.iter().zip(before.iter()) {
+        assert_eq!(
+            path, before_path,
+            "opening the menu must not rematch {text:?} to a new node"
+        );
+        assert!(!exiting, "{text:?} is exiting: {path}");
+        for edge in 0..4 {
+            assert!(
+                (rect[edge] - target[edge]).abs() <= 0.01,
+                "{text:?} rect {rect:?} is not on its target {target:?} in the first frame"
+            );
+        }
+    }
+}
+
+#[test]
+fn opening_a_tree_rows_context_menu_does_not_remount_its_content() {
+    let (state, _id, _dir) = loaded_state(false, false);
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200., 800.),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    for _ in 0..20 {
+        rt.frame(1. / 60.);
+    }
+    let before = text_snapshots(&rt, "tree-a.txt/", "a.txt");
+    assert_eq!(before.len(), 1, "the a.txt label draws once: {before:?}");
+    let (x, y) = rt.find("tree-a.txt").expect("tree row");
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert_content_settled(&rt, "tree-a.txt/", "a.txt", &before);
+    assert_wash_covers(&rt, "tree-context-target", "tree-a.txt");
+    assert!(wash_alpha(&rt, "tree-context-target") > 0., "wash paints");
+    // Closing hands the row back: the wash stops painting at once.
+    rt.pointer_down(8.0, 792.0);
+    rt.pointer_up(8.0, 792.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        wash_alpha(&rt, "tree-context-target") < 0.01,
+        "closing the menu fades the wash out"
+    );
+}
+
+#[test]
+fn opening_a_commit_rows_context_menu_does_not_remount_its_content() {
+    let (mut state, id, dir) = loaded_state(false, false);
+    let page = gitto_core::Repository::discover(dir.path())
+        .unwrap()
+        .history(
+            &gitto_core::HistoryRequest::default(),
+            &gitto_core::ReadOptions::default(),
+        )
+        .unwrap();
+    state.history.insert(id, page);
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200., 800.),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    for _ in 0..20 {
+        rt.frame(1. / 60.);
+    }
+    let before = text_snapshots(&rt, "/commit-row-0/", "first");
+    assert_eq!(before.len(), 1, "the commit summary draws once: {before:?}");
+    let (x, y) = rt.find("commit-row-0").expect("commit row");
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert_content_settled(&rt, "/commit-row-0/", "first", &before);
+    assert_wash_covers(&rt, "commit-context-target", "commit-row-0");
+    assert!(wash_alpha(&rt, "commit-context-target") > 0., "wash paints");
+    rt.pointer_down(8.0, 792.0);
+    rt.pointer_up(8.0, 792.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        wash_alpha(&rt, "commit-context-target") < 0.01,
+        "closing the menu fades the wash out"
+    );
+}
+
 #[test]
 fn every_overlay_closes_on_an_outside_click_and_swallows_the_press_underneath() {
     fn confirm_worktree(state: &mut State) {
@@ -2645,7 +2778,7 @@ fn the_tab_context_menu_closes_on_an_outside_click_without_selecting() {
         "an outside press dismisses the context menu"
     );
     assert!(
-        rt.find("pin-context-target").is_none(),
+        wash_alpha(&rt, "pin-context-target") < 0.01,
         "closing the menu hands the tab back to plain hover"
     );
     assert_eq!(

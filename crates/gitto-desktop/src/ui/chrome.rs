@@ -159,11 +159,9 @@ pub(super) fn titlebar(state: &State, p: &Palette, left_width: Option<f32>) -> E
                             .on_secondary_press(move |s: &mut State, press, _| {
                                 s.tab_context = Some((id, press))
                             });
-                        if targeted {
-                            slot.child(context_target_wash("pin-context-target", p, 15.))
-                        } else {
-                            slot
-                        }
+                        // Always appended; `targeted` only toggles its
+                        // fill (see `context_target_wash`).
+                        slot.child(context_target_wash("pin-context-target", p, 15., targeted))
                     })
             }))
             .build(&kit);

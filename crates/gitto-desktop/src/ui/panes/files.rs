@@ -150,9 +150,14 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow) -> El {
                 s.select_path(path.clone());
             }
         });
-    if is_target {
-        item = item.child(context_target_wash("tree-context-target", p, 10.));
-    }
+    // Always mounted; `is_target` only toggles its fill (see
+    // `context_target_wash` for why inserting it on the press flashes).
+    item = item.child(context_target_wash(
+        "tree-context-target",
+        p,
+        10.,
+        is_target,
+    ));
     let selected = state
         .active_selection()
         .map(|selection| match selection {

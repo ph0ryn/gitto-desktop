@@ -31,18 +31,26 @@ pub(super) fn button(key: impl Into<String>, label: &str, p: &Palette) -> El {
 /// the pointer moves onto the menu the row that was right-clicked is no
 /// longer marked. Mounting the same hover colour as a pinned child keeps
 /// exactly that highlight for as long as the menu's state (`*_context` in
-/// `app.rs`) names the row, and dropping the child when the menu closes
-/// hands the row back to plain hover. Painted over the row's own fill but
-/// under the content added after it — the same layering as a real hover —
-/// so a selected target row shows selection + hover, which reads
-/// differently from selection alone. Callers insert it as the row's first
-/// child (the pinned tab slot, whose content the kit has already built,
-/// appends it instead).
-pub(super) fn context_target_wash(key: &'static str, p: &Palette, radius: f32) -> El {
+/// `app.rs`) names the row, and unpainting it when the menu closes hands
+/// the row back to plain hover. Painted over the row's own fill but under
+/// the content added after it — the same layering as a real hover — so a
+/// selected target row shows selection + hover, which reads differently
+/// from selection alone. Callers insert it as the row's first child (the
+/// pinned tab slot, whose content the kit has already built, appends it
+/// instead).
+///
+/// Callers must mount it unconditionally and toggle only `active`
+/// (painted vs transparent): inserting or removing the node when the menu
+/// opens shifts every following sibling to a new path, the kit rematches
+/// them as fresh nodes, and the row's content replays its presence
+/// transition — a ghost copy of the row (commit rows) or a squashed
+/// text bar at the text rect (tree rows) for a few frames. Toggling the
+/// fill keeps every sibling's identity stable.
+pub(super) fn context_target_wash(key: &'static str, p: &Palette, radius: f32, active: bool) -> El {
     el().key(key)
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .radius(radius)
-        .fill(p.hover)
+        .fill(if active { p.hover } else { Color::TRANSPARENT })
         .a11y_hidden()
 }
 

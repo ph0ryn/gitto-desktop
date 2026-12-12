@@ -247,9 +247,14 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
                             s.commit_context = Some((menu_oid.clone(), press));
                         })
                         .on_press(move |s: &mut State| s.select_commit_index(Some(&oid)));
-                    if is_target {
-                        item = item.child(context_target_wash("commit-context-target", &p2, 10.));
-                    }
+                    // Always mounted; `is_target` only toggles its fill
+                    // (see `context_target_wash`).
+                    item = item.child(context_target_wash(
+                        "commit-context-target",
+                        &p2,
+                        10.,
+                        is_target,
+                    ));
                     item.child(marker).child(
                         col()
                             .grow(1.)
