@@ -1,0 +1,63 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# 変更の検査だけを行う。公開権限は release.yml の publish ジョブにだけ与える。
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Rune の rust-toolchain.toml が要求する版。nixpkgs の rustc も同じ版を出している。
+  RUST_TOOLCHAIN: "1.99.1"
+
+jobs:
+  nix:
+    name: nix (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # aarch64-darwin と x86_64-linux を代表として回す。x86_64-darwin と
+        # aarch64-linux は release.yml の Cargo ビルドで検証する。
+        include:
+          - runner: macos-15
+          - runner: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      # 整形・静的解析・テストは flake の checks にまとめてある。ここで個別に呼ばない。
+      - name: nix flake check
+        run: nix flake check --print-build-logs
+      - name: nix build
+        run: nix build .#default --print-build-logs
+
+  cargo:
+    name: cargo (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+          - runner: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # 開発シェルが暗黙に提供する依存関係の漏れを検出するため、Nix を使わずに
+      # README と同じコマンドでビルドする。テストは checks.test 側で回す。
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+      - name: cargo build --release --locked --workspace
+        run: cargo build --release --locked --workspace

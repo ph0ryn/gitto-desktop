@@ -1,27 +1,186 @@
 {
-  description = "gitto desktop development environment";
+  description = "gitto — ローカル Git リポジトリを読むデスクトップアプリ";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
-  outputs = { nixpkgs, ... }: {
-    devShells = nixpkgs.lib.genAttrs [ "aarch64-darwin" "aarch64-linux" "x86_64-linux" ] (system:
-      let
-        pkgs = nixpkgs.legacyPackages.${system};
-      in {
-        default = pkgs.mkShell {
-          packages = with pkgs; [
-            cargo
-            rustc
-            rustfmt
-            clippy
-            git
-            pkg-config
-          ];
-          buildInputs = with pkgs; lib.optionals stdenv.hostPlatform.isLinux [
-            libxkbcommon
-            wayland
-          ];
-        };
-      });
-  };
+  outputs =
+    { self, nixpkgs }:
+    let
+      inherit (nixpkgs) lib;
+
+      # 版と Rune の rev は Cargo.toml / Cargo.lock が正本。flake に複製しない。
+      manifest = builtins.fromTOML (builtins.readFile ./Cargo.toml);
+      version = manifest.workspace.package.version;
+      runeRev = manifest.workspace.dependencies.rune.rev;
+
+      # x86_64-darwin は nixpkgs 26.11 で打ち切られており、
+      # nixpkgs.legacyPackages.x86_64-darwin は評価時に throw する。Intel macOS の
+      # 配布物は release.yml の Cargo ビルド（--target x86_64-apple-darwin）で作る。
+      systems = [
+        "aarch64-darwin"
+        "aarch64-linux"
+        "x86_64-linux"
+      ];
+
+      eachSystem =
+        f:
+        lib.genAttrs systems (
+          system:
+          let
+            pkgs = nixpkgs.legacyPackages.${system};
+          in
+          # Rune の rust-toolchain.toml は 1.99.1 を要求する。nixpkgs 側が
+          # それより古くなったら黙って壊さず評価時に落とす。
+          assert lib.versionAtLeast pkgs.rustc.version "1.99";
+          f { inherit system pkgs; }
+        );
+
+      # Rune の git 依存 32 クレートはすべて同一 (url, rev)。importCargoLock は
+      # outputHashes を rev 単位に畳むので、1 エントリで全クレートを覆える。
+      # rev を上げたら Cargo.toml の rev を渡して再生成する:
+      #   nix-prefetch-git --url https://github.com/anomalyco/rune --rev "$rev"
+      runeHash = "sha256-8ckiCv4hKgzJGsuNVFf3OB9THxAD8AGgLk5mh2U2z9I=";
+
+      cargoLock = {
+        lockFile = ./Cargo.lock;
+        outputHashes."rune-0.0.1" = runeHash;
+      };
+
+      # Linux で dlopen される実行時ライブラリ。ビルド時のヘッダは要らないが、
+      # RUNPATH では解決されないので LD_LIBRARY_PATH で渡す。
+      linuxRuntimeLibs =
+        pkgs: with pkgs; [
+          fontconfig
+          libxkbcommon
+          vulkan-loader
+          wayland
+        ];
+    in
+    {
+      packages = eachSystem (
+        { pkgs, ... }:
+        {
+          # GUI とランチャーは互いをリンクしない別クレートなので、1 回のビルドで
+          # 両方が $out/bin に入る（install の既定動作）。
+          default = pkgs.rustPlatform.buildRustPackage {
+            pname = "gitto";
+            inherit version;
+            src = self;
+            inherit cargoLock;
+            # README のソースビルドと同じ Cargo コマンド。
+            cargoBuildFlags = [
+              "--locked"
+              "--workspace"
+            ];
+            doCheck = false; # 整形・静的解析・テストは checks.* に一本化する
+            nativeBuildInputs = [
+              pkgs.pkg-config
+            ]
+            ++ lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.makeWrapper;
+            postFixup = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+              wrapProgram $out/bin/gitto-desktop \
+                --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath (linuxRuntimeLibs pkgs)}
+            '';
+            passthru.runeRev = runeRev;
+            meta = {
+              description = "Local Git repository reader";
+              mainProgram = "gitto-desktop";
+              platforms = systems;
+            };
+          };
+        }
+      );
+
+      apps = eachSystem (
+        { system, ... }:
+        let
+          pkg = self.packages.${system}.default;
+        in
+        {
+          # development.md「既定の起動先は GUI」。ランチャーは明示指定で起動する。
+          default = {
+            type = "app";
+            program = "${pkg}/bin/gitto-desktop";
+            meta.description = "gitto GUI";
+          };
+          gitto = {
+            type = "app";
+            program = "${pkg}/bin/gitto";
+            meta.description = "gitto launcher";
+          };
+        }
+      );
+
+      # CI はこの 3 つを nix flake check 経由でしか呼ばない（development.md）。
+      # vendor ディレクトリ（cargoDeps）は 3 つで共有し、フェッチは 1 回で済む。
+      checks = eachSystem (
+        { pkgs, ... }:
+        let
+          cargoEnv = {
+            src = self;
+            cargoDeps = pkgs.rustPlatform.importCargoLock cargoLock;
+            nativeBuildInputs = with pkgs; [
+              cargo
+              rustc
+              clippy
+              rustfmt
+              git # gitto-core のテストは一時リポジトリを作る
+              pkg-config
+              pkgs.rustPlatform.cargoSetupHook
+            ];
+            strictDeps = true;
+          };
+          mkCheck =
+            name: command:
+            pkgs.stdenv.mkDerivation (
+              {
+                pname = "gitto-${name}";
+                inherit version;
+                buildPhase = ''
+                  runHook preBuild
+                  ${command}
+                  runHook postBuild
+                '';
+                installPhase = ''
+                  mkdir -p $out
+                  touch $out/passed
+                '';
+              }
+              // cargoEnv
+            );
+        in
+        {
+          fmt = mkCheck "fmt" "cargo fmt --all -- --check";
+          clippy = mkCheck "clippy" "cargo clippy --workspace --all-targets --locked -- -D warnings";
+          test = mkCheck "test" "cargo test --workspace --locked";
+        }
+      );
+
+      devShells = eachSystem (
+        { pkgs, ... }:
+        let
+          isLinux = pkgs.stdenv.hostPlatform.isLinux;
+        in
+        {
+          default = pkgs.mkShell {
+            packages = with pkgs; [
+              cargo
+              rustc
+              rustfmt
+              clippy
+              git
+              pkg-config
+            ];
+            buildInputs = lib.optionals isLinux (linuxRuntimeLibs pkgs);
+            # dlopen は LD_LIBRARY_PATH を見る。buildInputs 任せにせず明示する。
+            shellHook = lib.optionalString isLinux ''
+              export LD_LIBRARY_PATH="${lib.makeLibraryPath (linuxRuntimeLibs pkgs)}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            '';
+          };
+        }
+      );
+
+      # nixfmt-rfc-style は nixpkgs で nixfmt の別名になり非推奨の警告が出る。
+      formatter = eachSystem ({ pkgs, ... }: pkgs.nixfmt);
+    };
 }
