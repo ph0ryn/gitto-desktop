@@ -609,6 +609,17 @@ fn diff_panel(state: &State, p: &Palette) -> El {
     }
     let single = state.active_diff().only().is_some();
     let header_top = if single { 0. } else { 36. };
+    // The diff's code face follows the text-size setting like the file
+    // view does: the kit mono face at the setting's size and line-height
+    // ratio. Without an override the kit default (13 pt on 20 pt lines)
+    // would ignore the setting. The same style feeds `code_font` below
+    // and the gutter lane measure (`diff_mono_advance`), so the measured
+    // numbers and the drawn ones are the same face at any size.
+    let diff_style = TextStyle {
+        size: state.settings.font_size,
+        line_height: state.settings.font_size * state.settings.line_height,
+        ..kit.ty.mono
+    };
     let diff_view = rune_kit::diff::DiffView::new(
         |s: &State| s.active_diff(),
         |s: &mut State| s.active_diff_mut(),
@@ -616,6 +627,7 @@ fn diff_panel(state: &State, p: &Palette) -> El {
     .header_height(header_top)
     .key("diff-view")
     .focusable(true)
+    .code_font(diff_style)
     .on_visible_file(|s: &mut State, file| s.note_visible_file(file))
     .on_visible_rows(|s: &mut State, range| s.mark_visible_diff(range));
     // The diff's bars are mounted here, not by kit: `DiffView` takes a
@@ -652,7 +664,7 @@ fn diff_panel(state: &State, p: &Palette) -> El {
             Some(f) => f..f.saturating_add(1).min(diff.files().len()),
             None => 0..diff.files().len(),
         };
-        let adv = diff_mono_advance(&kit);
+        let adv = diff_mono_advance(diff_style);
         let mut shift = 0.0;
         let w = files
             .map(|f| {
@@ -756,15 +768,10 @@ fn diff_gutter_extra(file: &rune_kit::diff::FileDiff, adv: f32, lanes: usize) ->
 /// The advance of one monospace digit in the diff's code font, measured
 /// the way the kit measures it for its gutter widths: the widest digit
 /// advance from the font's ASCII metrics, falling back to measuring `0`,
-/// then to 0.6 of the size. The font is the kit default the diff view
-/// uses when no `code_font` override is given (gitto gives none): the
-/// kit mono at 13 pt on 20 pt lines, scaled by the kit's text scale.
-fn diff_mono_advance(kit: &rune_kit::Kit) -> f32 {
-    let font = TextStyle {
-        size: kit.text_size(13.0),
-        line_height: kit.text_size(20.0),
-        ..kit.ty.mono
-    };
+/// then to 0.6 of the size. The font is the very style handed to
+/// `DiffView::code_font` above, so the measured lane matches the drawn
+/// numbers at any text size.
+fn diff_mono_advance(font: TextStyle) -> f32 {
     if let Some((advance, _, _)) = rune::text::ascii_metrics(font) {
         let digits = (b'0'..=b'9')
             .map(|b| advance[(b - 0x20) as usize])
@@ -1295,5 +1302,19 @@ mod gutter_tests {
         assert_eq!(decimal_digits(10), 2);
         assert_eq!(decimal_digits(99_999), 5);
         assert_eq!(decimal_digits(100_000), 6);
+    }
+
+    #[test]
+    fn the_diff_digit_advance_follows_the_font_size() {
+        // The lane measure uses the same style the diff draws with, so a
+        // larger text size widens every lane (and the five-digit gutter
+        // with it) instead of leaving the measure at the old size.
+        let small = TextStyle::new(10.0, 400.0).mono().lh(15.0);
+        let large = TextStyle::new(20.0, 400.0).mono().lh(30.0);
+        assert!(diff_mono_advance(large) > diff_mono_advance(small));
+        assert!(
+            diff_number_lane(MIN_GUTTER_DIGITS, diff_mono_advance(large))
+                > diff_number_lane(MIN_GUTTER_DIGITS, diff_mono_advance(small))
+        );
     }
 }

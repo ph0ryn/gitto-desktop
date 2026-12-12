@@ -3264,3 +3264,65 @@ fn a_single_file_diff_gutter_is_five_digits_wide_and_grows_at_six() {
         "at six digits the right edges still align: column {column:?}, gutter {gutter:?}"
     );
 }
+
+#[test]
+fn the_diff_follows_the_text_size_setting() {
+    // The diff draws code and line numbers in the same text style the file
+    // view uses, so the font-size setting moves both: row height and the
+    // five-digit gutter's measured width grow with it, and the column's
+    // right edge still lands on the kit gutter's at either size (the lane
+    // measure and the drawn font are the same face).
+    let measure = |font_size: f32| {
+        let (mut state, _id, _dir) = loaded_state(false, true);
+        state.settings.font_size = font_size;
+        state.set_mode(SourceMode::Diff);
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (1200.0, 800.0),
+            Env {
+                system_dark: false,
+                scale: 1.,
+            },
+        );
+        rt.frame(0.0);
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        let row_h = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.path.contains("/rows/") && e.rect[3] > 1.0)
+            .map(|e| e.rect[3])
+            .expect("a diff row draws");
+        let (column, _) = rt
+            .presented("diff-gutter-column")
+            .expect("the single-file gutter column draws");
+        let gutter = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.path.contains("diff-view") && e.path.ends_with("/gutter"))
+            .map(|e| e.rect)
+            .expect("a diff row gutter draws");
+        (row_h, column, gutter)
+    };
+    let (row_small, column_small, gutter_small) = measure(10.0);
+    let (row_large, column_large, gutter_large) = measure(20.0);
+    assert!(
+        row_large > row_small + 5.0,
+        "diff row height follows font_size: 10pt row {row_small}, 20pt row {row_large}"
+    );
+    assert!(
+        column_large[2] > column_small[2] + 5.0,
+        "the five-digit gutter measures in the diff font: 10pt column {column_small:?}, 20pt column {column_large:?}"
+    );
+    for (label, column, gutter) in [
+        ("10pt", &column_small, &gutter_small),
+        ("20pt", &column_large, &gutter_large),
+    ] {
+        assert!(
+            ((gutter[0] + gutter[2]) - (column[0] + column[2])).abs() < 1.0,
+            "{label}: the kit gutter's right edge lands on the column's: column {column:?}, gutter {gutter:?}"
+        );
+    }
+}
