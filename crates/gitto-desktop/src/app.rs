@@ -415,6 +415,12 @@ pub struct State {
     pending_file_selection: bool,
     /// The rebuilt diff's first visible rows have not been marked read yet.
     mark_visible_now: bool,
+    /// The displayed view came from an explicit selection or open, so rows on
+    /// screen may be marked read (`docs/spec.md:67-70`). A watcher refresh or a
+    /// tab-return recheck clears it until the user selects again.
+    pub(crate) mark_reads: bool,
+    /// The next loaded view marks the rows it shows.
+    mark_on_load: bool,
     /// The window's keyboard bindings, also listed in Settings.
     pub shortcuts: Vec<ShortcutBinding>,
     /// The tab strip's drag gesture, shared by the horizontal and vertical strips.
@@ -477,6 +483,8 @@ impl State {
             restore_target: None,
             pending_file_selection: false,
             mark_visible_now: false,
+            mark_reads: false,
+            mark_on_load: false,
             shortcuts: shortcut_bindings(),
             drag: TabDragState::default(),
             window_width: 1470.0,
@@ -581,7 +589,7 @@ impl State {
                         next.file = Some(path);
                         tab.navigation.update_current(next);
                     }
-                    self.reload(tab_id);
+                    self.reload_explicit(tab_id);
                     changed = true;
                 }
             } else if tab_id.is_none() {
@@ -662,7 +670,7 @@ impl State {
                             .get(ticket.tab)
                             .map(|tab| tab.point().mode)
                             .unwrap_or(SourceMode::Diff);
-                        if mode == SourceMode::File {
+                        if mode == SourceMode::File && self.mark_reads {
                             self.request_full_text_reads(ticket.tab);
                         }
                         self.rebuild_diff(ticket.tab, Some(tx));
@@ -902,16 +910,28 @@ impl State {
             self.selection.insert(id, Selection::Path(file));
         }
         self.start_watch(registration);
-        self.reload(id);
+        self.reload_explicit(id);
     }
 
     /// Re-reads a tab's current point. Bumps the generation so older answers
     /// are dropped.
     pub fn reload(&mut self, tab_id: u64) {
+        self.reload_for(tab_id, false);
+    }
+
+    /// Re-reads after the user explicitly chose what to show: the rows it
+    /// displays may become read.
+    pub(crate) fn reload_explicit(&mut self, tab_id: u64) {
+        self.reload_for(tab_id, true);
+    }
+
+    fn reload_for(&mut self, tab_id: u64, mark_reads: bool) {
         // A sleeping tab keeps what it shows; only the selected tab reads.
         if self.tabs.active() != Some(tab_id) {
             return;
         }
+        self.mark_reads = mark_reads;
+        self.mark_on_load = mark_reads;
         let Some(tab) = self.tabs.get_mut(tab_id) else {
             return;
         };
@@ -1002,7 +1022,7 @@ impl State {
         if let Some(tab) = self.tabs.get_mut(tab) {
             tab.rechecking = false;
         }
-        self.reload(tab);
+        self.reload_explicit(tab);
     }
 
     /// Selects a path from the tree or a breadcrumb.
@@ -1021,7 +1041,7 @@ impl State {
                 point.navigation.record(next);
             }
         }
-        self.reload(tab);
+        self.reload_explicit(tab);
     }
 
     /// Switches the Content pane between Diff and File.
@@ -1094,7 +1114,7 @@ impl State {
                 );
             }
         }
-        self.reload(tab);
+        self.reload_explicit(tab);
     }
 
     /// Navigates to another comparison in the active tab.
@@ -1125,7 +1145,7 @@ impl State {
             self.views.remove(&id);
             self.images.remove(&id);
         }
-        self.reload(id);
+        self.reload_explicit(id);
     }
 
     pub fn back(&mut self) {
@@ -1164,7 +1184,7 @@ impl State {
                 self.selection.remove(&id);
             }
         }
-        self.reload(id);
+        self.reload_explicit(id);
     }
 
     /// Records the visible line of the Content pane without adding history.
@@ -1308,7 +1328,7 @@ impl State {
             self.views.remove(&tab);
             self.images.remove(&tab);
             self.start_watch(registration);
-            self.reload(tab);
+            self.reload_explicit(tab);
             self.persist_all();
         }
     }
@@ -2177,7 +2197,7 @@ impl State {
             }
         }
         self.close_overlay();
-        self.reload(id);
+        self.reload_explicit(id);
     }
 
     pub fn toggle_tabs_hidden(&mut self) {
@@ -2340,7 +2360,11 @@ impl State {
         self.diff.show_only(if single { Some(0) } else { None });
         self.diff_changes = changes;
         self.diff_signature = Some(signature);
-        self.mark_visible_now = true;
+        // Only a load the user asked for may turn the rows it shows read; a
+        // watcher refresh leaves them unread until the next selection
+        // (`docs/spec.md:69`).
+        self.mark_visible_now = self.mark_on_load;
+        self.mark_on_load = false;
         self.restore_position(single, line_file, point.line, point.mode, tx);
         if self.find.open {
             self.recompute_find();
@@ -2509,6 +2533,11 @@ impl State {
             self.follow_change = true;
             changed = true;
         }
+        if !self.mark_reads {
+            // The view was refreshed by the watcher or on tab return; showing it
+            // again is not reading it (`docs/spec.md:69`).
+            return changed;
+        }
         let mut marks: Vec<(gitto_core::ReadKey, gitto_core::ReadStamp, usize)> = Vec::new();
         {
             let Some(view) = self.views.get(&tab_id).and_then(|data| data.view.as_ref()) else {
@@ -2624,7 +2653,7 @@ impl State {
                     .map(|tab| tab.registration)
                     .unwrap_or_default(),
             );
-            self.reload(active);
+            self.reload_explicit(active);
         }
     }
 
@@ -3302,6 +3331,8 @@ mod tests {
         assert_eq!(state.diff.only(), None, "every file is in the same diff");
         assert_eq!(state.diff.files().len(), changes);
         assert_eq!(state.diff.mode(), DiffMode::Unified);
+        // The view was opened by the user, so its visible rows may be marked read.
+        state.mark_reads = true;
         assert!(state.mark_visible_diff(0..2));
         assert_eq!(state.visible_change.get(&id), Some(&0));
         assert!(
@@ -3401,6 +3432,127 @@ mod tests {
         state.diff_signature = None;
         state.rebuild_diff(id, None);
         assert_eq!(state.restore_target, Some(RestoreTarget::File { line: 2 }));
+    }
+
+    /// Reads the active tab's current view again, as a finished background read
+    /// would, and rebuilds the diff.
+    fn load_into_state(state: &mut State, id: u64) {
+        let registration = state.tabs.get(id).unwrap().registration;
+        let worktree = state.tabs.get(id).unwrap().worktree.clone();
+        let request = state.tabs.get(id).unwrap().point().request.clone();
+        let selection = state.selection.get(&id).cloned();
+        let stored = state.stored_records(registration);
+        let view = crate::load::load_view(
+            registration,
+            worktree,
+            request,
+            selection,
+            stored,
+            ReadLimits::default(),
+        )
+        .unwrap();
+        state.views.insert(
+            id,
+            TabData {
+                view: Some(view),
+                loading: false,
+            },
+        );
+        state.rebuild_diff(id, None);
+    }
+
+    fn change_index(state: &State, path: &str) -> usize {
+        state
+            .active_view()
+            .unwrap()
+            .changes
+            .changes
+            .iter()
+            .position(|change| {
+                change
+                    .new_path
+                    .as_ref()
+                    .is_some_and(|candidate| candidate.display() == path)
+                    || change
+                        .old_path
+                        .as_ref()
+                        .is_some_and(|candidate| candidate.display() == path)
+            })
+            .unwrap_or_else(|| panic!("no change for {path}"))
+    }
+
+    #[test]
+    fn a_watcher_refresh_marks_no_rows_and_keeps_unchanged_ones_read() {
+        let (mut state, id, dir) = state_with_file_view(false);
+        // An explicit selection marks what the diff shows.
+        state.reload_explicit(id);
+        load_into_state(&mut state, id);
+        let rows = state.diff.row_count();
+        assert!(rows > 0);
+        state.mark_visible_diff(0..rows);
+        let a = change_index(&state, "a.txt");
+        assert!(state.active_view().unwrap().read_rows[a]);
+
+        // Returning to the tab re-checks it (`docs/verification.md` 既読 3);
+        // unchanged content keeps its stored stamp.
+        state.activate_tab(id);
+        assert!(!state.mark_reads);
+        load_into_state(&mut state, id);
+        assert!(
+            state.active_view().unwrap().read_rows[a],
+            "a tab return keeps an unchanged comparison read"
+        );
+
+        // A watcher refresh with unchanged content keeps the stored stamp, so
+        // the row stays read even though the refresh may not mark.
+        state.reload(id);
+        assert!(!state.mark_reads);
+        load_into_state(&mut state, id);
+        assert!(state.active_view().unwrap().read_rows[a]);
+        state.mark_visible_diff(0..state.diff.row_count());
+        assert!(!state.mark_reads);
+        assert!(state.active_view().unwrap().read_rows[a]);
+
+        // Changed content loses its stamp: the watcher refresh leaves it unread,
+        // and showing it again marks nothing (`docs/spec.md:69`).
+        std::fs::write(dir.path().join("a.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+        state.reload(id);
+        load_into_state(&mut state, id);
+        let b = change_index(&state, "b.txt");
+        assert!(
+            state.active_view().unwrap().read_rows[b],
+            "an unchanged comparison stays read"
+        );
+        assert!(
+            !state.active_view().unwrap().read_rows[a],
+            "a changed comparison is unread"
+        );
+        state.mark_visible_diff(0..state.diff.row_count());
+        assert!(
+            !state.active_view().unwrap().read_rows[a],
+            "an automatic refresh does not mark its rows"
+        );
+
+        // Selecting again marks it read.
+        state.reload_explicit(id);
+        load_into_state(&mut state, id);
+        state.mark_visible_diff(0..state.diff.row_count());
+        assert!(
+            state.active_view().unwrap().read_rows[a],
+            "re-reading the change marks it"
+        );
+    }
+
+    #[test]
+    fn only_an_explicit_selection_allows_read_marking() {
+        let (mut state, id, _dir) = state_with_file_view(false);
+        state.reload(id);
+        assert!(!state.mark_reads && !state.mark_on_load);
+        state.reload_explicit(id);
+        assert!(state.mark_reads && state.mark_on_load);
+        // Returning to a tab re-checks it, without marking anything.
+        state.activate_tab(id);
+        assert!(!state.mark_reads && !state.mark_on_load);
     }
 
     #[test]
