@@ -311,7 +311,7 @@ struct CommitRow {
 /// choosing an item copies and closes. The Working Tree pseudo-row has no
 /// hash and deliberately gets no secondary-press handler, so it shows no
 /// menu at all.
-pub(in crate::ui) fn commit_context_menu(root: El, state: &State, p: &Palette) -> El {
+pub(in crate::ui) fn commit_context_menu(state: &State, p: &Palette, layer: &mut Vec<El>) {
     if let Some((oid, press)) = &state.commit_context {
         let sha = oid.clone();
         let menu = rune_kit::context_menu("commit-actions", el(), Some(*press))
@@ -325,9 +325,8 @@ pub(in crate::ui) fn commit_context_menu(root: El, state: &State, p: &Palette) -
                     }),
             )
             .on_close(|s: &mut State| s.commit_context = None);
-        return context_menu(root, p, menu);
+        context_menu(layer, p, menu);
     }
-    root
 }
 
 pub(in crate::ui) fn relative_time(at: i64) -> String {

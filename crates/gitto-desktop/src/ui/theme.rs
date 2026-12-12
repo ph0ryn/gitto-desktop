@@ -9,6 +9,9 @@ pub(super) const TITLEBAR: f32 = 54.0;
 
 pub(super) const HEADER: f32 = 50.0;
 
+pub(super) const TREE_ROW: f32 = 34.;
+pub(super) const TREE_INDENT: f32 = 10.;
+
 pub(super) const SUBROW: f32 = 38.0;
 
 /// Colours of one theme, with the alpha each area tints the material with.
@@ -168,4 +171,47 @@ pub(super) fn badge_font() -> TextStyle {
 
 pub(super) fn neutral_kit(p: &Palette) -> rune_kit::Kit {
     rune_kit::Kit::neutral(p.dark)
+}
+
+pub(super) fn tab_kit(p: &Palette) -> rune_kit::Kit {
+    let mut kit = neutral_kit(p);
+    kit.c.pressed = p.control;
+    kit.c.text_faint = p.muted;
+    kit.c.icon_base = p.accent;
+    kit.c.icon_muted = p.muted;
+    kit
+}
+
+pub(super) fn slider_kit(p: &Palette) -> rune_kit::Kit {
+    let mut kit = neutral_kit(p);
+    kit.c.bg_accent = p.accent;
+    kit.c.layer_03 = p.border;
+    kit
+}
+
+pub(super) fn menu_kit(p: &Palette) -> rune_kit::Kit {
+    let mut kit = neutral_kit(p);
+    kit.radius.md = 15.;
+    kit.metrics.popup_row = Some(rune_kit::PopupRowMetrics {
+        height: TREE_ROW,
+        radius: 9.,
+        selected_fill: None,
+    });
+    kit.c.text_base = p.text;
+    kit.c.icon_base = p.accent;
+    kit.c.hover = p.selection;
+    kit.c.pressed = p.selection;
+    kit.ty.ui_compact = TextStyle::new(13., 500.);
+    kit
+}
+
+pub(super) fn diff_kit(p: &Palette) -> rune_kit::Kit {
+    let mut kit = neutral_kit(p);
+    let base = p.code.alpha(1.);
+    kit.c.bg_base = base;
+    kit.c.layer_01 = base.mix(p.text, if p.dark { 0.025 } else { 0.12 });
+    kit.c.text_base = p.text;
+    kit.c.text_muted = p.muted;
+    kit.c.text_faint = p.muted;
+    kit
 }

@@ -3604,3 +3604,35 @@ fn search_exposes_every_returned_hit() {
     rt.frame(0.);
     assert!(rt.find("search-hit-100").is_some());
 }
+
+#[test]
+fn theme_options_support_arrow_navigation() {
+    use crate::settings::ThemeChoice;
+    let (mut state, _, _dir) = loaded_state(false, false);
+    state.settings.theme = ThemeChoice::System;
+    state.open_settings();
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200., 800.),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    for _ in 0..20 {
+        rt.frame(1. / 60.);
+    }
+    let (x, y) = rt.find("setting-Theme-1").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.02);
+    assert_eq!(rt.state.settings.theme, ThemeChoice::Light);
+    rt.key(KeyEvent {
+        key: Key::Right,
+        mods: Mods::NONE,
+    });
+    rt.frame(0.02);
+    assert_eq!(rt.state.settings.theme, ThemeChoice::Dark);
+}

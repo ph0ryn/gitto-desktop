@@ -1,6 +1,6 @@
 //! Window chrome: start screen, title bar, pinned repositories and revision picker.
 
-use super::theme::neutral_kit;
+use super::theme::tab_kit;
 use rune::{El, TextStyle, col, el, icon, row, text};
 use rune_kit::glyphs as g;
 use rune_kit::shell::{TabItem, TabOrientation, TabReorder, TabStrip};
@@ -126,11 +126,7 @@ pub(super) fn titlebar(state: &State, p: &Palette, left_width: Option<f32>) -> E
         bar = bar.child(wing().child(left).child(drag_space("drag-left")));
         let selected = active.map(|tab| tab.registration.to_string());
         let width = count as f32 * PIN_WIDTH;
-        let mut kit = neutral_kit(p);
-        kit.c.pressed = p.control;
-        kit.c.text_faint = p.muted;
-        kit.c.icon_base = p.accent;
-        kit.c.icon_muted = p.muted;
+        let kit = tab_kit(p);
         let strip = TabStrip::new("pinned-tabs", TabOrientation::Horizontal)
             .viewport_width(Some(width))
             .gap(6.)
@@ -220,7 +216,7 @@ pub(super) fn window_titlebar() -> rune::Titlebar {
     )
 }
 
-pub(super) fn pin_menu(root: El, state: &State, p: &Palette) -> El {
+pub(super) fn pin_menu(state: &State, p: &Palette, layer: &mut Vec<El>) {
     if let Some((id, press)) = state.tab_context {
         let menu = rune_kit::context_menu("pin-actions", el(), Some(press))
             .item(
@@ -233,7 +229,6 @@ pub(super) fn pin_menu(root: El, state: &State, p: &Palette) -> El {
                     }),
             )
             .on_close(|s: &mut State| s.tab_context = None);
-        return context_menu(root, p, menu);
+        context_menu(layer, p, menu);
     }
-    root
 }

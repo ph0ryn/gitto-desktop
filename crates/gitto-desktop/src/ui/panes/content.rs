@@ -12,7 +12,7 @@ use crate::session::SourceMode;
 use crate::settings::DiffLayout;
 use gitto_core::DiffOutcome;
 
-use super::super::theme::{Palette, SUBROW, code_font, neutral_kit, small, strong, ui_font};
+use super::super::theme::{Palette, SUBROW, code_font, diff_kit, neutral_kit, small, strong, ui_font};
 use super::super::widgets::{button, empty_hint, header_row, text_notice, tool};
 
 /// Four arrows pointing inward: the collapse counterpart of the kit's
@@ -596,13 +596,8 @@ fn content_scroll_bar(p: &Palette) -> ScrollBarStyle {
 
 /// The Kit diff of the whole comparison or the selected file.
 fn diff_panel(state: &State, p: &Palette) -> El {
-    let mut kit = neutral_kit(p);
-    let base = p.code.alpha(1.);
-    kit.c.bg_base = base;
-    kit.c.layer_01 = base.mix(p.text, if p.dark { 0.025 } else { 0.12 });
-    kit.c.text_base = p.text;
-    kit.c.text_muted = p.muted;
-    kit.c.text_faint = p.muted;
+    let kit = diff_kit(p);
+    let base = kit.c.bg_base;
     let mut panel = col().key("diff-panel").w_full().grow(1.0).min_h(0.0);
     if let Some(header) = diff_header(state, p) {
         panel = panel.child(header);

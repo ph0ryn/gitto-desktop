@@ -89,9 +89,9 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     if let Some(toasts) = toast_stack(state, &p) {
         root = root.child(toasts);
     }
-    commit_context_menu(
-        tree_context_menu(chrome::pin_menu(root, state, &p), state, &p),
-        state,
-        &p,
-    )
+    let mut menus = Vec::new();
+    chrome::pin_menu(state, &p, &mut menus);
+    tree_context_menu(state, &p, &mut menus);
+    commit_context_menu(state, &p, &mut menus);
+    root.children(menus)
 }

@@ -5,20 +5,19 @@ use rune_kit::glyphs as g;
 
 use crate::app::State;
 
-use super::theme::{HEADER, Palette, SUBROW, heading, small, ui_font};
+use super::theme::{HEADER, Palette, SUBROW, heading, menu_kit, small, ui_font};
 
 /// A lit upper edge distinguishes controls from flat labels and counts.
 pub(super) fn button(key: impl Into<String>, label: &str, p: &Palette) -> El {
-    row()
-        .key(key.into())
+    rune_kit::headless::Button::new(row().key(key.into()))
+        .label(label)
+        .press_on_return(false)
+        .build()
         .center()
         .fill(p.control)
         .border_gradient(1., p.rim, p.border)
         .radius(16.)
         .cursor(rune::Cursor::Pointer)
-        .focusable(true)
-        .role("button")
-        .label(label.to_owned())
         .hover(p.hover)
         .press(p.selection)
         .press_scale(0.96)
@@ -55,27 +54,14 @@ pub(super) fn context_target_wash(key: &'static str, p: &Palette, radius: f32, a
 }
 
 /// Share the glass surface and interaction colours across all context menus.
-pub(super) fn context_menu(root: El, p: &Palette, menu: rune_kit::Menu) -> El {
-    let mut kit = super::theme::neutral_kit(p);
-    kit.radius.md = 15.;
-    kit.metrics.popup_row = Some(rune_kit::PopupRowMetrics {
-        height: TREE_ROW,
-        radius: 9.,
-        selected_fill: None,
-    });
-    kit.c.text_base = p.text;
-    kit.c.icon_base = p.accent;
-    kit.c.hover = p.selection;
-    kit.c.pressed = p.selection;
-    kit.ty.ui_compact = TextStyle::new(13., 500.);
-    let mut layer = Vec::new();
+pub(super) fn context_menu(layer: &mut Vec<El>, p: &Palette, menu: rune_kit::Menu) {
+    let kit = menu_kit(p);
     menu.padding(6.)
         .surface_fill(p.context_menu)
         .backdrop_blur(if p.context_menu.a < 1. { 18. } else { 0. })
         .inner_border(1.)
         .border_color(p.border)
-        .build_overlay(&kit, &mut layer);
-    root.children(layer)
+        .build_overlay(&kit, layer);
 }
 
 pub(super) fn tool(key: &str, label: &str, glyph: &'static rune::Icon, p: &Palette) -> El {
@@ -227,9 +213,6 @@ pub(super) fn text_notice(state: &State, p: &Palette, message: &str) -> El {
     )
 }
 
-pub(super) const TREE_ROW: f32 = 34.;
-pub(super) const TREE_INDENT: f32 = 10.;
-
 pub(super) fn file_symbol(name: &str, p: &Palette) -> El {
     let color = match name.rsplit_once('.').map(|(_, ext)| ext) {
         Some("rs" | "toml" | "lock") => {
@@ -274,32 +257,6 @@ pub(super) fn folder_symbol(open: bool, p: &Palette) -> El {
             .color(p.muted),
         )
         .child(icon(if open { &g::FOLDER_OPEN } else { &g::FOLDER }, 16.).color(p.muted))
-}
-
-pub(super) fn wide_button(
-    state: &State,
-    p: &Palette,
-    _key: &str,
-    label: &str,
-    _checked: bool,
-    on_press: impl Fn(&mut State) + 'static,
-) -> El {
-    row()
-        .key(format!("wide-{label}"))
-        .size(190.0, 28.0)
-        .px(8.0)
-        .center_y()
-        .radius(14.)
-        .fill(p.field)
-        .border(1.0, p.border)
-        .cursor(rune::Cursor::Pointer)
-        .focusable(true)
-        .role("button")
-        .label(label.to_owned())
-        .hover(p.hover)
-        .press(p.selection)
-        .on_press(on_press)
-        .child(text(label.to_owned()).font(small(state)).color(p.text))
 }
 
 pub(super) static PIN: rune::Icon = rune::Icon {

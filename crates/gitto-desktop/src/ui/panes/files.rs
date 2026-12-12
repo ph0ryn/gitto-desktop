@@ -10,10 +10,10 @@ use crate::app::{State, TreeRow};
 use crate::load::Selection;
 use crate::settings::FILES_WIDTH;
 
-use super::super::theme::{Palette, strong, ui_font};
+use super::super::theme::{Palette, TREE_INDENT, TREE_ROW, strong, ui_font};
 use super::super::widgets::{
-    TREE_INDENT, TREE_ROW, context_menu, context_target_wash, file_symbol, filter_input,
-    filter_toolbar, folder_symbol, pane_header, tool,
+    context_menu, context_target_wash, file_symbol, filter_input, filter_toolbar, folder_symbol,
+    pane_header, tool,
 };
 
 pub(in crate::ui) fn files_pane(state: &State, p: &Palette) -> El {
@@ -220,7 +220,7 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow) -> El {
 /// the tab strip's (`chrome::tab_context_menu`): it opens at the press
 /// point, an outside click or Esc closes it through `on_close`, and
 /// choosing an item copies and closes. New actions for a row go here.
-pub(in crate::ui) fn tree_context_menu(root: El, state: &State, p: &Palette) -> El {
+pub(in crate::ui) fn tree_context_menu(state: &State, p: &Palette, layer: &mut Vec<El>) {
     if let Some((path, worktree, press)) = &state.tree_context {
         let relative = relative_copy_text(path);
         let absolute = absolute_copy_text(worktree, path);
@@ -244,9 +244,8 @@ pub(in crate::ui) fn tree_context_menu(root: El, state: &State, p: &Palette) -> 
                     }),
             )
             .on_close(|s: &mut State| s.tree_context = None);
-        return context_menu(root, p, menu);
+        context_menu(layer, p, menu);
     }
-    root
 }
 
 /// The relative copy text: the row's path as the tree rows themselves

@@ -6,8 +6,8 @@ use rune_kit::glyphs as g;
 use crate::app::State;
 use crate::settings::CHANGES_WIDTH;
 
-use super::super::theme::{Palette, badge_font, small, strong, ui_font};
-use super::super::widgets::{TREE_INDENT, TREE_ROW, file_symbol, folder_symbol, pane_header};
+use super::super::theme::{Palette, TREE_INDENT, TREE_ROW, badge_font, small, strong, ui_font};
+use super::super::widgets::{file_symbol, folder_symbol, pane_header};
 
 pub(in crate::ui) fn changes_pane(state: &State, p: &Palette) -> El {
     let mut pane = col()

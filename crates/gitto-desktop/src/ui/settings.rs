@@ -5,8 +5,9 @@ use rune::{Color, El, ScrollSpec, col, row, text};
 use crate::app::State;
 use crate::settings::{CodeColors, ThemeChoice, Transparency};
 
-use super::theme::{Palette, neutral_kit, small, strong, ui_font};
-use super::widgets::{close_footer, wide_button};
+use super::theme::{Palette, slider_kit, small, strong, ui_font};
+use super::widgets::close_footer;
+use rune_kit::headless::{Segmented, SegmentedItem, Switch};
 
 pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
     let categories = ["Appearance", "Text & Code", "Launcher", "Shortcuts"];
@@ -62,7 +63,7 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
         .scroll(ScrollSpec::default());
     match state.settings_category {
         0 => {
-            right = right.child(settings_row(
+            right = right.child(choice_row(
                 state,
                 p,
                 "Theme",
@@ -134,7 +135,7 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
                     state.settings.wrap,
                     |s| s.toggle_wrap(),
                 ))
-                .child(settings_row(
+                .child(choice_row(
                     state,
                     p,
                     "Code colours",
@@ -159,9 +160,7 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
                         .color(p.muted)
                         .wrap(),
                 )
-                .child(wide_button(state, p, "", "Install launcher", false, |s| {
-                    s.install_launcher();
-                }));
+                .child(launcher_button(state, p));
         }
         _ => {
             for binding in &state.shortcuts {
@@ -214,6 +213,26 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
         .child(close_footer("settings-close", p))
 }
 
+fn launcher_button(state: &State, p: &Palette) -> El {
+    let label = "Install launcher";
+    row()
+        .key(format!("wide-{label}"))
+        .size(190.0, 28.0)
+        .px(8.0)
+        .center_y()
+        .radius(14.)
+        .fill(p.field)
+        .border(1.0, p.border)
+        .cursor(rune::Cursor::Pointer)
+        .focusable(true)
+        .role("button")
+        .label(label.to_owned())
+        .hover(p.hover)
+        .press(p.selection)
+        .on_press(State::install_launcher)
+        .child(text(label.to_owned()).font(small(state)).color(p.text))
+}
+
 fn transparency_slider(
     state: &State,
     p: &Palette,
@@ -233,9 +252,7 @@ fn transparency_slider(
     ];
     let index = preset as usize;
     let value = LEVELS[index].1;
-    let mut kit = neutral_kit(p);
-    kit.c.bg_accent = p.accent;
-    kit.c.layer_03 = p.border;
+    let kit = slider_kit(p);
     let slider = rune_kit::Slider::new(format!("transparency-{label}"), index as f32)
         .range(0.0..=(LEVELS.len() - 1) as f32)
         .step(1.)
@@ -250,17 +267,7 @@ fn transparency_slider(
             }
         })
         .build(&kit);
-    row()
-        .w_full()
-        .h(34.)
-        .center_y()
-        .gap(8.)
-        .child(
-            text(label.to_owned())
-                .font(ui_font(state))
-                .color(p.text)
-                .w(160.),
-        )
+    setting_row(state, p, label)
         .child(slider)
         .child(text(value).font(small(state)).color(p.muted))
 }
@@ -300,20 +307,28 @@ fn shortcut_label(keys: &str) -> String {
     }
 }
 
-fn settings_row(
+fn setting_row(state: &State, p: &Palette, label: &str) -> El {
+    row().w_full().h(34.).center_y().gap(8.).child(
+        text(label.to_owned())
+            .font(ui_font(state))
+            .color(p.text)
+            .w(160.),
+    )
+}
+
+fn choice_row(
     state: &State,
     p: &Palette,
     label: &str,
     options: &[&str],
     active: usize,
-    on_change: impl Fn(&mut State, usize) + Clone + 'static,
+    on_change: impl Fn(&mut State, usize) + 'static,
 ) -> El {
     // The options sit in one bordered track right after the fixed-width
     // label, so the control column starts at the same x on every row and
     // each value is visibly bound to its label. Only the chosen segment is
     // filled and bold; the rest stay muted inside the track.
-    let mut track = row()
-        .key(format!("setting-{label}-options"))
+    let track = row()
         .h(30.0)
         .px(3.0)
         .gap(2.0)
@@ -321,53 +336,48 @@ fn settings_row(
         .radius(12.)
         .fill(p.field)
         .border(1.0, p.border);
-    for (index, option) in options.iter().enumerate() {
-        let selected = index == active;
-        let on_change = on_change.clone();
-        let mut option_el = row()
-            .key(format!("setting-{label}-{index}"))
-            .h(24.0)
-            .px(9.0)
-            .center_y()
-            .radius(9.)
-            .fill(if selected {
-                p.selection
-            } else {
-                Color::TRANSPARENT
-            })
-            .cursor(rune::Cursor::Pointer)
-            .hover(p.selection)
-            .focusable(true)
-            .role("button")
-            .label((*option).to_owned())
-            .checked(selected)
-            .on_press(move |s: &mut State| {
-                on_change(s, index);
-            });
-        option_el = option_el.child(
-            text((*option).to_owned())
-                .font(if selected {
-                    strong(state)
-                } else {
-                    small(state)
-                })
-                .color(if selected { p.text } else { p.muted }),
-        );
-        track = track.child(option_el);
-    }
-    row()
-        .key(format!("setting-{label}"))
-        .w_full()
-        .h(34.0)
-        .gap(8.0)
-        .center_y()
-        .child(
-            text(label.to_owned())
-                .font(ui_font(state))
-                .color(p.text)
-                .w(160.0),
+    let normal = small(state);
+    let selected = strong(state);
+    let colors = *p;
+    let prefix = format!("setting-{label}");
+    let segments = Segmented::new(format!("{prefix}-options"))
+        .label(label)
+        .container(track)
+        .selected(active)
+        .items(
+            options
+                .iter()
+                .map(|option| SegmentedItem::new(*option, *option)),
         )
-        .child(track)
+        .render_item(move |item| {
+            row()
+                .key(format!("{prefix}-{}", item.index))
+                .h(24.)
+                .px(9.)
+                .center_y()
+                .radius(9.)
+                .fill(if item.selected {
+                    colors.selection
+                } else {
+                    Color::TRANSPARENT
+                })
+                .cursor(rune::Cursor::Pointer)
+                .hover(colors.selection)
+                .child(
+                    text(item.label.to_owned())
+                        .font(if item.selected { selected } else { normal })
+                        .color(if item.selected {
+                            colors.text
+                        } else {
+                            colors.muted
+                        }),
+                )
+        })
+        .on_select(move |s: &mut State, index, _| on_change(s, index))
+        .build();
+    setting_row(state, p, label)
+        .key(format!("setting-{label}"))
+        .child(segments)
 }
 
 fn toggle_row(
@@ -377,26 +387,9 @@ fn toggle_row(
     on: bool,
     on_press: impl Fn(&mut State) + 'static,
 ) -> El {
-    // Same fixed label column as `settings_row`, with the switch pill in the
-    // shared control column instead of drifting to the pane's far edge.
-    row()
+    let content = setting_row(state, p, label)
         .key(format!("toggle-{label}"))
-        .w_full()
-        .h(34.0)
-        .gap(8.0)
-        .center_y()
-        .focusable(true)
         .cursor(rune::Cursor::Pointer)
-        .role("switch")
-        .label(label.to_owned())
-        .checked(on)
-        .on_press(on_press)
-        .child(
-            text(label.to_owned())
-                .font(ui_font(state))
-                .color(p.text)
-                .w(160.0),
-        )
         .child(
             row()
                 .key(format!("toggle-{label}-switch"))
@@ -413,7 +406,12 @@ fn toggle_row(
                         .font(if on { strong(state) } else { small(state) })
                         .color(if on { p.text } else { p.muted }),
                 ),
-        )
+        );
+    Switch::new(on, content)
+        .label(label)
+        .press_on_return(false)
+        .build()
+        .on_press(on_press)
 }
 
 /// A boxed −/+ stepper button for `number_row`.
@@ -449,21 +447,10 @@ fn number_row(
     step: f32,
     on_change: impl Fn(&mut State, f32) + Clone + 'static,
 ) -> El {
-    let label_owned = label.to_owned();
     let minus = on_change.clone();
     let plus = on_change;
-    row()
+    setting_row(state, p, label)
         .key(format!("number-{label}"))
-        .w_full()
-        .h(34.0)
-        .gap(8.0)
-        .center_y()
-        .child(
-            text(label_owned)
-                .font(ui_font(state))
-                .color(p.text)
-                .w(160.0),
-        )
         .child(step_button(
             state,
             p,
