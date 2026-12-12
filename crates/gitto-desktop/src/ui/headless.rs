@@ -575,16 +575,19 @@ fn folding_a_pane_slides_without_flashing() {
                 rt.frame(1.0 / 60.0);
                 for (name, (want, _)) in panes.iter().zip(&before) {
                     let (rect, opacity) = rt.presented(name).unwrap();
-                    assert!(
-                        (opacity - 1.0).abs() < 0.01,
-                        "{key}: {name} opacity {opacity} during the slide"
-                    );
                     if *name == folded {
+                        // The folding pane itself fades out at the tail of
+                        // the slide (and back in on open); nothing else may.
                         assert!(
                             (rect[2] - want[2]).abs() < 0.5,
                             "{key}: {name} width {} squashed from {}",
                             rect[2],
                             want[2]
+                        );
+                    } else {
+                        assert!(
+                            (opacity - 1.0).abs() < 0.01,
+                            "{key}: {name} opacity {opacity} during the slide"
                         );
                     }
                 }
@@ -610,6 +613,12 @@ fn folding_a_pane_slides_without_flashing() {
                 "{key}: {dock} settled at {}, want {want_w}",
                 rect[2]
             );
+            let (_, folded_opacity) = rt.presented(folded).unwrap();
+            let want_opacity = if round == 0 { 0.0 } else { 1.0 };
+            assert!(
+                (folded_opacity - want_opacity).abs() < 0.01,
+                "{key}: {folded} settled opacity {folded_opacity}, want {want_opacity}"
+            );
         }
         assert!(saw_slide, "{toggle}: {dock} never slid through its widths");
     }
@@ -618,7 +627,7 @@ fn folding_a_pane_slides_without_flashing() {
 #[test]
 fn focus_mode_slides_without_flashing() {
     // Focus Mode retargets every slot to width 0 on the same springs:
-    // side panes clip away at full opacity while Content grows over them.
+    // side panes clip and fade away at the tail while Content grows over them.
     let panes = ["files-pane", "content-pane", "changes-pane", "commits-pane"];
     let docks = ["files-dock", "changes-dock", "commits-dock"];
     let mut rt = Runtime::new(
@@ -642,13 +651,11 @@ fn focus_mode_slides_without_flashing() {
         let mut saw_slide = false;
         for _ in 0..40 {
             rt.frame(1.0 / 60.0);
-            for pane in panes {
-                let (_, opacity) = rt.presented(pane).unwrap();
-                assert!(
-                    (opacity - 1.0).abs() < 0.01,
-                    "focus round {round}: {pane} opacity {opacity} during the slide"
-                );
-            }
+            let (_, opacity) = rt.presented("content-pane").unwrap();
+            assert!(
+                (opacity - 1.0).abs() < 0.01,
+                "focus round {round}: content-pane opacity {opacity} during the slide"
+            );
             let (content, _) = rt.presented("content-pane").unwrap();
             let lo = before_content[2].min(1400.0);
             if content[2] > lo + 30.0 && content[2] < 1400.0 {
@@ -656,9 +663,17 @@ fn focus_mode_slides_without_flashing() {
             }
         }
         assert!(saw_slide, "focus round {round}: content never slid");
-        for dock in docks {
+        for (dock, pane) in docks
+            .iter()
+            .zip(panes.iter().filter(|p| **p != "content-pane"))
+        {
             let (rect, _) = rt.presented(dock).unwrap();
-            let want_w = if round == 0 { 0.0 } else { rect[2] };
+            let (_, opacity) = rt.presented(pane).unwrap();
+            let want_opacity = if round == 0 { 0.0 } else { 1.0 };
+            assert!(
+                (opacity - want_opacity).abs() < 0.01,
+                "focus round {round}: {pane} settled opacity {opacity}, want {want_opacity}"
+            );
             if round == 0 {
                 assert!(
                     rect[2] < 1.5,
@@ -666,7 +681,7 @@ fn focus_mode_slides_without_flashing() {
                     rect[2]
                 );
             } else {
-                assert!(want_w > 100.0, "focus restore: {dock} at {rect:?}");
+                assert!(rect[2] > 100.0, "focus restore: {dock} at {rect:?}");
             }
         }
     }
@@ -759,10 +774,18 @@ fn folding_a_right_pane_while_stacked_lands_without_flashing() {
             rt.frame(1.0 / 60.0);
             for pane in ["content-pane", "changes-pane", "commits-pane"] {
                 let (_, opacity) = rt.presented(pane).unwrap();
+                // The stacked flip lands at once: opacity is only ever
+                // fully on or fully off, never partway through a fade.
                 assert!(
-                    (opacity - 1.0).abs() < 0.01,
+                    opacity < 0.01 || (opacity - 1.0).abs() < 0.01,
                     "{toggle} step {step}: {pane} opacity {opacity}"
                 );
+                if pane == "content-pane" {
+                    assert!(
+                        (opacity - 1.0).abs() < 0.01,
+                        "{toggle} step {step}: content-pane opacity {opacity}"
+                    );
+                }
             }
         }
     }

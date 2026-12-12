@@ -110,6 +110,9 @@ pub(super) fn pane_toggle(p: &Palette, pane: Pane, folded: bool) -> El {
             .pt(14.)
             .gap(9.)
             .center_y()
+            // Above the clipped pane body (its scroll rows paint over
+            // siblings regardless of paint order).
+            .raise()
             .transition(rune::Transition::none())
             .focusable(true)
             .role("button")

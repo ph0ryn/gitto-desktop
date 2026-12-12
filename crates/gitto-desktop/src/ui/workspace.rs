@@ -1,6 +1,6 @@
 //! The pane layout around the content area.
 
-use rune::{El, Transition, col, el, row};
+use rune::{AnimExt, El, Transition, col, el, row};
 use rune_kit::shell::TabOrientation;
 
 use crate::settings::Pane;
@@ -86,6 +86,15 @@ fn dock(
     trailing: bool,
     strip: Option<El>,
 ) -> El {
+    // The body's scroll rows can paint past the slot's clip in the real
+    // presenter, so a folded body also fades out at the tail of the slide
+    // (the rune-kit dock does the same): solid while it folds, gone once
+    // closed. Opening fades in quickly as the slot springs back.
+    let fade: rune::Anim = if shown {
+        rune::Curve::tween(0.12, rune::Easing::EASE_OUT).into()
+    } else {
+        rune::Curve::tween(0.12, rune::Easing::EASE_IN).delay(0.22)
+    };
     let mut body = el()
         .key(body_key)
         .w(body_w)
@@ -96,12 +105,18 @@ fn dock(
             if trailing { Some(0.0) } else { None },
             Some(0.0),
         )
+        .opacity(if shown { 1.0 } else { 0.0 })
+        .opacity_motion(fade)
         .transition(Transition::none())
         .child(pane_el.w_full().h_full().min_w(0.0).min_h(0.0));
     if !shown {
         body = body.inert().a11y_hidden();
     }
-    let mut host = el().key(host_key).h_full().clip_soft(0.0).child(body);
+    // clip_x, not clip_soft: a soft clip only fades edges and never crops,
+    // so the full-width body would bleed past the folded slot over its
+    // neighbours (the rune-kit dock also fades its body out and lets the
+    // main pane paint over the overflow; ours stays opaque, so crop hard).
+    let mut host = el().key(host_key).h_full().clip_x().child(body);
     if let Some(strip) = strip {
         host = host.child(strip.pin(None, Some(0.0), Some(0.0), Some(0.0)));
     }
