@@ -581,9 +581,9 @@ pub fn load_view(
         return Err("the read was cancelled".to_owned());
     }
     let tree = repo
-        .tree(
+        .tree_with_changes(
             &comparison,
-            &options,
+            &changes,
             TreeOptions {
                 include_unmodified: true,
             },
@@ -600,14 +600,6 @@ pub fn load_view(
         comparison: &comparison,
         changes: &changes,
     };
-    let records = confirmed_records(&snapshot, &context.stored, &context.limits, &options);
-    let known: HashSet<ReadKey> = records.iter().map(|(key, _)| key.clone()).collect();
-    let read_rows = changes
-        .changes
-        .iter()
-        .map(|change| known.contains(&snapshot.row_key(change)))
-        .collect();
-
     let (file, file_error, files, file_failures) = match selection {
         Some(selection) => {
             match load_file(&snapshot, &selection, &context.limits, context.conflict) {
@@ -620,6 +612,30 @@ pub fn load_view(
             (None, None, files, failures)
         }
     };
+
+    // Files just read for display already carry their stamps, so confirming
+    // the stored records costs no second read of those sides.
+    let mut loaded_stamps: std::collections::HashMap<ReadKey, ReadStamp> =
+        std::collections::HashMap::new();
+    if let Some(file) = &file {
+        loaded_stamps.insert(file.key.clone(), file.stamp.clone());
+    }
+    for (_, loaded) in &files {
+        loaded_stamps.insert(loaded.key.clone(), loaded.stamp.clone());
+    }
+    let records = confirmed_records(
+        &snapshot,
+        &context.stored,
+        &context.limits,
+        &options,
+        &loaded_stamps,
+    );
+    let known: HashSet<ReadKey> = records.iter().map(|(key, _)| key.clone()).collect();
+    let read_rows = changes
+        .changes
+        .iter()
+        .map(|change| known.contains(&snapshot.row_key(change)))
+        .collect();
     Ok(LoadedView {
         branch: repo.current_branch().map_err(describe)?,
         comparison,
@@ -691,37 +707,65 @@ pub fn change_read_key(
 
 /// Re-checks the stored read records of one comparison against today's content.
 ///
-/// Only rows the user read before are read again; every other row stays unread
-/// without running Git for it.
+/// Only rows the user read before are checked; every other row stays unread
+/// without running Git for it. Rows just loaded for display reuse their
+/// stamps, and the rest are stamped in one batch that shares its tree and
+/// index listings instead of re-reading both sides of every row.
 fn confirmed_records(
     snapshot: &ReadSnapshot<'_>,
     stored: &[StoredRead],
     limits: &ReadLimits,
     options: &ReadOptions,
+    loaded_stamps: &std::collections::HashMap<ReadKey, ReadStamp>,
 ) -> Vec<(ReadKey, ReadStamp)> {
-    let mut confirmed = Vec::new();
-    for change in &snapshot.changes.changes {
+    let mut stored_by_key: std::collections::HashMap<ReadKey, &StoredRead> =
+        std::collections::HashMap::new();
+    for record in stored {
+        if let Some(key) = record.key() {
+            stored_by_key.entry(key).or_insert(record);
+        }
+    }
+    // One outcome slot per change, in list order; pending rows are stamped
+    // together after the rows already on screen are settled.
+    let mut outcomes: Vec<Option<(ReadKey, ReadStamp)>> =
+        vec![None; snapshot.changes.changes.len()];
+    let mut pending: Vec<(usize, ReadKey, gitto_core::VersionPair)> = Vec::new();
+    for (index, change) in snapshot.changes.changes.iter().enumerate() {
         if options.is_cancelled() {
             break;
         }
         let key = snapshot.row_key(change);
-        let Some(record) = stored
-            .iter()
-            .find(|record| record.key().as_ref() == Some(&key))
-        else {
+        let Some(record) = stored_by_key.get(&key) else {
             continue;
         };
+        if let Some(stamp) = loaded_stamps.get(&key) {
+            if record.matches(stamp) {
+                outcomes[index] = Some((key, stamp.clone()));
+            }
+            continue;
+        }
         let Ok(versions) = snapshot.repo.change_versions(snapshot.comparison, change) else {
             continue;
         };
-        let Ok(stamp) = snapshot.repo.read_stamp(&versions.pair, limits) else {
-            continue;
-        };
-        if record.matches(&stamp) {
-            confirmed.push((key, stamp));
+        pending.push((index, key, versions.pair));
+    }
+    if !options.is_cancelled() && !pending.is_empty() {
+        let pairs: Vec<gitto_core::VersionPair> =
+            pending.iter().map(|(_, _, pair)| pair.clone()).collect();
+        let stamps = snapshot.repo.read_stamps(&pairs, limits);
+        for ((index, key, _), stamp) in pending.iter().zip(stamps) {
+            let Ok(stamp) = stamp else {
+                continue;
+            };
+            if stored_by_key
+                .get(key)
+                .is_some_and(|record| record.matches(&stamp))
+            {
+                outcomes[*index] = Some((key.clone(), stamp));
+            }
         }
     }
-    confirmed
+    outcomes.into_iter().flatten().collect()
 }
 
 /// Reads one file of a comparison into content, diff and stamp.
@@ -1010,6 +1054,7 @@ mod tests {
             std::slice::from_ref(&record),
             &ReadLimits::default(),
             &ReadOptions::default(),
+            &std::collections::HashMap::new(),
         );
         assert_eq!(confirmed.len(), 1);
         std::fs::write(dir.path().join("a.txt"), "changed again\n").unwrap();
@@ -1018,6 +1063,7 @@ mod tests {
             &[record],
             &ReadLimits::default(),
             &ReadOptions::default(),
+            &std::collections::HashMap::new(),
         );
         assert!(confirmed.is_empty(), "new content is unread again");
     }

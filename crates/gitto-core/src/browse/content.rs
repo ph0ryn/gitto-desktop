@@ -213,7 +213,9 @@ impl Repository {
         }
         if mode == FileMode::Symlink {
             let target = blob::read_blob(runner, oid)?;
-            return Ok((mode, ContentState::Symlink { target }));
+            let state = ContentState::Symlink { target };
+            super::read_state::remember_blob_digest(oid, limits, &state);
+            return Ok((mode, state));
         }
         let Some((_, size)) = blob::object_check(runner, oid)? else {
             return Ok((
@@ -224,6 +226,7 @@ impl Repository {
             ));
         };
         let state = read_blob_state(runner, oid, size, limits)?;
+        super::read_state::remember_blob_digest(oid, limits, &state);
         Ok((mode, state))
     }
 

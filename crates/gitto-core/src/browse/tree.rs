@@ -105,8 +105,19 @@ impl Repository {
         options: &ReadOptions,
         tree_options: TreeOptions,
     ) -> Result<FileTree, TreeError> {
-        let base = self.all_files(comparison.new)?;
         let changes = self.changes(comparison, options)?;
+        self.tree_with_changes(comparison, &changes, tree_options)
+    }
+
+    /// Builds the tree from an already-read change list, so a caller that
+    /// displays the changes does not pay for reading them twice.
+    pub fn tree_with_changes(
+        &self,
+        comparison: &Comparison,
+        changes: &crate::browse::changes::ChangeList,
+        tree_options: TreeOptions,
+    ) -> Result<FileTree, TreeError> {
+        let base = self.all_files(comparison.new)?;
 
         let mut marks: BTreeMap<RepoPath, ChangeMark> = BTreeMap::new();
         let mut deleted_modes: BTreeMap<RepoPath, FileMode> = BTreeMap::new();

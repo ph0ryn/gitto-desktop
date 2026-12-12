@@ -109,6 +109,70 @@ fn staged_bytes_and_working_bytes_share_a_digest() {
 }
 
 #[test]
+fn batched_stamps_match_single_stamps_and_track_worktree_edits() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "one\n");
+    repo.write("b.txt", "base\n");
+    repo.commit_all("initial");
+    repo.write("a.txt", "one\ntwo\n");
+    repo.write("b.txt", "staged\n");
+    repo.run(&["add", "b.txt"]);
+    repo.write("b.txt", "staged\nmore\n");
+
+    let repository = repo.open();
+    let comparison = repository.open_working_tree().unwrap();
+    let changes = repository
+        .changes(&comparison, &gitto_core::ReadOptions::default())
+        .unwrap();
+    assert_eq!(
+        changes.changes.len(),
+        3,
+        "staged, unstaged and modified rows"
+    );
+    let pairs: Vec<_> = changes
+        .changes
+        .iter()
+        .map(|change| {
+            repository
+                .change_versions(&comparison, change)
+                .unwrap()
+                .pair
+        })
+        .collect();
+    let limits = ReadLimits::default();
+    let singles: Vec<_> = pairs
+        .iter()
+        .map(|pair| repository.read_stamp(pair, &limits).unwrap())
+        .collect();
+    let batched: Vec<_> = repository
+        .read_stamps(&pairs, &limits)
+        .into_iter()
+        .map(|stamp| stamp.unwrap())
+        .collect();
+    assert_eq!(batched, singles, "batched stamps equal per-pair stamps");
+    // A second pass runs with every blob digest already cached.
+    let again: Vec<_> = repository
+        .read_stamps(&pairs, &limits)
+        .into_iter()
+        .map(|stamp| stamp.unwrap())
+        .collect();
+    assert_eq!(again, singles);
+
+    repo.write("a.txt", "one\ntwo\nthree\n");
+    let edited: Vec<_> = repository
+        .read_stamps(&pairs, &limits)
+        .into_iter()
+        .map(|stamp| stamp.unwrap())
+        .collect();
+    assert_ne!(edited[0], singles[0], "the edited working side differs");
+    assert_eq!(edited[1], singles[1], "the staged side is untouched");
+    assert_eq!(
+        edited[2], singles[2],
+        "the staged-then-edited rows are untouched"
+    );
+}
+
+#[test]
 fn read_key_identity_includes_registration_worktree_and_comparison() {
     let comparison = ComparisonKey::Commit {
         commit: gitto_core::Oid::from_hex("1111111111111111111111111111111111111111").unwrap(),
