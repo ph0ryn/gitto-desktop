@@ -156,7 +156,9 @@ fn selecting_a_nested_change_reveals_it_in_the_file_tree() {
         .state
         .change_items()
         .iter()
-        .position(|item| matches!(item,crate::app::ChangeItem::Change(i) if *i==index))
+        .position(
+            |item| matches!(item, crate::app::ChangeItem::Change { index: i, .. } if *i == index),
+        )
         .unwrap();
     let (x, y) = rt.find(&format!("change-row-{row}")).unwrap();
     rt.pointer_down(x, y);

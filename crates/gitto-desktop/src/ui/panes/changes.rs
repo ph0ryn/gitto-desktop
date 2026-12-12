@@ -66,23 +66,33 @@ pub(in crate::ui) fn changes_pane(state: &State, p: &Palette) -> El {
                             key,
                             folded,
                             unread,
+                            depth,
                         }) => {
                             let key = key.clone();
-                            row()
+                            let mut item = row()
                                 .key(format!("folder-{}-{}", key.1, key.2))
                                 .w_full()
                                 .h(30.)
-                                .px(9.)
+                                .pl(9. + *depth as f32 * 15.)
+                                .pr(9.)
                                 .gap(5.)
                                 .center_y()
                                 .focusable(true)
                                 .role("treeitem")
                                 .label(key.2.display())
                                 .help(key.2.display())
-                                .hover_fill(palette.muted.alpha(0.07))
-                                .child(folder_symbol(!folded, &palette))
+                                .hover_fill(palette.muted.alpha(0.07));
+                            for level in 0..*depth {
+                                item = item.child(
+                                    el().absolute(15. + 15. * level as f32, 0.)
+                                        .w(1.)
+                                        .h(30.)
+                                        .fill(palette.border),
+                                );
+                            }
+                            item.child(folder_symbol(!folded, &palette))
                                 .child(
-                                    text(key.2.display())
+                                    text(key.2.name_display())
                                         .font(if *unread {
                                             strong(state)
                                         } else {
@@ -98,10 +108,10 @@ pub(in crate::ui) fn changes_pane(state: &State, p: &Palette) -> El {
                                     }
                                 })
                         }
-                        Some(crate::app::ChangeItem::Change(index)) => state
+                        Some(crate::app::ChangeItem::Change { index, depth }) => state
                             .active_view()
                             .and_then(|v| v.changes.changes.get(*index))
-                            .map(|change| change_row(state, &palette, *index, change))
+                            .map(|change| change_row(state, &palette, *index, *depth, change))
                             .unwrap_or_else(el),
                         None => el(),
                     },
@@ -145,7 +155,13 @@ fn group_row(state: &State, p: &Palette, label: &str, additions: u32, deletions:
         .child(stats(state, p, additions, deletions))
 }
 
-fn change_row(state: &State, p: &Palette, index: usize, change: &gitto_core::FileChange) -> El {
+fn change_row(
+    state: &State,
+    p: &Palette,
+    index: usize,
+    depth: usize,
+    change: &gitto_core::FileChange,
+) -> El {
     let read = state.is_row_read(index);
     let selected = state.selected_change_index() == Some(index);
     let current = state
@@ -184,30 +200,22 @@ fn change_row(state: &State, p: &Palette, index: usize, change: &gitto_core::Fil
         // The file the whole diff is scrolled to (`ui.md`, "ペイン間の同期").
         item = item.fill(p.accent.alpha(0.10));
     }
-    if let Some(path) = change.new_path.as_ref().or(change.old_path.as_ref()) {
-        if !selected {
-            item = item.hover_fill(p.muted.alpha(0.07));
-        }
-        if path.depth() > 1 {
-            item = item
-                .pl(24.)
-                .child(el().absolute(15., 0.).w(1.).h(30.).fill(p.border));
+    if (change.new_path.is_some() || change.old_path.is_some()) && !selected {
+        item = item.hover_fill(p.muted.alpha(0.07));
+    }
+    if depth > 0 {
+        item = item.pl(9. + depth as f32 * 15.);
+        for level in 0..depth {
+            item = item.child(
+                el().absolute(15. + 15. * level as f32, 0.)
+                    .w(1.)
+                    .h(30.)
+                    .fill(p.border),
+            );
         }
     }
-    if let Some(staged) = change.stage_check {
-        let mut check = row()
-            .size(13., 13.)
-            .radius(3.)
-            .center()
-            .border_sides([1.; 4], p.muted);
-        if staged {
-            check = check
-                .fill(p.accent)
-                .child(icon(&g::CHECK_SMALL, 12.).color(p.code));
-        }
-        item = item.child(check);
-    }
-    item.child(file_symbol(&name, p))
+    item = item
+        .child(file_symbol(&name, p))
         .child(
             text(name)
                 .help_when_truncated(
@@ -224,7 +232,21 @@ fn change_row(state: &State, p: &Palette, index: usize, change: &gitto_core::Fil
                 .min_w(0.)
                 .grow(1.),
         )
-        .child(stats(state, p, change.additions, change.deletions))
+        .child(stats(state, p, change.additions, change.deletions));
+    if let Some(staged) = change.stage_check {
+        let mut check = row()
+            .size(13., 13.)
+            .radius(3.)
+            .center()
+            .border_sides([1.; 4], p.muted);
+        if staged {
+            check = check
+                .fill(p.accent)
+                .child(icon(&g::CHECK_SMALL, 12.).color(p.code));
+        }
+        item = item.child(check);
+    }
+    item
 }
 
 fn change_status_label(change: &gitto_core::FileChange) -> &'static str {

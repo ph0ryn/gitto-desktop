@@ -651,10 +651,9 @@ impl State {
             self.follow_change = false;
             if let Some(id) = self.tabs.active()
                 && let Some(change) = self.visible_change.get(&id).copied()
-                && let Some(row) = self
-                    .change_items()
-                    .iter()
-                    .position(|item| matches!(item, ChangeItem::Change(index) if *index == change))
+                && let Some(row) = self.change_items().iter().position(
+                    |item| matches!(item, ChangeItem::Change { index, .. } if *index == change),
+                )
             {
                 // Keep the Changes current row in view without touching history.
                 tx.scroll_to_instant("changes-list", 0.0, row as f32 * 30.0);
@@ -2169,35 +2168,24 @@ impl State {
                 additions,
                 deletions,
             });
-            let mut folders = BTreeMap::<RepoPath, Vec<usize>>::new();
-            let mut root = Vec::new();
+            let mut folders = BTreeMap::<RepoPath, ChangeFolder>::new();
+            let mut root_files = Vec::new();
             for index in group {
                 let change = &view.changes.changes[index];
-                if let Some(folder) = change
-                    .new_path
-                    .as_ref()
-                    .or(change.old_path.as_ref())
-                    .and_then(RepoPath::parent)
-                {
-                    folders.entry(folder).or_default().push(index);
-                } else {
-                    root.push(index);
+                let unread = !self.is_row_read(index);
+                match change.new_path.as_ref().or(change.old_path.as_ref()) {
+                    Some(path) => insert_change(&mut folders, &mut root_files, path, index, unread),
+                    None => root_files.push(index),
                 }
             }
-            for (path, indices) in folders {
-                let key = (tab, label, path);
-                let folded = self.folded_changes.contains(&key);
-                let unread = indices.iter().any(|&i| !self.is_row_read(i));
-                items.push(ChangeItem::Folder {
-                    key,
-                    folded,
-                    unread,
-                });
-                if !folded {
-                    items.extend(indices.into_iter().map(ChangeItem::Change));
-                }
+            for folder in folders.values() {
+                push_change_folder(&mut items, folder, 0, tab, label, &self.folded_changes);
             }
-            items.extend(root.into_iter().map(ChangeItem::Change));
+            items.extend(
+                root_files
+                    .into_iter()
+                    .map(|index| ChangeItem::Change { index, depth: 0 }),
+            );
         }
         items
     }
@@ -3381,13 +3369,99 @@ pub enum ChangeItem {
         key: (u64, &'static str, RepoPath),
         folded: bool,
         unread: bool,
+        depth: usize,
     },
     Group {
         label: &'static str,
         additions: u32,
         deletions: u32,
     },
-    Change(usize),
+    Change {
+        index: usize,
+        depth: usize,
+    },
+}
+
+/// One directory of the Changes tree: the folders and files directly under
+/// it, with `unread` propagated from every descendant file.
+struct ChangeFolder {
+    path: RepoPath,
+    folders: BTreeMap<RepoPath, ChangeFolder>,
+    files: Vec<usize>,
+    unread: bool,
+}
+
+fn insert_change(
+    folders: &mut BTreeMap<RepoPath, ChangeFolder>,
+    root_files: &mut Vec<usize>,
+    path: &RepoPath,
+    index: usize,
+    unread: bool,
+) {
+    let folder_paths: Vec<RepoPath> = path
+        .as_bytes()
+        .iter()
+        .enumerate()
+        .filter(|(_, byte)| **byte == b'/')
+        .map(|(slash, _)| {
+            RepoPath::parse(&path.as_bytes()[..slash])
+                .expect("a prefix of a valid RepoPath is a valid RepoPath")
+        })
+        .collect();
+    insert_change_into(folders, root_files, &folder_paths, index, unread);
+}
+
+fn insert_change_into(
+    folders: &mut BTreeMap<RepoPath, ChangeFolder>,
+    files: &mut Vec<usize>,
+    folder_paths: &[RepoPath],
+    index: usize,
+    unread: bool,
+) {
+    let Some((first, rest)) = folder_paths.split_first() else {
+        files.push(index);
+        return;
+    };
+    let folder = folders
+        .entry(first.clone())
+        .or_insert_with(|| ChangeFolder {
+            path: first.clone(),
+            folders: BTreeMap::new(),
+            files: Vec::new(),
+            unread: false,
+        });
+    if unread {
+        folder.unread = true;
+    }
+    insert_change_into(&mut folder.folders, &mut folder.files, rest, index, unread);
+}
+
+fn push_change_folder(
+    items: &mut Vec<ChangeItem>,
+    folder: &ChangeFolder,
+    depth: usize,
+    tab: u64,
+    label: &'static str,
+    folded_changes: &BTreeSet<(u64, &'static str, RepoPath)>,
+) {
+    let key = (tab, label, folder.path.clone());
+    let folded = folded_changes.contains(&key);
+    items.push(ChangeItem::Folder {
+        key,
+        folded,
+        unread: folder.unread,
+        depth,
+    });
+    if folded {
+        return;
+    }
+    for child in folder.folders.values() {
+        push_change_folder(items, child, depth + 1, tab, label, folded_changes);
+    }
+    items.extend(folder.files.iter().map(|&index| ChangeItem::Change {
+        index,
+        depth: depth + 1,
+    }));
 }
 
 /// One visible row of the file tree.
@@ -3970,6 +4044,139 @@ mod tests {
                 .map(|tab| tab.registration)
                 .collect::<Vec<_>>(),
             order
+        );
+    }
+
+    #[test]
+    fn changes_are_nested_by_path_with_folder_depth_and_unread() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let paths = [
+            "src/ui.rs",
+            "src/ui/chrome.rs",
+            "src/ui/panes/changes.rs",
+            "src/ui/panes/mod.rs",
+            "top.rs",
+        ];
+        for path in paths {
+            let file = root.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "one\n").unwrap();
+        }
+        git(root, &["init", "-q"]);
+        git(root, &["add", "."]);
+        git(root, &["commit", "-qm", "first"]);
+        for path in paths {
+            std::fs::write(root.join(path), "one\ntwo\n").unwrap();
+        }
+        let view = crate::load::load_view(
+            1,
+            root.to_path_buf(),
+            ViewRequest::WorkingTree,
+            None,
+            ReadContext::default(),
+        )
+        .unwrap();
+        let mut state = state();
+        let id = state.tabs.open(
+            1,
+            root.to_path_buf(),
+            "repo".into(),
+            ViewPoint::diff(ViewRequest::WorkingTree),
+        );
+        state.views.insert(id, TabData::loaded(view));
+        let outline = |state: &State| -> Vec<String> {
+            state
+                .change_items()
+                .iter()
+                .map(|item| match item {
+                    ChangeItem::Group { label, .. } => format!("G:{label}"),
+                    ChangeItem::Folder {
+                        key, unread, depth, ..
+                    } => format!(
+                        "F{depth}:{}:{}",
+                        key.2.display(),
+                        if *unread { "unread" } else { "read" }
+                    ),
+                    ChangeItem::Change { index, depth } => {
+                        let change = &state.active_view().unwrap().changes.changes[*index];
+                        let path = change
+                            .new_path
+                            .as_ref()
+                            .or(change.old_path.as_ref())
+                            .unwrap()
+                            .display();
+                        format!("C{depth}:{path}")
+                    }
+                })
+                .collect()
+        };
+        assert_eq!(
+            outline(&state),
+            [
+                "G:Tracked",
+                "F0:src:unread",
+                "F1:src/ui:unread",
+                "F2:src/ui/panes:unread",
+                "C3:src/ui/panes/changes.rs",
+                "C3:src/ui/panes/mod.rs",
+                "C2:src/ui/chrome.rs",
+                "C1:src/ui.rs",
+                "C0:top.rs",
+            ]
+        );
+        // Every ancestor folder stays unread while one descendant is unread,
+        // and returns to read once the last unread descendant is read.
+        let deep = {
+            let view = state.views.get_mut(&id).unwrap().view.as_mut().unwrap();
+            view.read_rows.fill(true);
+            let deep = view
+                .changes
+                .changes
+                .iter()
+                .position(|change| {
+                    change
+                        .new_path
+                        .as_ref()
+                        .is_some_and(|path| path.display() == "src/ui/panes/changes.rs")
+                })
+                .unwrap();
+            view.read_rows[deep] = false;
+            deep
+        };
+        assert_eq!(
+            outline(&state)[1..4],
+            [
+                "F0:src:unread",
+                "F1:src/ui:unread",
+                "F2:src/ui/panes:unread"
+            ]
+        );
+        state
+            .views
+            .get_mut(&id)
+            .unwrap()
+            .view
+            .as_mut()
+            .unwrap()
+            .read_rows[deep] = true;
+        assert_eq!(
+            outline(&state)[1..4],
+            ["F0:src:read", "F1:src/ui:read", "F2:src/ui/panes:read"]
+        );
+        // Folding a folder folds its whole subtree, not just its direct files.
+        state
+            .folded_changes
+            .insert((id, "Tracked", RepoPath::parse(b"src/ui").unwrap()));
+        assert_eq!(
+            outline(&state),
+            [
+                "G:Tracked",
+                "F0:src:read",
+                "F1:src/ui:read",
+                "C1:src/ui.rs",
+                "C0:top.rs"
+            ]
         );
     }
 
