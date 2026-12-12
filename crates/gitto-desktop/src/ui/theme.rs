@@ -17,6 +17,10 @@ pub struct Palette {
     pub text: Color,
     pub muted: Color,
     pub border: Color,
+    /// Pane divider line. Solid, unlike `border`: the divider column has no
+    /// pane fill beneath it, so a translucent colour shows the glass
+    /// material through and renders far brighter than intended.
+    pub divider: Color,
     pub accent: Color,
     pub addition: Color,
     pub deletion: Color,
@@ -46,6 +50,7 @@ pub(super) fn palette(
             text: Color::srgb(0xEFF2F7),
             muted: Color::srgb(0xB7C1D0),
             border: Color::WHITE.alpha(0.13),
+            divider: Color::srgb(0x383C44),
             accent: Color::srgb(0x81A8F8),
             addition: Color::srgb(0x72C58B),
             deletion: Color::srgb(0xF0808A),
@@ -63,6 +68,7 @@ pub(super) fn palette(
             text: Color::srgb(0x222B39),
             muted: Color::srgb(0x536179),
             border: Color::srgb(0xDDE2EA),
+            divider: Color::srgb(0xDDE2EA),
             accent: Color::srgb(0x245BC3),
             addition: Color::srgb(0x237445),
             deletion: Color::srgb(0xBE374A),
