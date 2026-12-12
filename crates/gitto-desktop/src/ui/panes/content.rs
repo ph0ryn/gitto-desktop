@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use rune::{Color, El, Live, ScrollPos, ScrollSpec, col, el, row, text};
+use rune::{Color, El, Live, ScrollPos, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::glyphs as g;
 use rune_kit::{ScrollBar, ScrollBarStyle};
 
@@ -426,6 +426,29 @@ fn content_body(state: &State, p: &Palette, mode: SourceMode) -> El {
     }
 }
 
+/// Minimum width of the line-number gutter, in digits: the column is five
+/// digits wide whatever the file, with the kit's symmetric 10 pt padding on
+/// each side of the digit lane, and the numbers right-aligned inside it
+/// (the kit draws them `Align::End` across the lane, so short numbers end
+/// at the same right edge as long ones). Only a file whose numbers reach
+/// six digits widens the column, by exactly the extra digit.
+const MIN_GUTTER_DIGITS: usize = 5;
+
+fn decimal_digits(n: usize) -> usize {
+    (n.max(1).ilog10() as usize) + 1
+}
+
+/// The file view's gutter width for `line_count` lines: the kit measure for
+/// at least [`MIN_GUTTER_DIGITS`] digits (the measured width of that many
+/// `8` glyphs plus 2x10 pt of padding), wider only when the line count
+/// itself needs more digits.
+fn file_gutter_w(line_count: usize, style: TextStyle) -> f32 {
+    rune_kit::code_editor::gutter_width_for_digits(
+        decimal_digits(line_count).max(MIN_GUTTER_DIGITS),
+        style,
+    )
+}
+
 fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> El {
     let side = if matches!(file.view.new.state, gitto_core::ContentState::Absent) {
         &file.view.old
@@ -467,6 +490,7 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
         .wrap_anywhere(wrap)
         .by_line(wrap)
         .style(style)
+        .gutter_digits(MIN_GUTTER_DIGITS)
         .padding(16., 14.)
         .active_line(active_line)
         .layout_handle(&handle);
@@ -477,11 +501,13 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
     // gutter is not sticky, so it would scroll away with the code — and pinned to the
     // left edge with `sticky_left`. Its width is the one the horizontal bar's track
     // starts after, so the bar never runs under the numbers.
-    // The width of the line-number gutter in both modes: the wrapped view's
-    // built-in gutter uses the same measure for a plain sequential file, and
-    // the standalone gutter below it is built to this width when unwrapped.
+    // The width of the line-number gutter in both modes, at least five
+    // digits wide (`MIN_GUTTER_DIGITS`): the wrapped view's built-in gutter
+    // is told the same minimum (`gutter_digits` above), and the standalone
+    // gutter below it is built to this width when unwrapped. A file whose
+    // numbers reach six digits widens both by the same measure.
     let line_count = content.bytes().filter(|b| *b == b'\n').count() + 1;
-    let gutter_w = rune_kit::code_editor::gutter_width_for_lines(line_count, style);
+    let gutter_w = file_gutter_w(line_count, style);
     let code = if wrap {
         view.build(&kit)
     } else {
@@ -610,18 +636,39 @@ fn diff_panel(state: &State, p: &Palette) -> El {
     let wrap = state.settings.wrap;
     // The annotation gutter width in both wrap modes: the horizontal bar
     // starts after it while unwrapped, and a single file's gutter column
-    // (below) is built to it in either mode.
-    let gutter_w = {
+    // (below) is built to it in either mode. A single file's gutter is
+    // widened to the five-digit measure (`diff_gutter_extra`): the fixed
+    // column takes the widened width and the diff root is padded left by
+    // the same extra, so the kit gutter's right edge lands on the column's.
+    // The overview keeps the natural widths.
+    let lanes = if state.active_diff().mode() == rune_kit::diff::DiffMode::Unified {
+        2
+    } else {
+        1
+    };
+    let (gutter_w, gutter_shift) = {
         let diff = state.active_diff();
         let files = match diff.only() {
             Some(f) => f..f.saturating_add(1).min(diff.files().len()),
             None => 0..diff.files().len(),
         };
-        files
-            .map(|f| diff_view.annotation_gutter_w(diff, f))
-            .fold(0.0_f32, f32::max)
+        let adv = diff_mono_advance(&kit);
+        let mut shift = 0.0;
+        let w = files
+            .map(|f| {
+                let extra = if single {
+                    let extra = diff_gutter_extra(&diff.files()[f], adv, lanes);
+                    shift = extra;
+                    extra
+                } else {
+                    0.0
+                };
+                diff_view.annotation_gutter_w(diff, f) + extra
+            })
+            .fold(0.0_f32, f32::max);
+        (w, shift)
     };
-    let bars = Rc::new(DiffBars::new(header_top, gutter_w, wrap, p));
+    let bars = Rc::new(DiffBars::new(header_top, gutter_w, gutter_shift, wrap, p));
     let on_scroll = Rc::clone(&bars);
     let diff = diff_view
         .scroll_bar(false)
@@ -635,9 +682,9 @@ fn diff_panel(state: &State, p: &Palette) -> El {
     // base pixels transparent over the pane, rows and strips alike.)
     let diff = diff.fill(base);
     let diff = if wrap {
-        diff.pr(strip)
+        diff.pl(gutter_shift).pr(strip)
     } else {
-        diff.pr(strip).pb(strip)
+        diff.pl(gutter_shift).pr(strip).pb(strip)
     };
     let diff = diff.child(diff_bar_element(&bars, true));
     let diff = if wrap {
@@ -676,6 +723,64 @@ fn diff_panel(state: &State, p: &Palette) -> El {
     }
 }
 
+/// The kit's diff gutter has no minimum-digits setter at the pinned kit
+/// revision, so its lane width is replicated here, in this one place: one
+/// line-number lane is `(digits * mono_advance + 16).ceil()` points (the
+/// kit's `number_w`), the gutter is a 3 pt bar plus one lane per side
+/// (two in unified mode, one per half in split), and a file's digits are
+/// the decimal digits of its largest shown line number, at least three
+/// (gitto attaches no full texts to the diff state, so the kit's
+/// attached-text term never applies). If the kit's formula changes, this
+/// replication and `annotation_gutter_w` stop agreeing and the single-file
+/// column's right edge drifts from the row gutters' — the headless diff
+/// gutter tests pin that alignment.
+fn diff_number_lane(digits: usize, adv: f32) -> f32 {
+    (digits as f32 * adv + 16.0).ceil()
+}
+
+/// How much wider than the kit's natural gutter a single file's gutter is
+/// made, so every lane is at least [`MIN_GUTTER_DIGITS`] digits wide: zero
+/// once the file's own numbers reach five digits (six and beyond widen the
+/// kit gutter naturally, needing no shift).
+fn diff_gutter_extra_for_digits(natural: usize, adv: f32, lanes: usize) -> f32 {
+    let extra =
+        diff_number_lane(natural.max(MIN_GUTTER_DIGITS), adv) - diff_number_lane(natural, adv);
+    lanes as f32 * extra.max(0.0)
+}
+
+fn diff_gutter_extra(file: &rune_kit::diff::FileDiff, adv: f32, lanes: usize) -> f32 {
+    let natural = decimal_digits(file.last_line() as usize).max(3);
+    diff_gutter_extra_for_digits(natural, adv, lanes)
+}
+
+/// The advance of one monospace digit in the diff's code font, measured
+/// the way the kit measures it for its gutter widths: the widest digit
+/// advance from the font's ASCII metrics, falling back to measuring `0`,
+/// then to 0.6 of the size. The font is the kit default the diff view
+/// uses when no `code_font` override is given (gitto gives none): the
+/// kit mono at 13 pt on 20 pt lines, scaled by the kit's text scale.
+fn diff_mono_advance(kit: &rune_kit::Kit) -> f32 {
+    let font = TextStyle {
+        size: kit.text_size(13.0),
+        line_height: kit.text_size(20.0),
+        ..kit.ty.mono
+    };
+    if let Some((advance, _, _)) = rune::text::ascii_metrics(font) {
+        let digits = (b'0'..=b'9')
+            .map(|b| advance[(b - 0x20) as usize])
+            .fold(0.0_f32, f32::max);
+        if digits.is_finite() && digits > 0.0 {
+            return digits;
+        }
+    }
+    let w = rune::text::measure("0", &[], font, None).0;
+    if w.is_finite() && w > 0.0 {
+        w
+    } else {
+        0.6 * font.size
+    }
+}
+
 /// Diff scroll-bar geometry, in points, matching the shared style's
 /// `webkit_parts(12, 2, 4)`: a 12pt strip with an 8pt thumb pill inset 2pt
 /// from each side, tracks starting 4pt in from the ends, thumb at least
@@ -709,6 +814,10 @@ struct DiffBars {
     viewport_path: RefCell<String>,
     top: f32,
     gutter_w: f32,
+    /// The single-file gutter's left shift: the diff root is padded left by
+    /// this much, so the vertical bar's x (the scroll viewport's right edge
+    /// in root coordinates) sits this far past the viewport width.
+    shift: f32,
     wrap: bool,
     rest: Color,
     hover: Color,
@@ -723,7 +832,7 @@ struct DiffBars {
 }
 
 impl DiffBars {
-    fn new(top: f32, gutter_w: f32, wrap: bool, p: &Palette) -> Self {
+    fn new(top: f32, gutter_w: f32, shift: f32, wrap: bool, p: &Palette) -> Self {
         // Same ink as `content_scroll_bar` (the file view's style), applied
         // to live fills so hover can deepen it without a view commit.
         let rest = p.muted.alpha(0.35);
@@ -732,6 +841,7 @@ impl DiffBars {
             viewport_path: RefCell::new(String::new()),
             top,
             gutter_w,
+            shift,
             wrap,
             rest,
             hover: p.muted.alpha(0.55),
@@ -754,7 +864,7 @@ impl DiffBars {
                 let travel = avail - thumb_len;
                 let frac = (at.offset[1] / at.max[1].max(f32::MIN_POSITIVE)).clamp(0.0, 1.0);
                 self.v_track
-                    .set([at.viewport[0], start, DIFF_BAR_STRIP, avail]);
+                    .set([at.viewport[0] + self.shift, start, DIFF_BAR_STRIP, avail]);
                 self.v_slot.set([
                     DIFF_BAR_EDGE,
                     DIFF_BAR_EDGE + travel * frac,
@@ -766,7 +876,7 @@ impl DiffBars {
             }
             None => {
                 self.v_track.set([
-                    at.viewport[0],
+                    at.viewport[0] + self.shift,
                     self.top + DIFF_BAR_INSET,
                     DIFF_BAR_STRIP,
                     0.0,
@@ -1134,4 +1244,56 @@ fn image_side(
         );
     }
     column
+}
+
+#[cfg(test)]
+mod gutter_tests {
+    use super::*;
+
+    #[test]
+    fn the_file_gutter_is_five_digits_wide_until_the_numbers_need_more() {
+        // The style only sets the scale: equal digit counts measure equal,
+        // and six digits measure wider than five, whatever the metrics are.
+        let style = TextStyle::new(13.0, 400.0).mono();
+        let five = file_gutter_w(28, style);
+        assert_eq!(five, file_gutter_w(9_999, style));
+        assert_eq!(five, file_gutter_w(99_999, style));
+        let six = file_gutter_w(100_000, style);
+        assert!(six > five, "six digits widen: {six} vs five {five}");
+        assert_eq!(six, file_gutter_w(999_999, style));
+        assert!(file_gutter_w(1_000_000, style) > six);
+    }
+
+    #[test]
+    fn the_diff_extra_widens_each_lane_to_five_digits_only() {
+        let adv = 7.2;
+        let lane = |digits: usize| diff_number_lane(digits, adv);
+        // Unified (two lanes): a three-digit file shifts by two lanes'
+        // worth of the two missing digits; split shifts by one lane.
+        assert_eq!(
+            diff_gutter_extra_for_digits(3, adv, 2),
+            2.0 * (lane(5) - lane(3))
+        );
+        assert_eq!(diff_gutter_extra_for_digits(3, adv, 1), lane(5) - lane(3));
+        assert!(diff_gutter_extra_for_digits(3, adv, 2) > 0.0);
+        // Five digits or more need no shift: the kit gutter already agrees
+        // with the five-digit-plus measure, at five and beyond.
+        assert_eq!(
+            diff_gutter_extra_for_digits(4, adv, 2),
+            2.0 * (lane(5) - lane(4))
+        );
+        assert_eq!(diff_gutter_extra_for_digits(5, adv, 2), 0.0);
+        assert_eq!(diff_gutter_extra_for_digits(6, adv, 2), 0.0);
+        assert_eq!(diff_gutter_extra_for_digits(9, adv, 1), 0.0);
+    }
+
+    #[test]
+    fn decimal_digit_counts_match_the_kit_measure() {
+        assert_eq!(decimal_digits(0), 1);
+        assert_eq!(decimal_digits(1), 1);
+        assert_eq!(decimal_digits(9), 1);
+        assert_eq!(decimal_digits(10), 2);
+        assert_eq!(decimal_digits(99_999), 5);
+        assert_eq!(decimal_digits(100_000), 6);
+    }
 }

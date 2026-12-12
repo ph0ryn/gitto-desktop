@@ -3004,15 +3004,16 @@ fn a_single_file_diff_keeps_its_gutter_column_below_the_last_row() {
         let (column, _) = rt
             .presented("diff-gutter-column")
             .unwrap_or_else(|| panic!("{label}: the single-file gutter column draws"));
-        let gutter_w = rt
+        let gutter = rt
             .elements()
             .into_iter()
             .find(|e| e.path.contains("diff-view") && e.path.ends_with("/gutter"))
-            .map(|e| e.rect[2])
+            .map(|e| e.rect)
             .unwrap_or_else(|| panic!("{label}: a diff row gutter draws"));
         assert!(
-            (column[0] - root[0]).abs() < 1.0 && (column[2] - gutter_w).abs() < 1.0,
-            "{label}: the column sits under the row gutters: column {column:?}, gutter width {gutter_w}"
+            (column[0] - root[0]).abs() < 1.0
+                && ((gutter[0] + gutter[2]) - (column[0] + column[2])).abs() < 1.0,
+            "{label}: the column sits under the row gutters, right edges aligned after the five-digit shift: column {column:?}, gutter {gutter:?}"
         );
         assert!(
             (column[3] - root[3]).abs() < 1.0,
@@ -3047,5 +3048,134 @@ fn a_single_file_diff_keeps_its_gutter_column_below_the_last_row() {
     assert!(
         rt.presented("diff-gutter-column").is_none(),
         "the whole-comparison overview has no fixed gutter column"
+    );
+}
+
+#[test]
+fn the_file_gutter_is_five_digits_wide_and_grows_at_six() {
+    // The line-number column is five digits wide whatever the file (the
+    // kit measure for five `8` glyphs plus its symmetric padding), in both
+    // wrap modes, and widens to the six-digit measure only when the file's
+    // own numbers reach six digits. The fixed column and the kit gutter
+    // carry that same width, so the numbers never drift from the column.
+    // The six-digit case runs unwrapped only (the standalone gutter): the
+    // wrapped case above pins `gutter_digits(5)` wiring on 28 lines, and
+    // the expansion past five digits is the kit's own digit resolution,
+    // shared by both modes.
+    for (lines, digits, wraps) in [
+        (28usize, 5usize, [false, true].as_slice()),
+        (100_000, 6, [false].as_slice()),
+    ] {
+        let committed: String = (1..=lines).map(|line| format!("line {line}\n")).collect();
+        let working = committed.replacen(
+            &format!("line {lines}\n"),
+            &format!("line {lines} changed\n"),
+            1,
+        );
+        for &wrap in wraps {
+            let (mut state, _id, _dir) = loaded_state_with_texts(false, true, &committed, &working);
+            state.settings.wrap = wrap;
+            state.set_mode(SourceMode::File);
+            let mut rt = Runtime::new(
+                state,
+                view,
+                (1200.0, 800.0),
+                Env {
+                    system_dark: false,
+                    scale: 1.,
+                },
+            );
+            rt.frame(0.0);
+            for _ in 0..10 {
+                rt.frame(1.0 / 60.0);
+            }
+            let label = format!("lines={lines} wrap={wrap}");
+            let style = super::theme::code_font(&rt.state);
+            let expected = rune_kit::code_editor::gutter_width_for_digits(digits, style);
+            let (gutter, _) = rt
+                .presented("gutter")
+                .unwrap_or_else(|| panic!("{label}: the line-number gutter draws"));
+            let (column, _) = rt
+                .presented("file-gutter-column")
+                .unwrap_or_else(|| panic!("{label}: the gutter column draws"));
+            assert!(
+                (gutter[2] - expected).abs() < 1.0,
+                "{label}: the kit gutter is the {digits}-digit measure: gutter {gutter:?}, expected {expected}"
+            );
+            assert!(
+                (column[2] - expected).abs() < 1.0,
+                "{label}: the fixed column is the {digits}-digit measure: column {column:?}, expected {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_single_file_diff_gutter_is_five_digits_wide_and_grows_at_six() {
+    // A single file's diff gutter is shifted to the five-digit measure
+    // whatever the file: the fixed column takes that width, the diff root
+    // is padded left by the same extra, and the kit gutter's right edge
+    // lands on the column's right edge. At six digits the kit gutter is
+    // already wider than five, so no shift is needed and the column simply
+    // follows it. The column width is the same for a three-line and a
+    // 28-line file, and wider once numbers reach six digits.
+    let measure = |committed: &str, working: &str| {
+        let (state, _id, _dir) = loaded_state_with_texts(false, true, committed, working);
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (1200.0, 800.0),
+            Env {
+                system_dark: false,
+                scale: 1.,
+            },
+        );
+        rt.frame(0.0);
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        let (column, _) = rt
+            .presented("diff-gutter-column")
+            .expect("the single-file gutter column draws");
+        let gutter = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.path.contains("diff-view") && e.path.ends_with("/gutter"))
+            .map(|e| e.rect)
+            .expect("a diff row gutter draws");
+        (column, gutter)
+    };
+    let three = measure("one\ntwo\n", "one\ntwo\nthree\n");
+    let committed28: String = (1..=28).map(|line| format!("line {line}\n")).collect();
+    let working28 = committed28.replacen("line 28\n", "line 28 changed\n", 1);
+    let short = measure(&committed28, &working28);
+    for (label, (column, gutter)) in [("three lines", three), ("28 lines", short)] {
+        assert!(
+            (column[2] - short.0[2]).abs() < 1.0,
+            "{label}: the column is the same five-digit width for every short file: {column:?} vs {short:?}"
+        );
+        assert!(
+            column[2] > gutter[2] + 1.0,
+            "{label}: the short file's column is wider than the kit's natural gutter (the shift): column {column:?}, gutter {gutter:?}"
+        );
+        assert!(
+            ((gutter[0] + gutter[2]) - (column[0] + column[2])).abs() < 1.0,
+            "{label}: the kit gutter's right edge lands on the column's: column {column:?}, gutter {gutter:?}"
+        );
+    }
+    let committed_big: String = (1..=100_000).map(|line| format!("line {line}\n")).collect();
+    let working_big = committed_big.replacen("line 100000\n", "line 100000 changed\n", 1);
+    let (column, gutter) = measure(&committed_big, &working_big);
+    assert!(
+        column[2] > short.0[2] + 1.0,
+        "six-digit numbers widen the column: column {column:?} vs short {short:?}"
+    );
+    assert!(
+        (column[2] - gutter[2]).abs() < 1.0,
+        "at six digits no shift is needed, the column follows the kit gutter: column {column:?}, gutter {gutter:?}"
+    );
+    assert!(
+        ((gutter[0] + gutter[2]) - (column[0] + column[2])).abs() < 1.0,
+        "at six digits the right edges still align: column {column:?}, gutter {gutter:?}"
     );
 }
