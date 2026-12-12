@@ -651,7 +651,7 @@ fn search_panel(state: &State, p: &Palette) -> El {
                     .color(p.muted),
             );
         }
-        for (index, hit) in found.hits.iter().enumerate().take(100) {
+        for (index, hit) in found.hits.iter().enumerate() {
             let path = hit.path.clone();
             let line = hit.line;
             let mut item = row()

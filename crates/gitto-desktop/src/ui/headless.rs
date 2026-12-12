@@ -3576,3 +3576,31 @@ fn the_diff_follows_the_text_size_setting() {
         );
     }
 }
+
+#[test]
+fn search_exposes_every_returned_hit() {
+    let (mut state, _, _dir) = loaded_state(false, false);
+    state.overlay = Overlay::Search;
+    let path = gitto_core::RepoPath::parse(b"a.txt").unwrap();
+    state.search_mut().results = Some(gitto_core::SearchResults {
+        hits: (1..=101)
+            .map(|line| gitto_core::SearchHit {
+                path: path.clone(),
+                line,
+                text: b"match".to_vec(),
+            })
+            .collect(),
+        truncated: false,
+    });
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200., 800.),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    assert!(rt.find("search-hit-100").is_some());
+}
