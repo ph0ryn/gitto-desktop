@@ -446,9 +446,15 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
     // below) carries the header tint over the full height of the body, so
     // the column (tint and right border) continues below the last line
     // instead of ending with the text, and through the bottom scroll-bar
-    // strip under the gutter.
+    // strip under the gutter. The kit gutter's right border is cleared too
+    // (`border_muted` paints nothing else in a plain code view): the fixed
+    // column draws the one border line at full height, so at the last line
+    // the line is extended, not joined by a second element's overlapping
+    // border at its joint.
     let mut kit = neutral_kit(p);
     kit.c.layer_01 = Color::TRANSPARENT;
+    let gutter_border = kit.c.border_muted;
+    kit.c.border_muted = Color::TRANSPARENT;
     let handle = state.code_layout.clone();
     let style = code_font(state);
     let active_line = state
@@ -538,7 +544,7 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
                 .w(gutter_w)
                 .h_full()
                 .fill(p.header)
-                .border_sides([0.0, 1.0, 0.0, 0.0], kit.c.border_muted)
+                .border_sides([0.0, 1.0, 0.0, 0.0], gutter_border)
                 .inert()
                 .a11y_hidden(),
         )

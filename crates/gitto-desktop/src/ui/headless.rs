@@ -2731,6 +2731,15 @@ fn the_file_gutter_column_continues_below_the_last_line() {
             };
             let column_fill = fill_of("/file-gutter-column");
             let gutter_fill = fill_of("/gutter");
+            let border_of = |key: &str| {
+                rt.elements()
+                    .into_iter()
+                    .find(|e| e.path.ends_with(key))
+                    .map(|e| e.border_color)
+                    .unwrap_or_else(|| panic!("{label}: element {key} draws"))
+            };
+            let column_border = border_of("/file-gutter-column");
+            let gutter_border = border_of("/gutter");
             assert!(
                 (column[0] - body[0]).abs() < 1.0 && (column[2] - gutter[2]).abs() < 1.0,
                 "{label}: the column sits under the gutter numbers: column {column:?}, gutter {gutter:?}"
@@ -2752,6 +2761,17 @@ fn the_file_gutter_column_continues_below_the_last_line() {
                 gutter_fill.a, 0.0,
                 "{label}: the kit gutter fill is transparent so the tint is laid once: {:?}",
                 gutter_fill
+            );
+            // One border line, drawn by the fixed column alone: the kit
+            // gutter's right border is cleared, so nothing overlaps at the
+            // joint below the last line where the column's line continues.
+            assert!(
+                matches!(column_border, Some(c) if c.a > 0.0),
+                "{label}: the fixed column draws the gutter border: {column_border:?}"
+            );
+            assert!(
+                gutter_border.is_none_or(|c| c.a == 0.0),
+                "{label}: the kit gutter draws no border of its own: {gutter_border:?}"
             );
         }
     }
