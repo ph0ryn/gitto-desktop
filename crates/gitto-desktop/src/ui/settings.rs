@@ -230,12 +230,14 @@ fn transparency_slider(
     edit: fn(&mut State) -> &mut Transparency,
 ) -> El {
     use Transparency::*;
-    const LEVELS: [(Transparency, &str); 5] = [
-        (Off, "Off"),
-        (Low, "Low"),
-        (Mid, "Mid"),
-        (High, "High"),
-        (Max, "Max"),
+    const LEVELS: [(Transparency, &str); 7] = [
+        (Off, "none"),
+        (Low, "low"),
+        (Mid, "mid"),
+        (High, "high"),
+        (XHigh, "xhigh"),
+        (Max, "max"),
+        (Ultra, "ultra"),
     ];
     let index = preset as usize;
     let value = LEVELS[index].1;
@@ -243,7 +245,7 @@ fn transparency_slider(
     kit.c.bg_accent = p.accent;
     kit.c.layer_03 = p.border;
     let slider = rune_kit::Slider::new(format!("transparency-{label}"), index as f32)
-        .range(0.0..=4.0)
+        .range(0.0..=(LEVELS.len() - 1) as f32)
         .step(1.)
         .width(196.)
         .label(format!("{label} transparency"))

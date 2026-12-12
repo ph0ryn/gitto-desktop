@@ -34,7 +34,7 @@
 
 Settings では外観、文字サイズ、行間、折り返し、コードの配色を変更できる。設定は表示中の内容にも反映する。
 
-**Appearance** の **Transparency** には Light と Dark のスライダーを常に並べ、透過の強さをそれぞれ Off、Low、Mid、High、Max の5段階で保存する。System では現在の外観に対応する値を使う。OS で透明度を下げている間は、保存した値を保ったまま背景を不透明にする。
+**Appearance** の **Transparency** には Light と Dark のスライダーを常に並べ、透過の強さをそれぞれ none、low、mid、high、xhigh、max、ultra の7段階で保存する。System では現在の外観に対応する値を使う。OS で透明度を下げている間は、保存した値を保ったまま背景を不透明にする。
 
 ## 何を読んでいるか
 

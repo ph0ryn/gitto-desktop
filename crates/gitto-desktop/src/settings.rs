@@ -27,7 +27,9 @@ pub enum Transparency {
     Mid,
     #[default]
     High,
+    XHigh,
     Max,
+    Ultra,
 }
 
 /// Which colours the code and diff surfaces use.

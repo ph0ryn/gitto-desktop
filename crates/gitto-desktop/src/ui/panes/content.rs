@@ -425,31 +425,60 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
 /// The Kit diff of the whole comparison or the selected file.
 fn diff_panel(state: &State, p: &Palette) -> El {
     let mut kit = neutral_kit(p);
-    // Rune composites row tints onto an opaque base for syntax contrast.
-    // Match that base to the file surface, then blend the finished view.
-    kit.c.bg_base = p.code;
+    let base = p.code.alpha(1.);
+    kit.c.bg_base = base;
+    kit.c.layer_01 = base.mix(p.text, if p.dark { 0.025 } else { 0.12 });
+    kit.c.text_base = p.text;
+    kit.c.text_muted = p.muted;
+    kit.c.text_faint = p.muted;
     let mut panel = col().key("diff-panel").w_full().grow(1.0).min_h(0.0);
     if let Some(header) = diff_header(state, p) {
         panel = panel.child(header);
     }
-    panel.child(
-        rune_kit::diff::DiffView::new(
-            |s: &State| s.active_diff(),
-            |s: &mut State| s.active_diff_mut(),
-        )
-        .header_height(if state.active_diff().only().is_some() {
-            0.
-        } else {
-            36.
-        })
-        .key("diff-view")
-        .focusable(true)
-        .scroll_bar(true)
-        .on_visible_file(|s: &mut State, file| s.note_visible_file(file))
-        .on_visible_rows(|s: &mut State, range| s.mark_visible_diff(range))
-        .build(state, &kit)
-        .opacity(1. - (1. - p.code.a) * 0.15),
+    let diff = rune_kit::diff::DiffView::new(
+        |s: &State| s.active_diff(),
+        |s: &mut State| s.active_diff_mut(),
     )
+    .header_height(if state.active_diff().only().is_some() {
+        0.
+    } else {
+        36.
+    })
+    .key("diff-view")
+    .focusable(true)
+    .scroll_bar(true)
+    .on_visible_file(|s: &mut State, file| s.note_visible_file(file))
+    .on_visible_rows(|s: &mut State, range| s.mark_visible_diff(range))
+    .build(state, &kit);
+    panel.child(if p.code.a == 1. {
+        diff
+    } else {
+        diff.shader(diff_glass(base))
+    })
+}
+
+/// Rune paints opaque rows so sticky headers and gutters mask the scrolled
+/// text. Remove that base after compositing, leaving the pane as the single
+/// glass surface. High-contrast ink stays opaque; subtle tints keep their
+/// colour difference from the base when drawn back over the pane.
+fn diff_glass(base: Color) -> rune::ElementShader {
+    static GLASS: std::sync::LazyLock<rune::ShaderSpec> = std::sync::LazyLock::new(|| {
+        rune::ShaderSpec::new(
+            r#"
+            @fragment
+            fn fs_main(input: RuneShaderIn) -> @location(0) vec4<f32> {
+                let pixel = rune_sample_srgb(input.uv);
+                let base = u_rune.params[0].rgb;
+                let delta = pixel.rgb - base;
+                let d = abs(delta);
+                let coverage = min(1.0, max(d.r, max(d.g, d.b)) / 0.4);
+                if (coverage < 0.01) { return vec4<f32>(0.0); }
+                return rune_from_srgb(vec4<f32>(base + delta / coverage, pixel.a * coverage));
+            }
+        "#,
+        )
+    });
+    rune::ElementShader::new(&*GLASS).uniform_vec4(base.premul_srgb(1.))
 }
 
 /// The subject, author, date and totals shown above a whole-comparison diff

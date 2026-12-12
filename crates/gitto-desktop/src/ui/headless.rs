@@ -1817,7 +1817,7 @@ fn pane_surfaces_leave_room_for_the_resize_handles() {
 }
 
 #[test]
-fn appearance_sliders_snap_to_five_levels_independently() {
+fn appearance_sliders_snap_to_seven_levels_independently() {
     let mut rt = overlay_runtime(State::open_settings);
     let theme = rt.state.settings.theme;
     for (label, dark) in [("Light", false), ("Dark", true)] {
@@ -1827,8 +1827,8 @@ fn appearance_sliders_snap_to_five_levels_independently() {
             .presented(&format!("transparency-{label}"))
             .expect("transparency slider");
         let y = y + h / 2.;
-        for index in 0..5 {
-            click(&mut rt, x + 2. + (w - 4.) * index as f32 / 4., y);
+        for index in 0..7 {
+            click(&mut rt, x + 2. + (w - 4.) * index as f32 / 6., y);
             let current = palette(&rt.state.settings, dark, false);
             assert!(current.side.a < previous);
             assert_eq!(current.code.a == 1., index == 0);
@@ -1846,4 +1846,28 @@ fn appearance_sliders_snap_to_five_levels_independently() {
         assert_eq!(preview, palette(&rt.state.settings, dark, false).side);
     }
     assert_eq!(rt.state.settings.theme, theme);
+}
+
+#[test]
+fn glass_keeps_the_diff_content_at_full_opacity() {
+    for layout in [DiffLayout::Unified, DiffLayout::Split] {
+        let (mut state, id, _dir) = loaded_state(false, false);
+        state.settings.diff_layout = layout;
+        state.rebuild_diff(id, None);
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (1200., 800.),
+            Env {
+                system_dark: true,
+                scale: 1.,
+            },
+        );
+        rt.frame(0.);
+        let (_, opacity) = rt.presented("diff-view").unwrap();
+        assert_eq!(
+            opacity, 1.,
+            "diff text and markers must not fade with the glass"
+        );
+    }
 }

@@ -53,7 +53,9 @@ pub(super) fn palette(
         Transparency::Low => 0.4,
         Transparency::Mid => 0.65,
         Transparency::High => 0.8,
+        Transparency::XHigh => 0.9,
         Transparency::Max => 1.,
+        Transparency::Ultra => 1.14,
     };
     // Scale how much of the material passes through each layer. Text and
     // selection colours stay fixed, even at maximum transparency.
