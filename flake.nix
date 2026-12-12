@@ -46,6 +46,32 @@
         outputHashes."rune-0.0.1" = runeHash;
       };
 
+      # importCargoLock は git 依存の各クレートを `<name>-<version>` の別 store path として
+      # 並べる。Rune の rune-paint/build.rs はワークスペース内の兄弟クレートを
+      # `../rune-render/src/shaders/*.wgsl` の相対パスで読むため、この配置では兄弟が
+      # 存在せずビルドできない（vendor したクレートの親は flat な store path）。
+      # 実際の `cargo vendor` は git 依存を `<name>` で並べるので、同じ形に付け替える。
+      # git 依存かどうかは importCargoLock が各クレートに置く `.cargo-config` で判定する。
+      mkCargoVendorDir =
+        pkgs:
+        let
+          vendor = pkgs.rustPlatform.importCargoLock cargoLock;
+        in
+        pkgs.runCommand "cargo-vendor-dir" { } ''
+          mkdir -p $out
+          cp -L ${vendor}/Cargo.lock $out/Cargo.lock
+          cp -rL ${vendor}/.cargo $out/.cargo
+          for crate in ${vendor}/*; do
+            [ -d "$crate" ] || continue
+            name=$(basename "$crate")
+            if [ -e "$crate/.cargo-config" ]; then
+              # git 依存の `<name>-<version>` から version を落とす
+              name=''${name%-*}
+            fi
+            ln -s "$crate" "$out/$name"
+          done
+        '';
+
       # Linux で dlopen される実行時ライブラリ。ビルド時のヘッダは要らないが、
       # RUNPATH では解決されないので LD_LIBRARY_PATH で渡す。
       linuxRuntimeLibs =
@@ -66,7 +92,7 @@
             pname = "gitto";
             inherit version;
             src = self;
-            inherit cargoLock;
+            cargoDeps = mkCargoVendorDir pkgs;
             # README のソースビルドと同じ Cargo コマンド。
             cargoBuildFlags = [
               "--locked"
@@ -118,7 +144,7 @@
         let
           cargoEnv = {
             src = self;
-            cargoDeps = pkgs.rustPlatform.importCargoLock cargoLock;
+            cargoDeps = mkCargoVendorDir pkgs;
             nativeBuildInputs = with pkgs; [
               cargo
               rustc
