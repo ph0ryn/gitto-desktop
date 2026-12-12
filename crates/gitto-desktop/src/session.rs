@@ -86,6 +86,18 @@ impl ViewPoint {
             line_file: None,
         }
     }
+
+    /// A fresh point: the File view is the default (`docs/spec.md:57`).
+    pub fn file(request: ViewRequest) -> Self {
+        Self {
+            request,
+            file: None,
+            mode: SourceMode::File,
+            side: VersionSide::New,
+            line: 1,
+            line_file: None,
+        }
+    }
 }
 
 /// Back and forward entries of one tab (`docs/spec.md:80`).

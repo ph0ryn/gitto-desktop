@@ -5,6 +5,7 @@ use rune_kit::glyphs as g;
 
 use crate::app::{ImagePair, ImageState, State};
 use crate::session::SourceMode;
+use crate::settings::DiffLayout;
 use gitto_core::DiffOutcome;
 
 use super::super::theme::{Palette, SUBROW, code_font, neutral_kit, small, strong, ui_font};
@@ -20,7 +21,7 @@ pub(in crate::ui) fn content_pane(state: &State, p: &Palette) -> El {
     let tab = state.tabs.active_tab();
     let can_back = tab.map(|tab| tab.navigation.can_back()).unwrap_or(false);
     let can_forward = tab.map(|tab| tab.navigation.can_forward()).unwrap_or(false);
-    let mode = tab.map(|tab| tab.point().mode).unwrap_or(SourceMode::Diff);
+    let mode = tab.map(|tab| tab.point().mode).unwrap_or(SourceMode::File);
     let path = state
         .active_view()
         .and_then(|v| v.file.as_ref())
@@ -66,16 +67,18 @@ pub(in crate::ui) fn content_pane(state: &State, p: &Palette) -> El {
     } else {
         crumb = crumb.child(text("Overview").font(strong(state)).color(p.text));
     }
-    let modes = row()
-        .padding(2.)
-        .radius(7.)
-        .fill(p.muted.alpha(0.09))
-        .child(segment(state, p, "Diff", mode == SourceMode::Diff, |s| {
-            s.set_mode(SourceMode::Diff)
-        }))
-        .child(segment(state, p, "File", mode == SourceMode::File, |s| {
-            s.set_mode(SourceMode::File)
-        }));
+    // One button, not a Diff/File switch: the File view is the default, so
+    // the button only ever says "Diff" and is highlighted while the diff
+    // shows (`docs/spec.md:57`).
+    let diff_active = mode == SourceMode::Diff;
+    let mode_button = mode_button(state, p, diff_active, |s| {
+        let next = if s.tabs.active_tab().map(|tab| tab.point().mode) == Some(SourceMode::Diff) {
+            SourceMode::File
+        } else {
+            SourceMode::Diff
+        };
+        s.set_mode(next);
+    });
     let expand = if state.layout.focus {
         action_button("toggle-focus", "Restore panes", p, |s| s.toggle_focus()).fill(p.selection)
     } else {
@@ -94,12 +97,15 @@ pub(in crate::ui) fn content_pane(state: &State, p: &Palette) -> El {
             }),
         );
     }
-    header = header.child(modes).child(expand);
+    header = header.child(mode_button).child(expand);
     pane = pane.child(header);
     if state.find.open {
         pane = pane.child(find_bar(state, p));
     }
     pane = pane.child(content_body(state, p, mode));
+    if let Some(tools) = diff_tools(state, p) {
+        pane = pane.child(tools);
+    }
     pane
 }
 
@@ -164,31 +170,136 @@ fn find_bar(state: &State, p: &Palette) -> El {
         )
 }
 
-fn segment(
+/// The header's Diff button: always labeled "Diff", highlighted only while
+/// the diff shows; the File view is the unhighlighted default
+/// (`docs/spec.md:57`).
+fn mode_button(
     state: &State,
     p: &Palette,
-    label: &str,
     active: bool,
     on_press: impl Fn(&mut State) + 'static,
 ) -> El {
-    let mut el = row()
-        .key(format!("segment-{}", label.to_lowercase()))
-        .h(24.0)
-        .px(8.0)
+    let help = if active {
+        "Switch to file"
+    } else {
+        "Switch to diff"
+    };
+    row()
+        .key("mode-diff")
+        .h(28.0)
+        .px(10.0)
         .center_y()
-        .radius(5.0)
+        .radius(6.0)
         .focusable(true)
         .role("button")
-        .label(label.to_owned())
+        .label(help.to_owned())
+        .help(help.to_owned())
         .checked(active)
         .fill(if active {
             p.selection
         } else {
             Color::TRANSPARENT
         })
-        .on_press(on_press);
-    el = el.child(text(label.to_owned()).font(small(state)).color(p.text));
-    el
+        .hover_fill(p.selection)
+        .on_press(on_press)
+        .child(
+            text("Diff")
+                .font(small(state))
+                .color(if active { p.accent } else { p.text }),
+        )
+}
+
+/// Whether the body is showing a text diff (a file's or the whole
+/// comparison's), which is when the floating diff tools apply.
+fn showing_diff(state: &State) -> bool {
+    let Some(tab) = state.tabs.active_tab() else {
+        return false;
+    };
+    if tab.point().mode != SourceMode::Diff {
+        return false;
+    }
+    let Some(view) = state.active_view() else {
+        return false;
+    };
+    match &view.file {
+        None => !view.files.is_empty(),
+        Some(file) => matches!(file.diff, DiffOutcome::Text(_)),
+    }
+}
+
+/// The diff display switches floating at the content's bottom-right:
+/// the unified/split layout and line wrapping (`docs/spec.md:57`).
+fn diff_tools(state: &State, p: &Palette) -> Option<El> {
+    if !showing_diff(state) {
+        return None;
+    }
+    let split = state.settings.diff_layout == DiffLayout::Split;
+    let layout = row()
+        .key("diff-tools-layout")
+        .h(24.0)
+        .px(8.0)
+        .center_y()
+        .radius(5.0)
+        .focusable(true)
+        .role("button")
+        .label("Switch diff layout")
+        .help(if split {
+            "Switch to unified diff"
+        } else {
+            "Switch to split diff"
+        })
+        .hover_fill(p.selection)
+        .on_press(move |s: &mut State| {
+            s.settings.diff_layout = if split {
+                DiffLayout::Unified
+            } else {
+                DiffLayout::Split
+            };
+            s.save_settings();
+        })
+        .child(
+            text(if split { "Split" } else { "Unified" })
+                .font(small(state))
+                .color(p.text),
+        );
+    let wrap = state.settings.wrap;
+    let wrap_button = row()
+        .key("diff-tools-wrap")
+        .h(24.0)
+        .px(8.0)
+        .center_y()
+        .radius(5.0)
+        .focusable(true)
+        .role("button")
+        .label("Wrap lines")
+        .checked(wrap)
+        .help("Toggle line wrapping")
+        .fill(if wrap {
+            p.selection
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(p.selection)
+        .on_press(|s: &mut State| s.toggle_wrap())
+        .child(
+            text("Wrap")
+                .font(small(state))
+                .color(if wrap { p.accent } else { p.text }),
+        );
+    Some(
+        row()
+            .key("diff-tools")
+            .pin(None, None, Some(12.0), Some(12.0))
+            .gap(2.0)
+            .padding(3.0)
+            .radius(8.0)
+            .fill(p.menu)
+            .backdrop_blur(12.0)
+            .border(1.0, p.border)
+            .shadow(6.0, 12.0, Color::BLACK.alpha(0.20))
+            .child(layout)
+            .child(wrap_button),
+    )
 }
 
 fn content_body(state: &State, p: &Palette, mode: SourceMode) -> El {
@@ -205,14 +316,8 @@ fn content_body(state: &State, p: &Palette, mode: SourceMode) -> El {
     let Some(view) = state.active_view() else {
         return empty_hint(state, p, "Loading…", "Reading the repository");
     };
-    if mode == SourceMode::File && view.file.is_none() {
-        return empty_hint(
-            state,
-            p,
-            "Choose a file",
-            "Pick a change in Changes or a file in Files to read it.",
-        );
-    }
+    // With no file selected the whole comparison shows as a diff in either
+    // mode; the File default only governs which view a selected file opens in.
     if view.file.is_none() {
         if view.files.is_empty() {
             return empty_hint(

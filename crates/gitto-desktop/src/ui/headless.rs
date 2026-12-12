@@ -440,6 +440,66 @@ fn the_whole_diff_and_the_find_bar_draw() {
 }
 
 #[test]
+fn the_mode_button_and_floating_diff_tools_switch_the_content() {
+    let (state, _id, _dir) = loaded_state(false, false);
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200.0, 800.0),
+        Env {
+            system_dark: false,
+            scale: 2.0,
+        },
+    );
+    rt.frame(0.0);
+    // No Diff/File segment and no "File" button: one button, always
+    // labeled "Diff" (highlighted while the diff shows).
+    assert!(rt.find("segment-diff").is_none());
+    assert!(rt.find("segment-file").is_none());
+    assert!(rt.find("mode-diff").is_some());
+    assert!(rt.find("mode-file").is_none());
+    // The layout and wrap switches float over the diff, not in the status bar.
+    assert!(rt.find("diff-tools").is_some());
+    assert!(rt.find("diff-layout").is_none());
+    assert!(rt.find("wrap-lines").is_none());
+    let (tools, _) = rt.presented("diff-tools").unwrap();
+    assert!(
+        tools[1] + tools[3] > 700.0,
+        "the tools hug the bottom of the content: {tools:?}"
+    );
+
+    let (x, y) = rt.find("diff-tools-layout").expect("the layout switch");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.settings.diff_layout, DiffLayout::Split);
+
+    let (x, y) = rt.find("diff-tools-wrap").expect("the wrap switch");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.settings.wrap);
+
+    let (x, y) = rt.find("mode-diff").expect("the Diff button");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.tabs.active_tab().unwrap().point().mode,
+        SourceMode::File
+    );
+    assert!(
+        rt.find("diff-tools").is_none(),
+        "the tools leave with the diff"
+    );
+    assert!(
+        rt.find("mode-diff").is_some(),
+        "the button stays, unhighlighted, in the File view"
+    );
+    assert!(rt.find("mode-file").is_none());
+}
+
+#[test]
 fn the_compare_overlay_draws_and_submits() {
     let (mut state, _id, _dir) = loaded_state(false, false);
     state.open_compare();

@@ -703,7 +703,7 @@ impl State {
                             .tabs
                             .get(ticket.tab)
                             .map(|tab| tab.point().mode)
-                            .unwrap_or(SourceMode::Diff);
+                            .unwrap_or(SourceMode::File);
                         if mode == SourceMode::File && self.mark_reads {
                             self.request_full_text_reads(ticket.tab);
                         }
@@ -1028,7 +1028,7 @@ impl State {
                     ViewPoint {
                         request,
                         file,
-                        mode: stored.mode.unwrap_or(SourceMode::Diff),
+                        mode: stored.mode.unwrap_or(SourceMode::File),
                         side: stored.side,
                         line: stored.line.max(1),
                         line_file: stored
@@ -1038,7 +1038,7 @@ impl State {
                     stored.pinned,
                 )
             }
-            None => (ViewPoint::diff(ViewRequest::WorkingTree), false),
+            None => (ViewPoint::file(ViewRequest::WorkingTree), false),
         };
         let id = self.tabs.open(registration, worktree, name, point.clone());
         self.closed_points.remove(&registration);
@@ -1643,7 +1643,7 @@ impl State {
                 .set_worktree(registration, &candidate, now_seconds());
             if let Some(tab) = self.tabs.get_mut(tab) {
                 tab.worktree = candidate.clone();
-                tab.navigation = Navigation::new(ViewPoint::diff(ViewRequest::WorkingTree));
+                tab.navigation = Navigation::new(ViewPoint::file(ViewRequest::WorkingTree));
                 tab.reads = Default::default();
             }
             self.selection.remove(&tab);
@@ -1884,7 +1884,7 @@ impl State {
                     .file
                     .as_deref()
                     .and_then(|path| RepoPath::parse(path.as_bytes()).ok()),
-                mode: stored.mode.unwrap_or(SourceMode::Diff),
+                mode: stored.mode.unwrap_or(SourceMode::File),
                 side: stored.side,
                 line: stored.line.max(1),
                 line_file: stored
@@ -3164,7 +3164,7 @@ impl State {
                 for tab in self.tabs.entries_mut() {
                     if tab.registration == registration {
                         tab.worktree = repo.worktree().to_path_buf();
-                        tab.navigation = Navigation::new(ViewPoint::diff(ViewRequest::WorkingTree));
+                        tab.navigation = Navigation::new(ViewPoint::file(ViewRequest::WorkingTree));
                         tab.reads = Default::default();
                     }
                 }
@@ -4856,6 +4856,32 @@ mod tests {
         assert_eq!(
             tab.point().file.as_ref().map(RepoPath::display),
             Some("a.txt".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_new_tab_defaults_to_file_and_a_change_selection_opens_the_diff() {
+        let dir = diff_fixture();
+        let mut state = state();
+        state.open_path(dir.path());
+        assert_eq!(
+            state.tabs.active_tab().unwrap().point().mode,
+            SourceMode::File,
+            "a fresh tab starts in the File view"
+        );
+        load_active_into_state(&mut state);
+        let index = change_index_on(&state, "a.txt");
+        state.select_change(index);
+        assert_eq!(
+            state.tabs.active_tab().unwrap().point().mode,
+            SourceMode::Diff,
+            "selecting from Changes opens the diff"
+        );
+        state.select_path(RepoPath::parse(b"a.txt").unwrap());
+        assert_eq!(
+            state.tabs.active_tab().unwrap().point().mode,
+            SourceMode::File,
+            "selecting from the tree opens the file"
         );
     }
 
