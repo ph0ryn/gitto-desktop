@@ -2889,6 +2889,28 @@ fn now_seconds() -> u64 {
         .unwrap_or(0)
 }
 
+/// A commit time as a UTC calendar date, without a date crate.
+pub fn format_time(at: i64) -> String {
+    let days = at.div_euclid(86_400);
+    let seconds = at.rem_euclid(86_400);
+    // Howard Hinnant's civil-from-days algorithm.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { year + 1 } else { year };
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}",
+        seconds / 3600,
+        (seconds % 3600) / 60
+    )
+}
+
 /// The window's keyboard handling: keys the focused part left unhandled
 /// (`crates/rune/README.md`, "Key routing").
 pub fn handle_key(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
@@ -3664,5 +3686,12 @@ mod tests {
             mods: Mods::NONE,
         };
         assert_eq!(state.shortcut_for(&event), None, "typing stays typing");
+    }
+
+    #[test]
+    fn commit_times_read_as_utc_dates() {
+        assert_eq!(format_time(0), "1970-01-01 00:00");
+        assert_eq!(format_time(1_704_067_200), "2024-01-01 00:00");
+        assert_eq!(format_time(1_704_067_200 + 3_661), "2024-01-01 01:01");
     }
 }

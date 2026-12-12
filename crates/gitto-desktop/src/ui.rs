@@ -970,7 +970,7 @@ fn diff_header(state: &State, p: &Palette) -> Option<El> {
                     format!(
                         "{} · {} · +{} −{}",
                         info.author_name,
-                        relative_time(info.authored_at),
+                        crate::app::format_time(info.authored_at),
                         view.changes.total_additions,
                         view.changes.total_deletions
                     ),
