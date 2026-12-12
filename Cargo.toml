@@ -15,6 +15,11 @@ publish = false
 gitto-core = { path = "crates/gitto-core" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "437b79a61541252eba0c385d81a1296aef71d86d" }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "437b79a61541252eba0c385d81a1296aef71d86d" }
+blake3 = "1"
+similar = "2"
+notify = "8"
+thiserror = "2"
+tempfile = "3"
 
 [patch.crates-io]
 wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "437b79a61541252eba0c385d81a1296aef71d86d" }
