@@ -196,6 +196,9 @@ fn each_pane_owns_its_controls_and_its_restore_handle() {
         },
     );
     rt.frame(0.);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
     for (key, pane) in [
         ("toggle-files", "files-pane"),
         ("toggle-changes", "changes-pane"),
@@ -213,16 +216,30 @@ fn each_pane_owns_its_controls_and_its_restore_handle() {
         );
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
-        rt.frame(0.02);
-        if key != "toggle-focus" {
-            assert!(rt.find(pane).is_none());
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
         }
-        let (x, y) = rt.find(key).expect("the same pane can be restored");
+        // The pane stays mounted, clipped into its folded slot; its restore
+        // strip takes over the slot edge (Focus Mode has no strip: the
+        // content header button restores).
+        let restore = if key == "toggle-focus" {
+            key.to_owned()
+        } else {
+            key.replacen("toggle-", "show-", 1)
+        };
+        let (x, y) = rt.find(&restore).expect("the same pane can be restored");
         assert!(y >= TITLEBAR);
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
-        rt.frame(0.04);
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+        }
         assert!(rt.find(pane).is_some());
+        if key != "toggle-focus" {
+            let dock = pane.replace("-pane", "-dock");
+            let (rect, _) = rt.presented(&dock).unwrap();
+            assert!(rect[2] > 100.0, "{dock} reopened to {rect:?}");
+        }
     }
 }
 
@@ -244,10 +261,10 @@ fn collapsed_panes_can_be_restored_in_place() {
     rt.frame(0.0);
     assert!(rt.find("settings").is_some());
     for key in [
-        "toggle-changes",
-        "toggle-commits",
+        "show-changes",
+        "show-commits",
         "toggle-files",
-        "toggle-files",
+        "show-files",
         "toggle-focus",
         "toggle-focus",
     ] {
@@ -255,6 +272,9 @@ fn collapsed_panes_can_be_restored_in_place() {
         assert!(x > 0.0 && x < 930.0);
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+    }
+    for _ in 0..40 {
         rt.frame(1.0 / 60.0);
     }
     assert!(rt.find("titlebar").is_some());
@@ -503,6 +523,250 @@ fn the_image_comparison_draws_before_and_after() {
     assert!(rt.find("image-compare").is_some(), "the image pair draws");
     assert!(rt.find("image-side-Before").is_some() || rt.find("image-note-Before").is_some());
     assert!(rt.find("image-side-After").is_some() || rt.find("image-note-After").is_some());
+}
+
+#[test]
+fn folding_a_pane_slides_without_flashing() {
+    // Folding retargets the pane's slot width (to the 34pt strip) and the
+    // slot springs: the pane body keeps its full width, clipped by the slot,
+    // Content slides to fill, and nothing fades. Neighbours that end where
+    // they started (Commits when Changes folds) must not move at all.
+    let panes = ["files-pane", "content-pane", "changes-pane", "commits-pane"];
+    for (toggle, show, dock, folded) in [
+        (
+            "toggle-changes",
+            "show-changes",
+            "changes-dock",
+            "changes-pane",
+        ),
+        ("toggle-files", "show-files", "files-dock", "files-pane"),
+        (
+            "toggle-commits",
+            "show-commits",
+            "commits-dock",
+            "commits-pane",
+        ),
+    ] {
+        let mut rt = Runtime::new(
+            state_with_tabs(),
+            view,
+            (1470., 800.),
+            Env {
+                system_dark: false,
+                scale: 1.,
+            },
+        );
+        rt.frame(0.0);
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        let before: Vec<([f32; 4], f32)> = panes
+            .iter()
+            .map(|pane| rt.presented(pane).unwrap())
+            .collect();
+        let (bdock, _) = rt.presented(dock).unwrap();
+        let mut saw_slide = false;
+        for round in 0..2 {
+            let key = if round == 0 { toggle } else { show };
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            for _ in 0..40 {
+                rt.frame(1.0 / 60.0);
+                for (name, (want, _)) in panes.iter().zip(&before) {
+                    let (rect, opacity) = rt.presented(name).unwrap();
+                    assert!(
+                        (opacity - 1.0).abs() < 0.01,
+                        "{key}: {name} opacity {opacity} during the slide"
+                    );
+                    if *name == folded {
+                        assert!(
+                            (rect[2] - want[2]).abs() < 0.5,
+                            "{key}: {name} width {} squashed from {}",
+                            rect[2],
+                            want[2]
+                        );
+                    }
+                }
+                if toggle == "toggle-changes" {
+                    let (commits, _) = rt.presented("commits-pane").unwrap();
+                    let want = before[3].0;
+                    assert!(
+                        (0..4).all(|i| (commits[i] - want[i]).abs() < 0.5),
+                        "{key}: commits-pane drifted to {commits:?}, want {want:?}"
+                    );
+                }
+                let (rect, _) = rt.presented(dock).unwrap();
+                let lo = bdock[2].min(34.0);
+                let hi = bdock[2].max(34.0);
+                if rect[2] > lo + 20.0 && rect[2] < hi - 20.0 {
+                    saw_slide = true;
+                }
+            }
+            let (rect, _) = rt.presented(dock).unwrap();
+            let want_w = if round == 0 { 34.0 } else { bdock[2] };
+            assert!(
+                (rect[2] - want_w).abs() < 1.5,
+                "{key}: {dock} settled at {}, want {want_w}",
+                rect[2]
+            );
+        }
+        assert!(saw_slide, "{toggle}: {dock} never slid through its widths");
+    }
+}
+
+#[test]
+fn focus_mode_slides_without_flashing() {
+    // Focus Mode retargets every slot to width 0 on the same springs:
+    // side panes clip away at full opacity while Content grows over them.
+    let panes = ["files-pane", "content-pane", "changes-pane", "commits-pane"];
+    let docks = ["files-dock", "changes-dock", "commits-dock"];
+    let mut rt = Runtime::new(
+        state_with_tabs(),
+        view,
+        (1470., 800.),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.0);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    let (before_content, _) = rt.presented("content-pane").unwrap();
+    for round in 0..2 {
+        let (x, y) = rt.find("toggle-focus").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        let mut saw_slide = false;
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+            for pane in panes {
+                let (_, opacity) = rt.presented(pane).unwrap();
+                assert!(
+                    (opacity - 1.0).abs() < 0.01,
+                    "focus round {round}: {pane} opacity {opacity} during the slide"
+                );
+            }
+            let (content, _) = rt.presented("content-pane").unwrap();
+            let lo = before_content[2].min(1400.0);
+            if content[2] > lo + 30.0 && content[2] < 1400.0 {
+                saw_slide = true;
+            }
+        }
+        assert!(saw_slide, "focus round {round}: content never slid");
+        for dock in docks {
+            let (rect, _) = rt.presented(dock).unwrap();
+            let want_w = if round == 0 { 0.0 } else { rect[2] };
+            if round == 0 {
+                assert!(
+                    rect[2] < 1.5,
+                    "focus: {dock} settled at {}, want 0",
+                    rect[2]
+                );
+            } else {
+                assert!(want_w > 100.0, "focus restore: {dock} at {rect:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn collapsing_the_rail_slides_without_flashing() {
+    // The vertical tab rail folds from Settings behind the overlay. Its
+    // split ratio springs the rail from full width to the collapsed width
+    // instead of fading or snapping.
+    let mut state = state_with_tabs();
+    state.settings.tab_placement = TabPlacement::Left;
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1470., 800.),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.0);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    let (wide, _) = rt.presented("rail").expect("the rail draws expanded");
+    let (x, y) = rt.find("settings").expect("the settings button");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+    let mut saw_slide = false;
+    for round in 0..2 {
+        let (x, y) = rt
+            .find("toggle-Collapse vertical tabs")
+            .expect("the rail collapse toggle");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+            let (rect, opacity) = rt.presented("rail").expect("the rail stays mounted");
+            assert!(
+                (opacity - 1.0).abs() < 0.01,
+                "rail round {round}: opacity {opacity} during the slide"
+            );
+            if rect[2] > 68.0 && rect[2] < wide[2] - 20.0 {
+                saw_slide = true;
+            }
+        }
+        let (rect, _) = rt.presented("rail").unwrap();
+        let want_w = if round == 0 { 48.0 } else { wide[2] };
+        assert!(
+            (rect[2] - want_w).abs() < 1.5,
+            "rail round {round}: settled at {}, want {want_w}",
+            rect[2]
+        );
+    }
+    assert!(saw_slide, "rail never slid between its widths");
+}
+
+#[test]
+fn folding_a_right_pane_while_stacked_lands_without_flashing() {
+    // At narrow widths Changes and Commits stack vertically. Folding one
+    // flips the right split back to horizontal, remounting its subtree;
+    // that one transition lands at once instead of crossfading.
+    let mut state = state_with_tabs();
+    state.window_width = 930.0;
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (930., 800.),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.0);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state.viewer_layout().1, "the panes start stacked");
+    for toggle in ["toggle-changes", "show-changes"] {
+        let (x, y) = rt
+            .find(toggle)
+            .unwrap_or_else(|| panic!("missing {toggle}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for step in 0..40 {
+            rt.frame(1.0 / 60.0);
+            for pane in ["content-pane", "changes-pane", "commits-pane"] {
+                let (_, opacity) = rt.presented(pane).unwrap();
+                assert!(
+                    (opacity - 1.0).abs() < 0.01,
+                    "{toggle} step {step}: {pane} opacity {opacity}"
+                );
+            }
+        }
+    }
+    assert!(rt.state.viewer_layout().1, "back to stacked");
 }
 
 #[test]

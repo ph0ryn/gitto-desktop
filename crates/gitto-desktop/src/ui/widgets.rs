@@ -94,7 +94,14 @@ pub(super) fn pane_toggle(p: &Palette, pane: Pane, folded: bool) -> El {
     } else {
         &g::CHEVRONS_RIGHT
     };
-    let key = format!("toggle-{}", title.to_lowercase());
+    // The folded strip is a different element from the header button it
+    // replaces (both stay mounted while folding clips the pane), so it
+    // needs a key of its own.
+    let key = if folded {
+        format!("show-{}", title.to_lowercase())
+    } else {
+        format!("toggle-{}", title.to_lowercase())
+    };
     let button = if folded {
         col()
             .key(key)
@@ -103,6 +110,7 @@ pub(super) fn pane_toggle(p: &Palette, pane: Pane, folded: bool) -> El {
             .pt(14.)
             .gap(9.)
             .center_y()
+            .transition(rune::Transition::none())
             .focusable(true)
             .role("button")
             .label(hint.clone())
@@ -129,7 +137,16 @@ pub(super) fn pane_toggle(p: &Palette, pane: Pane, folded: bool) -> El {
     } else {
         tool(&key, &hint, arrow, p)
     };
-    button.on_press(move |s: &mut State| s.toggle_pane(pane))
+    button.on_press(move |s: &mut State, tx: &mut rune::Tx| {
+        // Folding a right pane while stacked (or unfolding into stacked)
+        // flips the right split's axis, remounting its subtree — a slide
+        // there would crossfade. Land just that transition at once.
+        let stacked_before = s.viewer_layout().1;
+        s.toggle_pane(pane);
+        if stacked_before != s.viewer_layout().1 {
+            tx.instant();
+        }
+    })
 }
 
 pub(super) fn pane_header(state: &State, p: &Palette, title: &str, count: usize, pane: Pane) -> El {

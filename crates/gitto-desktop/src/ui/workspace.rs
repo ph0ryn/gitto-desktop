@@ -1,9 +1,8 @@
 //! The pane layout around the content area.
 
-use rune::{El, col, el, row};
+use rune::{El, Transition, col, el, row};
 use rune_kit::shell::TabOrientation;
 
-use crate::app::State;
 use crate::settings::Pane;
 
 use super::chrome::tab_strip;
@@ -13,6 +12,7 @@ use super::panes::content::content_pane;
 use super::panes::files::files_pane;
 use super::theme::{Palette, neutral_kit};
 use super::widgets::pane_toggle;
+use crate::app::State;
 
 pub(super) fn workspace(state: &State, p: &Palette) -> El {
     let (widths, stacked) = state.viewer_layout();
@@ -70,100 +70,176 @@ fn rail(state: &State, p: &Palette, width: f32) -> El {
         )
 }
 
+/// One pane in its slot. The slot keeps its tree position in every state;
+/// folding only retargets its width (to the folded strip, or 0 in Focus
+/// Mode), so the slot's frame springs and the neighbours slide instead of
+/// remounting at new paths and fading/sliding in from an offset. The body
+/// keeps its full width, pinned to one edge and clipped by the slot (the
+/// rune-kit dock pattern), so the pane compresses away instead of
+/// squashing; the restore strip rides the slot's trailing edge over it.
+fn dock(
+    pane_el: El,
+    host_key: &'static str,
+    body_key: &'static str,
+    body_w: f32,
+    shown: bool,
+    trailing: bool,
+    strip: Option<El>,
+) -> El {
+    let mut body = el()
+        .key(body_key)
+        .w(body_w)
+        .h_full()
+        .pin(
+            if trailing { None } else { Some(0.0) },
+            Some(0.0),
+            if trailing { Some(0.0) } else { None },
+            Some(0.0),
+        )
+        .transition(Transition::none())
+        .child(pane_el.w_full().h_full().min_w(0.0).min_h(0.0));
+    if !shown {
+        body = body.inert().a11y_hidden();
+    }
+    let mut host = el().key(host_key).h_full().clip_soft(0.0).child(body);
+    if let Some(strip) = strip {
+        host = host.child(strip.pin(None, Some(0.0), Some(0.0), Some(0.0)));
+    }
+    host
+}
+
 fn viewer(state: &State, p: &Palette, widths: crate::settings::PaneWidths, stacked: bool) -> El {
     let kit = neutral_kit(p);
-    let content = content_pane(state, p);
     let shown = state.layout.shown();
-    if state.layout.focus {
-        return content.w_full();
-    }
-    let right_panes = shown.changes || shown.commits;
-    let side_panes = shown.files;
-
-    let mut inner = content;
-    if right_panes {
-        let right = if stacked {
-            rune_kit::shell::SplitPane::vertical(
-                state.stack_ratio,
-                changes_pane(state, p),
-                commits_pane(state, p),
-            )
-            .key("stack-right")
-            .min_sizes(120., 148.)
-            .divider_width(1.)
-            .divider_color(p.border)
-            .handle_size(8.)
-            .on_change(|s: &mut State, ratio| s.stack_ratio = ratio)
-            .on_double_press(|s: &mut State| s.stack_ratio = 0.5)
-            .build(&kit)
-        } else if shown.changes && shown.commits {
-            rune_kit::shell::SplitPane::horizontal(
-                widths.changes / (widths.changes + widths.commits),
-                changes_pane(state, p),
-                commits_pane(state, p),
-            )
-            .key("split-right")
-            .min_sizes(190., 190.)
-            .divider_width(1.)
-            .divider_color(p.border)
-            .handle_size(8.)
-            .on_change(|s: &mut State, ratio| s.set_changes_ratio(ratio))
-            .on_double_press(|s: &mut State| s.reset_changes_width())
-            .build(&kit)
-        } else if shown.changes {
-            row()
-                .child(changes_pane(state, p).w(0.).grow(1.).min_w(0.))
-                .child(pane_toggle(p, Pane::Commits, true))
+    let focus = state.layout.focus;
+    let strip = |pane: Pane, visible: bool| {
+        if visible || focus {
+            None
         } else {
-            row()
-                .child(pane_toggle(p, Pane::Changes, true))
-                .child(commits_pane(state, p).w(0.).grow(1.).min_w(0.))
-        };
-        let ratio = widths.content / (widths.content + widths.changes + widths.commits).max(1.0);
-        inner = rune_kit::shell::SplitPane::horizontal(ratio, inner, right)
-            .key("split-content-right")
-            .min_sizes(
-                360.0,
-                if !stacked && shown.changes && shown.commits {
-                    380.
+            Some(pane_toggle(p, pane, true))
+        }
+    };
+    let files = dock(
+        files_pane(state, p),
+        "files-dock",
+        "files-body",
+        if shown.files {
+            widths.files
+        } else {
+            state.layout.files
+        },
+        shown.files,
+        false,
+        strip(Pane::Files, shown.files),
+    );
+    let right = if stacked {
+        rune_kit::shell::SplitPane::vertical(
+            state.stack_ratio,
+            dock(
+                changes_pane(state, p),
+                "changes-dock",
+                "changes-body",
+                widths.changes,
+                shown.changes,
+                false,
+                None,
+            ),
+            dock(
+                commits_pane(state, p),
+                "commits-dock",
+                "commits-body",
+                widths.changes,
+                shown.commits,
+                false,
+                None,
+            ),
+        )
+        .key("stack-right")
+        .min_sizes(120., 148.)
+        .divider_width(1.)
+        .divider_color(p.border)
+        .handle_size(8.)
+        .on_change(|s: &mut State, ratio| s.stack_ratio = ratio)
+        .on_double_press(|s: &mut State| s.stack_ratio = 0.5)
+        .build(&kit)
+    } else {
+        rune_kit::shell::SplitPane::horizontal(
+            widths.changes / (widths.changes + widths.commits).max(1.0),
+            dock(
+                changes_pane(state, p),
+                "changes-dock",
+                "changes-body",
+                if shown.changes {
+                    widths.changes
                 } else {
-                    190.
+                    state.layout.changes
                 },
-            )
-            .divider_width(1.0)
-            .divider_color(p.border)
-            .handle_size(8.0)
-            .on_change(|s: &mut State, ratio| s.set_content_ratio(ratio))
-            .on_double_press(|s: &mut State| s.reset_content_width())
-            .build(&kit);
-    } else {
-        inner = row()
-            .w_full()
-            .h_full()
-            .child(inner)
-            .child(pane_toggle(p, Pane::Changes, true))
-            .child(pane_toggle(p, Pane::Commits, true));
-    }
-    if side_panes {
-        let ratio = widths.files
-            / (widths.files + widths.content + widths.changes + widths.commits).max(1.0);
-        let files = files_pane(state, p).w(widths.files);
-        inner = rune_kit::shell::SplitPane::horizontal(ratio, files, inner)
-            .key("split-files")
-            .min_sizes(150.0, 360.0)
-            .divider_width(1.0)
-            .divider_color(p.border)
-            .handle_size(8.0)
-            .on_change(|s: &mut State, ratio| s.set_files_ratio(ratio))
-            .on_double_press(|s: &mut State| s.reset_files_width())
-            .build(&kit);
-    } else {
-        inner = row()
-            .w_full()
-            .h_full()
-            .child(pane_toggle(p, Pane::Files, true))
-            .child(inner.w(0.).min_w(0.).grow(1.));
-    }
+                shown.changes,
+                false,
+                strip(Pane::Changes, shown.changes),
+            ),
+            dock(
+                commits_pane(state, p),
+                "commits-dock",
+                "commits-body",
+                if shown.commits {
+                    widths.commits
+                } else {
+                    state.layout.commits
+                },
+                shown.commits,
+                true,
+                strip(Pane::Commits, shown.commits),
+            ),
+        )
+        .key("split-right")
+        .min_sizes(
+            if shown.changes { 190. } else { 0. },
+            if shown.commits { 190. } else { 0. },
+        )
+        .divider_width(1.)
+        .divider_color(p.border)
+        .handle_size(8.)
+        .on_change(|s: &mut State, ratio| s.set_changes_ratio(ratio))
+        .on_double_press(|s: &mut State| s.reset_changes_width())
+        .build(&kit)
+    };
+    let right_w = widths.changes + widths.commits;
+    let inner = rune_kit::shell::SplitPane::horizontal(
+        widths.content / (widths.content + right_w).max(1.0),
+        content_pane(state, p),
+        right,
+    )
+    .key("split-content-right")
+    .min_sizes(
+        360.0,
+        if shown.changes && shown.commits && !stacked {
+            380.
+        } else if shown.changes || shown.commits {
+            190.
+        } else {
+            0.
+        },
+    )
+    .divider_width(1.0)
+    .divider_color(p.border)
+    .handle_size(8.0)
+    .on_change(|s: &mut State, ratio| s.set_content_ratio(ratio))
+    .on_double_press(|s: &mut State| s.reset_content_width())
+    .build(&kit);
+    let inner = rune_kit::shell::SplitPane::horizontal(
+        widths.files / widths.total().max(1.0),
+        files,
+        inner,
+    )
+    .key("split-files")
+    .min_sizes(if shown.files { 150.0 } else { 0. }, 360.0)
+    .divider_width(1.0)
+    .divider_color(p.border)
+    .handle_size(8.0)
+    .on_change(|s: &mut State, ratio| s.set_files_ratio(ratio))
+    .on_double_press(|s: &mut State| s.reset_files_width())
+    .build(&kit);
     let mut outer = el().key("viewer").w_full().h_full();
     if widths.scrolls {
         // Below the minimum widths the whole viewer scrolls rather than crushing

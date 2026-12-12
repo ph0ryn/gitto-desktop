@@ -2776,6 +2776,9 @@ impl State {
 
     /// Divider drags convert a ratio back into the points the user chose.
     pub fn set_files_ratio(&mut self, ratio: f32) {
+        if self.layout.focus || !self.layout.visibility.files {
+            return;
+        }
         self.layout.files = (ratio * (self.window_width - self.viewer_layout().0.rail))
             .clamp(crate::settings::FILES_MIN, 520.0);
         self.persist_session();
@@ -2797,6 +2800,9 @@ impl State {
     }
 
     pub fn set_changes_ratio(&mut self, ratio: f32) {
+        if self.layout.focus || !self.layout.visibility.changes || !self.layout.visibility.commits {
+            return;
+        }
         let total = (self.layout.changes + self.layout.commits).max(1.0);
         self.layout.changes = (ratio * total).clamp(
             crate::settings::CHANGES_MIN,
@@ -2813,6 +2819,10 @@ impl State {
     }
 
     pub fn set_content_ratio(&mut self, ratio: f32) {
+        if self.layout.focus || (!self.layout.visibility.changes && !self.layout.visibility.commits)
+        {
+            return;
+        }
         let (widths, stacked) = self.viewer_layout();
         let side = (self.window_width - widths.rail - widths.files).max(1.);
         let right = side * (1. - ratio)
