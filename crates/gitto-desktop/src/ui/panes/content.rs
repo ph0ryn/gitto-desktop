@@ -385,16 +385,26 @@ fn content_body(state: &State, p: &Palette, mode: SourceMode) -> El {
     // mode; the File default only governs which view a selected file opens in.
     if view.file.is_none() {
         if view.files.is_empty() {
-            return empty_hint(
-                state,
-                p,
-                if view.changes.changes.is_empty() {
-                    "No changes"
-                } else {
-                    "No preview available"
-                },
-                "Select a file to read its contents.",
-            );
+            // Nothing is selected, so the title names the selection, never
+            // the comparison's change count: "No changes" is the Changes
+            // pane's own empty title (`changes.rs`), and borrowing it here
+            // reads as if the Overview were that pane. A genuinely empty
+            // comparison is scoped to itself in the subtitle instead; with
+            // changes present but no file read, the missing preview is the
+            // fact to state.
+            let (title, body) = if view.changes.changes.is_empty() {
+                (
+                    "No file selected",
+                    "This comparison has no changes. \
+                     Select a file to read its contents.",
+                )
+            } else {
+                (
+                    "No preview available",
+                    "Select a file to read its contents.",
+                )
+            };
+            return empty_hint(state, p, title, body);
         }
         return diff_panel(state, p);
     }

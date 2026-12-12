@@ -2572,3 +2572,114 @@ fn diff_tools_land_at_full_opacity_on_their_first_frame() {
     rt.pointer_up(x, y);
     assert_glass_lands_at_full_opacity(&mut rt, "diff-tools", 12., menu_alpha);
 }
+
+/// The texts the Content pane (the Overview when nothing is selected)
+/// actually shows, read back from the presented tree.
+fn overview_texts(state: State) -> Vec<String> {
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200.0, 800.0),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.0);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.elements()
+        .into_iter()
+        .filter(|element| element.path.contains("content-pane"))
+        .filter_map(|element| element.text)
+        .collect()
+}
+
+#[test]
+fn the_overview_empty_state_names_the_selection_not_the_changes() {
+    // No changes and nothing selected: a clean repository loaded with no
+    // selection (`load_view` with `None`), so the comparison is empty and
+    // no file is open. The Overview must say that no file is selected and
+    // scope the zero-change fact to the comparison in its subtitle; the
+    // bare "No changes" title belongs to the Changes pane alone.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("a.txt"), "one\n").unwrap();
+    git(root, &["init", "-q"]);
+    git(root, &["add", "a.txt"]);
+    git(root, &["commit", "-qm", "first"]);
+    let loaded = crate::load::load_view(
+        1,
+        root.to_path_buf(),
+        ViewRequest::WorkingTree,
+        None,
+        crate::load::ReadContext::default(),
+    )
+    .unwrap();
+    assert!(
+        loaded.changes.changes.is_empty() && loaded.file.is_none() && loaded.files.is_empty(),
+        "fixture: a clean comparison with nothing selected"
+    );
+    let mut state = State::new(Prefs::memory(), Arc::new(Shared::default()), None);
+    let id = state.tabs.open(
+        1,
+        root.to_path_buf(),
+        "repo".into(),
+        ViewPoint::diff(ViewRequest::WorkingTree),
+    );
+    state.views.insert(id, crate::app::TabData::loaded(loaded));
+    state.rebuild_diff(id, None);
+    state.window_width = 1200.0;
+    let texts = overview_texts(state);
+    assert!(
+        texts.iter().any(|text| text == "No file selected"),
+        "no changes, nothing selected: the Overview titles the selection: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text
+            == "This comparison has no changes. \
+                                Select a file to read its contents."),
+        "no changes, nothing selected: the subtitle scopes the fact: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == "No changes"),
+        "no changes, nothing selected: the Overview never reuses the \
+         Changes pane's empty title: {texts:?}"
+    );
+
+    // Changes exist but nothing is selected and no preview could be read:
+    // the loaded view's files are cleared to stand in for every whole-diff
+    // read having failed, which is the state the branch keys on.
+    let (mut state, id, _dir) = loaded_state(false, false);
+    state
+        .views
+        .get_mut(&id)
+        .unwrap()
+        .view
+        .as_mut()
+        .expect("a loaded view")
+        .files
+        .clear();
+    state.rebuild_diff(id, None);
+    let view = state.active_view().expect("a loaded view");
+    assert!(
+        view.file.is_none() && view.files.is_empty() && !view.changes.changes.is_empty(),
+        "fixture: changes present, nothing selected, no preview read"
+    );
+    let texts = overview_texts(state);
+    assert!(
+        texts.iter().any(|text| text == "No preview available"),
+        "changes present, no preview: the Overview says so: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "Select a file to read its contents."),
+        "changes present, no preview: the subtitle still prompts selection: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == "No changes"),
+        "changes present, no preview: no Changes-pane title leaks in: {texts:?}"
+    );
+}
