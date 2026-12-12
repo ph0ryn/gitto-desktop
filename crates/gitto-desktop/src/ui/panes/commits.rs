@@ -10,6 +10,16 @@ use gitto_core::ViewRequest;
 use super::super::theme::{Palette, small, strong, ui_font};
 use super::super::widgets::{filter_input, filter_toolbar, pane_header};
 
+/// Funnel glyph for the scope toggle (the kit glyphs have no filter icon).
+static FILTER_ICON: rune::Icon = rune::Icon {
+    name: "gitto-filter",
+    view: 16.0,
+    body: r#"<path d="M2.5 3h11l-4.25 4.75V13l-2.5-1.5V7.75Z" stroke="currentColor" stroke-linejoin="round"/>"#,
+};
+
+/// Tooltip and accessible name of the scope toggle.
+const SCOPE_HELP: &str = "Show only commits touching the currently open file";
+
 pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
     let mut pane = col()
         .key("commits-pane")
@@ -31,31 +41,33 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
             |s: &mut State| &mut s.commit_filter,
         ),
     );
+    // Scope toggle: while on, history is narrowed to the selected file
+    // (`commit_for_file`, resolved in `app.rs`). With no file selected,
+    // toggling only flips the flag and the list stays unfiltered, as
+    // before; the icon button looks the same either way.
     toolbar = toolbar.child(
         row()
             .key("commit-scope")
-            .h(22.0)
-            .px(6.0)
-            .center_y()
-            .radius(4.0)
+            .size(28.0, 28.0)
+            .center()
+            .radius(6.0)
             .fill(if state.commit_for_file {
                 p.selection
             } else {
                 Color::TRANSPARENT
             })
+            .hover_fill(p.selection)
             .focusable(true)
             .role("button")
-            .label("Limit history to the selected file")
+            .checked(state.commit_for_file)
+            .label(SCOPE_HELP)
+            .help(SCOPE_HELP)
             .on_press(|s: &mut State| s.set_commit_for_file(!s.commit_for_file))
-            .child(
-                text("This file")
-                    .font(small(state))
-                    .color(if state.commit_for_file {
-                        p.text
-                    } else {
-                        p.muted
-                    }),
-            ),
+            .child(icon(&FILTER_ICON, 16.).color(if state.commit_for_file {
+                p.accent
+            } else {
+                p.muted
+            })),
     );
     pane = pane.child(toolbar);
     let query = state.commit_filter.text.to_lowercase();
