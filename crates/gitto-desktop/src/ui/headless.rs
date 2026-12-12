@@ -3,7 +3,7 @@ use crate::app::{Overlay, Shared, State};
 use crate::load::Selection;
 use crate::session::SourceMode;
 use crate::session::ViewPoint;
-use crate::settings::{DiffLayout, TabPlacement};
+use crate::settings::DiffLayout;
 use gitto_core::ViewRequest;
 use rune::prefs::Prefs;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
@@ -389,38 +389,6 @@ fn toasts_float_above_the_footer_and_close_early() {
 }
 
 #[test]
-fn secondary_click_targets_the_clicked_tab_without_selecting_it() {
-    let state = state_with_tabs();
-    let active = state.tabs.active();
-    let first = state.tabs.entries()[0].id;
-    let mut rt = Runtime::new(
-        state,
-        view,
-        (930., 700.),
-        Env {
-            system_dark: false,
-            scale: 1.,
-        },
-    );
-    rt.frame(0.);
-    for action in ["tab-pin", "tabs-position"] {
-        let (x, y) = rt.find("t-1").unwrap();
-        rt.secondary_down(x, y);
-        rt.secondary_up(x, y);
-        for _ in 0..20 {
-            rt.frame(1. / 60.);
-        }
-        let (x, y) = rt.find(action).expect("context menu action");
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        rt.frame(1. / 60.);
-        assert_eq!(rt.state.tabs.active(), active);
-        assert!(rt.state.tabs.get(first).unwrap().pinned);
-    }
-    assert!(rt.find("rail").is_some());
-}
-
-#[test]
 fn secondary_click_on_a_tree_row_copies_its_relative_and_absolute_path() {
     let (mut state, id, dir) = loaded_state(false, false);
     std::fs::create_dir_all(dir.path().join("src/ui")).unwrap();
@@ -621,8 +589,9 @@ fn secondary_click_on_a_commit_row_copies_its_full_sha() {
 }
 
 #[test]
-fn clicking_a_tab_selects_it() {
-    let state = state_with_tabs();
+fn clicking_a_pin_selects_it() {
+    let mut state = state_with_tabs();
+    state.toggle_pin(1);
     let second = state.tabs.entries()[1].id;
     let first = state.tabs.entries()[0].id;
     let mut rt = Runtime::new(
@@ -647,28 +616,7 @@ fn clicking_a_tab_selects_it() {
 }
 
 #[test]
-fn the_vertical_rail_replaces_the_title_bar_tabs() {
-    let mut state = state_with_tabs();
-    state.settings.tab_placement = TabPlacement::Left;
-    let mut rt = Runtime::new(
-        state,
-        view,
-        (1200.0, 800.0),
-        Env {
-            system_dark: false,
-            scale: 2.0,
-        },
-    );
-    rt.frame(0.0);
-    assert!(rt.find("rail").is_some(), "the rail draws");
-    assert!(
-        rt.find("titlebar").is_none(),
-        "no empty horizontal tab strip remains"
-    );
-}
-
-#[test]
-fn old_hidden_tab_preferences_still_show_the_tabs_and_panes() {
+fn legacy_settings_keep_panes_without_tab_strips() {
     let mut state = state_with_tabs();
     let mut prefs = Prefs::memory();
     let mut legacy = serde_json::to_value(&state.settings).unwrap();
@@ -689,14 +637,10 @@ fn old_hidden_tab_preferences_still_show_the_tabs_and_panes() {
     assert!(rt.state.settings.wrap);
     assert!(rt.find("tab-menu").is_none());
     assert!(rt.find("files-pane").is_some());
-    let (bar, _) = rt.presented("titlebar").unwrap();
-    let (tab, _) = rt.presented("t-2").unwrap();
-    assert!(
-        (tab[1] + tab[3] - bar[3]).abs() < 1.,
-        "active tab joins the workspace: {tab:?}"
-    );
-}
 
+    assert!(rt.find("rail").is_none());
+    assert!(rt.find("t-2").is_none());
+}
 #[test]
 fn the_whole_diff_and_the_find_bar_draw() {
     let (mut state, id, _dir) = loaded_state(false, false);
@@ -1156,62 +1100,6 @@ fn focus_mode_slides_without_flashing() {
 }
 
 #[test]
-fn collapsing_the_rail_slides_without_flashing() {
-    // The vertical tab rail folds from Settings behind the overlay. Its
-    // split ratio springs the rail from full width to the collapsed width
-    // instead of fading or snapping.
-    let mut state = state_with_tabs();
-    state.settings.tab_placement = TabPlacement::Left;
-    let mut rt = Runtime::new(
-        state,
-        view,
-        (1470., 800.),
-        Env {
-            system_dark: false,
-            scale: 1.,
-        },
-    );
-    rt.frame(0.0);
-    for _ in 0..10 {
-        rt.frame(1.0 / 60.0);
-    }
-    let (wide, _) = rt.presented("rail").expect("the rail draws expanded");
-    let (x, y) = rt.find("settings").expect("the settings button");
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    for _ in 0..40 {
-        rt.frame(1.0 / 60.0);
-    }
-    let mut saw_slide = false;
-    for round in 0..2 {
-        let (x, y) = rt
-            .find("toggle-Collapse vertical tabs")
-            .expect("the rail collapse toggle");
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        for _ in 0..40 {
-            rt.frame(1.0 / 60.0);
-            let (rect, opacity) = rt.presented("rail").expect("the rail stays mounted");
-            assert!(
-                (opacity - 1.0).abs() < 0.01,
-                "rail round {round}: opacity {opacity} during the slide"
-            );
-            if rect[2] > 68.0 && rect[2] < wide[2] - 20.0 {
-                saw_slide = true;
-            }
-        }
-        let (rect, _) = rt.presented("rail").unwrap();
-        let want_w = if round == 0 { 48.0 } else { wide[2] };
-        assert!(
-            (rect[2] - want_w).abs() < 1.5,
-            "rail round {round}: settled at {}, want {want_w}",
-            rect[2]
-        );
-    }
-    assert!(saw_slide, "rail never slid between its widths");
-}
-
-#[test]
 fn folding_a_right_pane_while_stacked_lands_without_flashing() {
     // At narrow widths Changes and Commits stack vertically. Folding one
     // flips the right split back to horizontal, remounting its subtree;
@@ -1258,40 +1146,6 @@ fn folding_a_right_pane_while_stacked_lands_without_flashing() {
         }
     }
     assert!(rt.state.viewer_layout().1, "back to stacked");
-}
-
-#[test]
-fn dragging_a_tab_past_its_neighbour_reorders_the_strip() {
-    let state = state_with_tabs();
-    let order = state.tabs.order();
-    let first = order[0];
-    let second = order[1];
-    let registration = state.tabs.get(first).unwrap().registration;
-    let mut rt = Runtime::new(
-        state,
-        view,
-        (1200.0, 800.0),
-        Env {
-            system_dark: false,
-            scale: 2.0,
-        },
-    );
-    rt.frame(0.0);
-    let (x, y) = rt
-        .find(&format!("t-{registration}"))
-        .expect("the first tab");
-    rt.pointer_down(x, y);
-    for step in 1..=8 {
-        rt.pointer_move(x + 30.0 * step as f32, y);
-        rt.frame(step as f64 / 60.0);
-    }
-    rt.pointer_up(x + 240.0, y);
-    rt.frame(1.0);
-    assert_eq!(
-        rt.state.tabs.order(),
-        vec![second, first],
-        "the dragged tab moved past its neighbour"
-    );
 }
 
 #[test]
@@ -1816,8 +1670,50 @@ fn escape_closes_an_overlay_but_not_the_find_bar_behind_it() {
 }
 
 #[test]
+fn dragging_a_tab_past_its_neighbour_reorders_the_strip() {
+    let mut state = state_with_tabs();
+    state.toggle_pin(1);
+    state.toggle_pin(2);
+    let order = state.tabs.order();
+    let first = order[0];
+    let second = order[1];
+    let registration = state.tabs.get(first).unwrap().registration;
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200.0, 800.0),
+        Env {
+            system_dark: false,
+            scale: 2.0,
+        },
+    );
+    rt.frame(0.0);
+    let (x, y) = rt
+        .find(&format!("t-{registration}"))
+        .expect("the first tab");
+    rt.pointer_down(x, y);
+    for step in 1..=8 {
+        rt.pointer_move(x + 30.0 * step as f32, y);
+        rt.frame(step as f64 / 60.0);
+    }
+    rt.pointer_up(x + 240.0, y);
+    rt.frame(1.0);
+    assert_eq!(
+        rt.state
+            .registry
+            .entries()
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>(),
+        vec![second, first],
+        "the dragged tab moved past its neighbour"
+    );
+}
+
+#[test]
 fn the_tab_context_menu_closes_on_an_outside_click_without_selecting() {
-    let state = state_with_tabs();
+    let mut state = state_with_tabs();
+    state.toggle_pin(1);
     let active = state.tabs.active();
     let mut rt = Runtime::new(
         state,
@@ -1849,4 +1745,20 @@ fn the_tab_context_menu_closes_on_an_outside_click_without_selecting() {
         active,
         "the outside press selects nothing underneath"
     );
+}
+
+#[test]
+fn repository_actions_do_not_activate_the_row() {
+    let mut rt = overlay_runtime(State::open_new_tab_overlay);
+    let active = rt.state.tabs.active();
+    for key in ["pin-1", "remove-1"] {
+        let (x, y) = rt.find(key).unwrap();
+        click(&mut rt, x, y);
+        assert!(matches!(rt.state.overlay, Overlay::NewTab { .. }));
+        assert_eq!(rt.state.tabs.active(), active);
+        if key == "pin-1" {
+            assert!(rt.state.registry.get(1).unwrap().pinned);
+        }
+    }
+    assert!(rt.state.registry.get(1).is_none());
 }

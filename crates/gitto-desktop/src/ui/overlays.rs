@@ -10,12 +10,13 @@ use gitto_core::CompareMode;
 
 use super::settings::settings_panel;
 use super::theme::{Palette, small, strong, ui_font};
-use super::widgets::action_button;
+use super::widgets::{action_button, tool};
 
 pub(super) fn overlay(state: &State, p: &Palette) -> Option<El> {
     match &state.overlay {
         Overlay::None => None,
         Overlay::NewTab { query } => Some(scrim(state, p, new_tab_panel(state, p, query))),
+        Overlay::Revisions(picker) => Some(scrim(state, p, revisions_panel(state, p, picker))),
         Overlay::Settings => Some(scrim(state, p, settings_panel(state, p))),
         Overlay::Compare { draft } => Some(scrim(state, p, compare_panel(state, p, draft))),
         Overlay::Search => Some(scrim(state, p, search_panel(state, p))),
@@ -90,22 +91,37 @@ fn scrim(state: &State, p: &Palette, panel: El) -> El {
 
 fn new_tab_panel(state: &State, p: &Palette, query: &rune::TextEdit) -> El {
     let mut panel = col().key("new-tab").w(520.0).gap(8.0);
-    panel = panel.child(text("New Tab").font(strong(state)).color(p.text));
     panel = panel.child(
-        rune::text_input(query, ui_font(state))
-            .key("new-tab-query")
-            .label("Search repositories")
-            .placeholder("Search repositories", p.muted)
-            .color(p.text)
+        row()
             .w_full()
-            .h(32.0)
-            .px(8.0)
-            .radius(6.0)
-            .fill(p.code.alpha(0.5))
-            .on_edit(|s: &mut State| match &mut s.overlay {
-                Overlay::NewTab { query } => query,
-                _ => unreachable!("the New Tab query is only edited in its overlay"),
-            }),
+            .center_y()
+            .gap(8.)
+            .child(
+                tool("add-repository", "Open repository…", &g::PLUS, p).on_press(
+                    |s: &mut State| {
+                        s.close_overlay();
+                        s.want_folder_pick = true;
+                    },
+                ),
+            )
+            .child(
+                rune::text_input(query, ui_font(state))
+                    .key("new-tab-query")
+                    .autofocus()
+                    .label("Search repositories")
+                    .placeholder("Search repositories", p.muted)
+                    .color(p.text)
+                    .grow(1.)
+                    .min_w(0.)
+                    .h(32.0)
+                    .px(8.0)
+                    .radius(6.0)
+                    .fill(p.code.alpha(0.5))
+                    .on_edit(|s: &mut State| match &mut s.overlay {
+                        Overlay::NewTab { query } => query,
+                        _ => unreachable!("the New Tab query is only edited in its overlay"),
+                    }),
+            ),
     );
     let query_text = query.text.to_lowercase();
     let entries: Vec<(u64, String, PathBuf, bool)> = state
@@ -151,7 +167,8 @@ fn new_tab_panel(state: &State, p: &Palette, query: &rune::TextEdit) -> El {
     for (id, name, worktree, pinned) in entries {
         let mut item = row()
             .key(format!("new-tab-{id}"))
-            .w_full()
+            .grow(1.)
+            .min_w(0.)
             .h(34.0)
             .px(8.0)
             .gap(8.0)
@@ -162,8 +179,7 @@ fn new_tab_panel(state: &State, p: &Palette, query: &rune::TextEdit) -> El {
             .label(name.clone())
             .hover_fill(p.selection)
             .on_press(move |s: &mut State| s.open_registration(id));
-        item = item
-            .child(icon(if pinned { &g::STAR_FILLED } else { &g::FOLDER }, 16.).color(p.accent));
+        item = item.child(icon(&g::FOLDER, 16.).color(p.accent));
         item = item
             .child(text(name).font(strong(state)).color(p.text).truncate())
             .child(
@@ -174,27 +190,140 @@ fn new_tab_panel(state: &State, p: &Palette, query: &rune::TextEdit) -> El {
                     .min_w(0.)
                     .grow(1.),
             );
-        list = list.child(item);
+        let mut pin = tool(
+            &format!("pin-{id}"),
+            if pinned { "Unpin" } else { "Pin" },
+            &PIN,
+            p,
+        )
+        .on_press(move |s: &mut State| s.toggle_pin(id));
+        if pinned {
+            pin = pin.fill(p.selection);
+        }
+        list = list.child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(4.)
+                .child(item)
+                .child(pin)
+                .child(
+                    tool(&format!("remove-{id}"), "Remove registration", &TRASH, p)
+                        .on_press(move |s: &mut State| s.unregister(id)),
+                ),
+        );
     }
-    panel = panel.child(list);
-    panel = panel.child(
-        row()
-            .key("new-tab-actions")
-            .w_full()
-            .gap(8.0)
-            .justify_end()
-            .child(action_button("new-tab-close", "Cancel", p, |s| {
-                s.close_overlay()
-            }))
-            .child(
-                action_button("add-repository", "Open Repository…", p, |s| {
-                    s.close_overlay();
-                    s.want_folder_pick = true;
-                })
-                .fill(p.selection),
-            ),
-    );
     panel
+        .child(list)
+        .child(row().w_full().justify_end().child(action_button(
+            "new-tab-close",
+            "Cancel",
+            p,
+            State::close_overlay,
+        )))
+}
+
+static PIN: rune::Icon = rune::Icon {
+    name: "gitto-pin",
+    view: 20.,
+    body: r#"<path d="M8 3h9v9l-2-2-4 4v3l-8-8h3l4-4zM7 13l-5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>"#,
+};
+static TRASH: rune::Icon = rune::Icon {
+    name: "gitto-trash",
+    view: 20.,
+    body: r#"<path d="M2 5h16M7 5V2h6v3M4 5l1 13h10l1-13M8 8v7m4-7v7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>"#,
+};
+
+fn revisions_panel(state: &State, p: &Palette, picker: &crate::app::RevisionPicker) -> El {
+    let input = rune::text_input(&picker.query, ui_font(state))
+        .key("revision-query")
+        .autofocus()
+        .w_full()
+        .h(32.)
+        .px(8.)
+        .radius(6.)
+        .fill(p.code.alpha(0.5))
+        .color(p.text)
+        .label("Find revision")
+        .placeholder("Search branches, tags or enter a full commit ID", p.muted)
+        .on_edit(|s: &mut State| match &mut s.overlay {
+            Overlay::Revisions(r) => &mut r.query,
+            _ => unreachable!(),
+        })
+        .on_submit(|s: &mut State, _| s.submit_revision());
+    let mut filters = row().gap(6.);
+    for (kind, label) in [
+        (CompareKind::Branch, "Branches"),
+        (CompareKind::Tag, "Tags"),
+    ] {
+        let mut button = action_button(format!("filter-{label}"), label, p, move |s| {
+            if let Overlay::Revisions(r) = &mut s.overlay {
+                r.filter = (r.filter != Some(kind)).then_some(kind);
+            }
+        });
+        if picker.filter == Some(kind) {
+            button = button.fill(p.selection);
+        }
+        filters = filters.child(button);
+    }
+    let mut list = col()
+        .key("revision-list")
+        .w_full()
+        .max_h(232.)
+        .scroll(ScrollSpec::default());
+    let mut choices = picker.matches().peekable();
+    if choices.peek().is_none() {
+        let hint = if picker.hash_len.is_none() {
+            "Loading…"
+        } else if picker.hash_len == Some(picker.query.text.len())
+            && gitto_core::Oid::from_hex(&picker.query.text).is_ok()
+        {
+            "Press Enter to open commit"
+        } else {
+            "No matching branches or tags"
+        };
+        list = list.child(text(hint).font(small(state)).color(p.muted));
+    }
+    for (end, current) in choices.cloned() {
+        let name = crate::app::endpoint_label(&end);
+        let kind = if current {
+            "Working Tree"
+        } else if matches!(end, gitto_core::Endpoint::Branch(_)) {
+            "Branch"
+        } else {
+            "Tag"
+        };
+        list = list.child(
+            row()
+                .key(format!("revision-{kind}-{name}"))
+                .w_full()
+                .h(32.)
+                .gap(8.)
+                .px(8.)
+                .center_y()
+                .radius(6.)
+                .hover_fill(p.selection)
+                .focusable(true)
+                .role("button")
+                .label(format!("{kind} {name}"))
+                .on_press(move |s: &mut State| s.choose_revision(end.clone(), current))
+                .child(
+                    text(name)
+                        .font(strong(state))
+                        .color(p.text)
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate(),
+                )
+                .child(text(kind).font(small(state)).color(p.muted)),
+        );
+    }
+    col()
+        .w(520.)
+        .gap(8.)
+        .child(input)
+        .child(filters)
+        .child(list)
 }
 
 /// Compare: a side for each end, a swap button between them, the mode below

@@ -1,70 +1,21 @@
 //! The pane layout around the content area.
 
-use rune::{AnimExt, El, Transition, col, el, row};
-use rune_kit::shell::TabOrientation;
-
-use super::chrome::tab_strip;
 use super::panes::changes::changes_pane;
 use super::panes::commits::commits_pane;
 use super::panes::content::content_pane;
 use super::panes::files::files_pane;
 use super::theme::{Palette, neutral_kit};
 use crate::app::State;
+use rune::{AnimExt, El, Transition, el, row};
 
 pub(super) fn workspace(state: &State, p: &Palette) -> El {
     let (widths, stacked) = state.viewer_layout();
     let viewer = viewer(state, p, widths, stacked);
-    let inner = if widths.rail > 0. {
-        let rail = rail(state, p, widths.rail);
-        let ratio = if widths.total() > 0.0 {
-            widths.rail / widths.total()
-        } else {
-            0.2
-        };
-        rune_kit::shell::SplitPane::horizontal(ratio, rail, viewer)
-            .key("split-rail")
-            .min_sizes(widths.rail.min(120.0), 360.0)
-            .divider_width(1.0)
-            .divider_color(p.divider)
-            .handle_size(8.0)
-            .on_change(|s: &mut State, ratio| s.set_rail_ratio(ratio))
-            .on_double_press(|s: &mut State| s.reset_rail())
-            .build(&neutral_kit(p))
-    } else {
-        viewer
-    };
     el().key("workspace")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(inner)
-}
-
-fn rail(state: &State, p: &Palette, width: f32) -> El {
-    let collapsed = width < crate::settings::RAIL_MIN;
-    col()
-        .key("rail")
-        .w(width)
-        .h_full()
-        .py(6.0)
-        .gap(3.0)
-        .fill(p.titlebar)
-        .border_sides([0., 0., 0., 1.], p.border)
-        .child(
-            col()
-                .key("rail-tabs-box")
-                .w_full()
-                .grow(1.)
-                .min_h(0.)
-                .child(tab_strip(
-                    state,
-                    p,
-                    "rail-tabs",
-                    TabOrientation::Vertical,
-                    collapsed,
-                    None,
-                )),
-        )
+        .child(viewer)
 }
 
 /// One pane in its slot. The slot keeps its tree position in every state;

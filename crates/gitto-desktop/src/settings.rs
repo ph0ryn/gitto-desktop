@@ -19,14 +19,6 @@ pub enum ThemeChoice {
     Dark,
 }
 
-/// Where the tab strip is.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TabPlacement {
-    #[default]
-    Top,
-    Left,
-}
-
 /// Which colours the code and diff surfaces use.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CodeColors {
@@ -48,9 +40,6 @@ pub enum DiffLayout {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     pub theme: ThemeChoice,
-    pub tab_placement: TabPlacement,
-    /// The vertical tab rail is folded to icons only.
-    pub rail_collapsed: bool,
     pub font_size: f32,
     /// Line height as a multiple of the font size.
     pub line_height: f32,
@@ -63,8 +52,6 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: ThemeChoice::System,
-            tab_placement: TabPlacement::Top,
-            rail_collapsed: false,
             font_size: 13.0,
             line_height: 1.5,
             wrap: false,
@@ -105,12 +92,10 @@ impl Settings {
 }
 
 /// Standard widths in points (`ui.md`).
-pub const RAIL_WIDTH: f32 = 180.0;
 pub const FILES_WIDTH: f32 = 220.0;
 pub const CHANGES_WIDTH: f32 = 260.0;
 pub const COMMITS_WIDTH: f32 = 260.0;
 /// Minimum widths, from the same table.
-pub const RAIL_MIN: f32 = 140.0;
 pub const FILES_MIN: f32 = 150.0;
 pub const CHANGES_MIN: f32 = 190.0;
 pub const COMMITS_MIN: f32 = 190.0;
@@ -120,7 +105,6 @@ pub const CONTENT_MIN: f32 = 360.0;
 /// Which panes are shown. Content is never hidden.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaneVisibility {
-    pub rail: bool,
     pub files: bool,
     pub changes: bool,
     pub commits: bool,
@@ -129,7 +113,6 @@ pub struct PaneVisibility {
 impl Default for PaneVisibility {
     fn default() -> Self {
         Self {
-            rail: false,
             files: true,
             changes: true,
             commits: true,
@@ -140,7 +123,6 @@ impl Default for PaneVisibility {
 /// The widths the user chose, in points, per pane.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PaneLayout {
-    pub rail: f32,
     pub files: f32,
     pub changes: f32,
     pub commits: f32,
@@ -153,7 +135,6 @@ pub struct PaneLayout {
 impl Default for PaneLayout {
     fn default() -> Self {
         Self {
-            rail: RAIL_WIDTH,
             files: FILES_WIDTH,
             changes: CHANGES_WIDTH,
             commits: COMMITS_WIDTH,
@@ -166,7 +147,6 @@ impl Default for PaneLayout {
 /// Widths for one frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PaneWidths {
-    pub rail: f32,
     pub files: f32,
     pub content: f32,
     pub changes: f32,
@@ -178,7 +158,7 @@ pub struct PaneWidths {
 impl PaneWidths {
     /// Points taken by the panes to the left and right of Content.
     pub fn sides(&self) -> f32 {
-        self.rail + self.files + self.changes + self.commits
+        self.files + self.changes + self.commits
     }
 
     pub fn total(&self) -> f32 {
@@ -191,7 +171,6 @@ impl PaneLayout {
     pub fn shown(&self) -> PaneVisibility {
         if self.focus {
             PaneVisibility {
-                rail: false,
                 files: false,
                 changes: false,
                 commits: false,
@@ -209,7 +188,6 @@ impl PaneLayout {
     pub fn widths(&self, available: f32) -> PaneWidths {
         let shown = self.shown();
         let sides = [
-            (shown.rail, self.rail, RAIL_MIN),
             (shown.files, self.files, FILES_MIN),
             (shown.changes, self.changes, CHANGES_MIN),
             (shown.commits, self.commits, COMMITS_MIN),
@@ -225,7 +203,7 @@ impl PaneLayout {
             .map(|(_, _, min)| *min)
             .sum();
         let available = available.max(0.0);
-        let mut widths = [0.0f32; 4];
+        let mut widths = [0.0f32; 3];
         if available - wanted >= CONTENT_MIN {
             for (index, (shown, width, _)) in sides.iter().enumerate() {
                 widths[index] = if *shown { *width } else { 0.0 };
@@ -264,11 +242,10 @@ impl PaneLayout {
             0.0
         });
         PaneWidths {
-            rail: widths[0],
-            files: widths[1],
+            files: widths[0],
             content,
-            changes: widths[2],
-            commits: widths[3],
+            changes: widths[1],
+            commits: widths[2],
             scrolls: sides_total + CONTENT_MIN > available,
         }
     }
@@ -276,7 +253,6 @@ impl PaneLayout {
     /// Default width of one pane, for the divider double-click.
     pub fn default_width(&self, pane: Pane) -> f32 {
         match pane {
-            Pane::Rail => RAIL_WIDTH,
             Pane::Files => FILES_WIDTH,
             Pane::Changes => CHANGES_WIDTH,
             Pane::Commits => COMMITS_WIDTH,
@@ -285,7 +261,6 @@ impl PaneLayout {
 
     pub fn width_mut(&mut self, pane: Pane) -> &mut f32 {
         match pane {
-            Pane::Rail => &mut self.rail,
             Pane::Files => &mut self.files,
             Pane::Changes => &mut self.changes,
             Pane::Commits => &mut self.commits,
@@ -294,7 +269,6 @@ impl PaneLayout {
 
     pub fn min_width(pane: Pane) -> f32 {
         match pane {
-            Pane::Rail => RAIL_MIN,
             Pane::Files => FILES_MIN,
             Pane::Changes => CHANGES_MIN,
             Pane::Commits => COMMITS_MIN,
@@ -303,7 +277,6 @@ impl PaneLayout {
 
     pub fn max_width(pane: Pane) -> f32 {
         match pane {
-            Pane::Rail => 320.0,
             Pane::Files => 520.0,
             Pane::Changes => 560.0,
             Pane::Commits => 560.0,
@@ -314,7 +287,6 @@ impl PaneLayout {
 /// A resizable pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
-    Rail,
     Files,
     Changes,
     Commits,
@@ -331,7 +303,6 @@ mod tests {
         assert_eq!(widths.files, FILES_WIDTH);
         assert_eq!(widths.changes, CHANGES_WIDTH);
         assert_eq!(widths.commits, COMMITS_WIDTH);
-        assert_eq!(widths.rail, 0.0, "the rail is hidden by default");
         assert_eq!(widths.content, 1470.0 - 220.0 - 260.0 - 260.0);
         assert!(!widths.scrolls);
     }
@@ -381,18 +352,6 @@ mod tests {
         assert_eq!(layout.changes, CHANGES_WIDTH);
         layout.visibility.changes = true;
         assert_eq!(layout.widths(1470.0).changes, CHANGES_WIDTH);
-    }
-
-    #[test]
-    fn a_vertical_rail_takes_its_width_from_the_side() {
-        let mut layout = PaneLayout::default();
-        layout.visibility.rail = true;
-        let widths = layout.widths(1600.0);
-        assert_eq!(widths.rail, RAIL_WIDTH);
-        assert_eq!(
-            widths.content,
-            1600.0 - RAIL_WIDTH - FILES_WIDTH - CHANGES_WIDTH - COMMITS_WIDTH
-        );
     }
 
     #[test]

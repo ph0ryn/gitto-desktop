@@ -32,6 +32,7 @@ pub enum StoredView {
     Staged,
     Unstaged,
     Untracked,
+    Revision(StoredEndpoint),
     Commit {
         oid: String,
     },
@@ -110,6 +111,7 @@ impl StoredView {
             ViewRequest::Staged => StoredView::Staged,
             ViewRequest::Unstaged => StoredView::Unstaged,
             ViewRequest::Untracked => StoredView::Untracked,
+            ViewRequest::Revision(end) => StoredView::Revision(StoredEndpoint::from_core(end)),
             ViewRequest::Commit(oid) => StoredView::Commit { oid: oid.to_hex() },
             ViewRequest::Compare(spec) => StoredView::Compare {
                 from: StoredEndpoint::from_core(&spec.from),
@@ -125,6 +127,7 @@ impl StoredView {
             StoredView::Staged => ViewRequest::Staged,
             StoredView::Unstaged => ViewRequest::Unstaged,
             StoredView::Untracked => ViewRequest::Untracked,
+            StoredView::Revision(end) => ViewRequest::Revision(end.to_core()?),
             StoredView::Commit { oid } => ViewRequest::Commit(Oid::from_hex(oid).ok()?),
             StoredView::Compare { from, to, mode } => ViewRequest::Compare(CompareSpec {
                 from: from.to_core()?,

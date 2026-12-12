@@ -70,6 +70,39 @@ pub enum HistoryError {
 }
 
 impl Repository {
+    /// None when HEAD is detached.
+    pub fn current_branch(&self) -> Result<Option<String>, GitError> {
+        let output = self.runner().run_ok(&["branch", "--show-current"])?;
+        let name = std::str::from_utf8(&output)
+            .map_err(|e| GitError::parse(e.to_string()))?
+            .trim_end();
+        Ok((!name.is_empty()).then(|| name.to_owned()))
+    }
+
+    /// Local branches and tags, with the checked-out branch marked.
+    pub fn named_revisions(&self) -> Result<Vec<(Endpoint, bool)>, GitError> {
+        let bytes = self.runner().run_ok(&[
+            "for-each-ref",
+            "--format=%(HEAD)%(refname)",
+            "refs/heads/",
+            "refs/tags/",
+        ])?;
+        let refs = std::str::from_utf8(&bytes).map_err(|e| GitError::parse(e.to_string()))?;
+        refs.lines()
+            .map(|line| {
+                if let Some(name) = line.strip_prefix("*refs/heads/") {
+                    Ok((Endpoint::Branch(name.into()), true))
+                } else if let Some(name) = line.strip_prefix(" refs/heads/") {
+                    Ok((Endpoint::Branch(name.into()), false))
+                } else if let Some(name) = line.strip_prefix(" refs/tags/") {
+                    Ok((Endpoint::Tag(name.into()), false))
+                } else {
+                    Err(GitError::parse(format!("Unexpected reference: {line}")))
+                }
+            })
+            .collect()
+    }
+
     /// Reads one page in Git's default `git log` order.
     pub fn history(
         &self,

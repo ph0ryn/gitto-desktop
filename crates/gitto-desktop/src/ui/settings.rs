@@ -3,19 +3,13 @@
 use rune::{Color, El, ScrollSpec, col, row, text};
 
 use crate::app::State;
-use crate::settings::{CodeColors, TabPlacement, ThemeChoice};
+use crate::settings::{CodeColors, ThemeChoice};
 
 use super::theme::{Palette, small, strong, ui_font};
 use super::widgets::{action_button, wide_button};
 
 pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
-    let categories = [
-        "Appearance",
-        "Text & Code",
-        "Launcher",
-        "Repositories",
-        "Shortcuts",
-    ];
+    let categories = ["Appearance", "Text & Code", "Launcher", "Shortcuts"];
     // The rail is its own navigation region: a filled, bordered column so its
     // entries never read as headings. Unselected entries stay muted and only
     // take the selection fill on hover; the selected one is filled and bold.
@@ -67,48 +61,18 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
         .scroll(ScrollSpec::default());
     match state.settings_category {
         0 => {
-            right = right
-                .child(settings_row(
-                    state,
-                    p,
-                    "Theme",
-                    &["System", "Light", "Dark"],
-                    theme_index(state.settings.theme),
-                    |s, index| {
-                        s.settings.theme =
-                            [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark][index];
-                        s.save_settings();
-                    },
-                ))
-                .child(settings_row(
-                    state,
-                    p,
-                    "Tabs",
-                    &["Top", "Left"],
-                    if state.settings.tab_placement == TabPlacement::Top {
-                        0
-                    } else {
-                        1
-                    },
-                    |s, index| {
-                        s.settings.tab_placement = if index == 0 {
-                            TabPlacement::Top
-                        } else {
-                            TabPlacement::Left
-                        };
-                        s.save_settings();
-                    },
-                ))
-                .child(toggle_row(
-                    state,
-                    p,
-                    "Collapse vertical tabs",
-                    state.settings.rail_collapsed,
-                    |s| {
-                        s.settings.rail_collapsed = !s.settings.rail_collapsed;
-                        s.save_settings();
-                    },
-                ));
+            right = right.child(settings_row(
+                state,
+                p,
+                "Theme",
+                &["System", "Light", "Dark"],
+                theme_index(state.settings.theme),
+                |s, index| {
+                    s.settings.theme =
+                        [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark][index];
+                    s.save_settings();
+                },
+            ));
         }
         1 => {
             right = right
@@ -170,7 +134,7 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
                     s.install_launcher();
                 }));
         }
-        4 => {
+        _ => {
             for binding in &state.shortcuts {
                 let item = row()
                     .key(format!("shortcut-{}", binding.keys))
@@ -202,59 +166,6 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
                             ),
                     )
                     .on_press(|_: &mut State| {});
-                right = right.child(item);
-            }
-        }
-        _ => {
-            let entries: Vec<(u64, String, String, bool)> = state
-                .registry
-                .entries()
-                .iter()
-                .map(|entry| {
-                    (
-                        entry.id,
-                        entry.name.clone(),
-                        entry.worktree.display().to_string(),
-                        entry.pinned,
-                    )
-                })
-                .collect();
-            if entries.is_empty() {
-                right = right.child(text("No registrations.").font(small(state)).color(p.muted));
-            }
-            for (id, name, worktree, pinned) in entries {
-                let mut item = row()
-                    .key(format!("registration-{id}"))
-                    .w_full()
-                    .h(32.0)
-                    .px(6.0)
-                    .gap(8.0)
-                    .center_y()
-                    .radius(6.0)
-                    .hover_fill(p.muted.alpha(0.07))
-                    .child(text(name).font(strong(state)).color(p.text))
-                    .child(
-                        text(worktree)
-                            .font(small(state))
-                            .color(p.muted)
-                            .truncate()
-                            .grow(1.0),
-                    )
-                    .child(text_chip(
-                        state,
-                        p,
-                        if pinned { "Unpin" } else { "Pin" },
-                        p.accent,
-                        move |s: &mut State| s.toggle_pin(id),
-                    ))
-                    .child(text_chip(
-                        state,
-                        p,
-                        "Remove",
-                        p.deletion,
-                        move |s: &mut State| s.unregister(id),
-                    ));
-                item = item.on_press(move |s: &mut State| s.open_registration(id));
                 right = right.child(item);
             }
         }
@@ -438,29 +349,6 @@ fn toggle_row(
                         .color(if on { p.text } else { p.muted }),
                 ),
         )
-}
-
-/// A text action inside a bordered chip (Pin / Remove in Repositories).
-fn text_chip(
-    state: &State,
-    p: &Palette,
-    label: &str,
-    color: Color,
-    on_press: impl Fn(&mut State) + 'static,
-) -> El {
-    row()
-        .h(24.0)
-        .px(8.0)
-        .center_y()
-        .radius(5.0)
-        .fill(field_fill(p))
-        .border(1.0, p.border)
-        .hover_fill(p.selection)
-        .focusable(true)
-        .role("button")
-        .label(label.to_owned())
-        .on_press(on_press)
-        .child(text(label.to_owned()).font(small(state)).color(color))
 }
 
 /// A boxed −/+ stepper button for `number_row`.

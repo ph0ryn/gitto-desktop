@@ -3,8 +3,8 @@
 use rune::{Cx, El, SystemMaterial, col, el};
 
 use crate::app::State;
-use crate::settings::TabPlacement;
-use chrome::{start_screen, tab_context_menu, titlebar, window_titlebar};
+
+use chrome::{start_screen, titlebar, window_titlebar};
 use overlays::overlay;
 use panes::commits::commit_context_menu;
 use panes::files::tree_context_menu;
@@ -28,16 +28,12 @@ mod tests;
 
 pub use theme::Palette;
 
-/// The titlebar the window opens with, before the view sets its own: tabs on
-/// top, the default placement.
 pub fn base_titlebar() -> rune::Titlebar {
-    window_titlebar(true)
+    window_titlebar()
 }
 
 /// The window view.
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
-    let tabs_on_top = state.settings.tab_placement == TabPlacement::Top && !state.tabs.is_empty();
-    cx.set_titlebar(window_titlebar(tabs_on_top));
     let opaque = cx.system_reduced_transparency();
     let p = palette(&state.settings, cx.system_dark(), opaque);
     let root =
@@ -63,7 +59,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     shell = shell.child(titlebar(
         state,
         &p,
-        cx.layout_size("tabs").map(|size| size[0]),
+        cx.layout_size("pins").map(|size| size[0]),
     ));
     if state.tabs.is_empty() {
         shell = shell.child(start_screen(state, &p));
@@ -82,7 +78,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         root = root.child(toasts);
     }
     commit_context_menu(
-        tree_context_menu(tab_context_menu(root, state, &p), state, &p),
+        tree_context_menu(chrome::pin_menu(root, state, &p), state, &p),
         state,
         &p,
     )

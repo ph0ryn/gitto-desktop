@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use gitto_desktop::app::{self, Shared, State};
-use gitto_desktop::settings::{DiffLayout, TabPlacement, ThemeChoice};
+use gitto_desktop::settings::{DiffLayout, ThemeChoice};
 use gitto_desktop::{ipc, ui};
 use rune::{App, AppSpec, Waker};
 
@@ -60,10 +60,6 @@ fn main() {
     let spec = AppSpec::<State> {
         min_size: Some((760.0, 420.0)),
         scenes: &[
-            ("vertical", |state: &mut State| {
-                state.settings.tab_placement = TabPlacement::Left;
-                state.sync_rail();
-            }),
             ("dark", |state: &mut State| {
                 state.settings.theme = ThemeChoice::Dark;
             }),
@@ -107,10 +103,6 @@ fn main() {
         ..AppSpec::without_init("gitto", (1470.0, 900.0), ui::view)
     };
     let application = App::new(spec).with_state(state).transparent(true);
-    // macOS only: Rune centres the native traffic lights in this titlebar
-    // band unless it places them (see `ui::base_titlebar`), and the view
-    // re-places them per tab placement. Other platforms keep their native
-    // frame, which already positions its own controls.
     #[cfg(target_os = "macos")]
     let application = application.titlebar(ui::base_titlebar());
     application.run();

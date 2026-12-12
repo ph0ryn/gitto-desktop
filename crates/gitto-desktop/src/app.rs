@@ -23,7 +23,6 @@ use rune_kit::diff::{
     DiffMode, DiffOptions as RuneDiffOptions, DiffState, FileDiff, FileStatus, LineRange, LineRef,
     Side,
 };
-use rune_kit::shell::TabDragState;
 
 use crate::ipc::{self, Request, Server};
 use crate::load::{
@@ -62,6 +61,32 @@ impl Shared {
     }
 }
 
+type RevisionList = Result<(usize, Vec<(Endpoint, bool)>), String>;
+
+pub struct RevisionPicker {
+    pub query: TextEdit,
+    pub filter: Option<CompareKind>,
+    pub choices: Vec<(Endpoint, bool)>,
+    pub hash_len: Option<usize>,
+    tab: u64,
+    pending: Option<std::sync::mpsc::Receiver<RevisionList>>,
+}
+
+impl RevisionPicker {
+    pub fn matches(&self) -> impl Iterator<Item = &(Endpoint, bool)> {
+        let query = self.query.text.to_lowercase();
+        self.choices.iter().filter(move |(end, _)| {
+            let kind = if matches!(end, Endpoint::Branch(_)) {
+                CompareKind::Branch
+            } else {
+                CompareKind::Tag
+            };
+            self.filter.is_none_or(|f| f == kind)
+                && endpoint_label(end).to_lowercase().contains(&query)
+        })
+    }
+}
+
 /// The overlay above the panes.
 #[derive(Default)]
 pub enum Overlay {
@@ -70,6 +95,7 @@ pub enum Overlay {
     NewTab {
         query: Box<TextEdit>,
     },
+    Revisions(Box<RevisionPicker>),
     Settings,
     /// Two endpoints chosen by hand (`docs/spec.md:49`).
     Compare {
@@ -466,8 +492,7 @@ pub struct State {
     mark_on_load: bool,
     /// The window's keyboard bindings, also listed in Settings.
     pub shortcuts: Vec<ShortcutBinding>,
-    /// The tab strip's drag gesture, shared by the horizontal and vertical strips.
-    pub drag: TabDragState,
+    pub drag: rune_kit::shell::TabDragState,
     pub tab_context: Option<(u64, rune::PointerPress)>,
     /// The File Tree row the context menu is open for, with the worktree root
     /// captured when it opened, so the absolute copy does not depend on the
@@ -545,7 +570,7 @@ impl State {
             mark_reads: false,
             mark_on_load: false,
             shortcuts: shortcut_bindings(),
-            drag: TabDragState::default(),
+            drag: Default::default(),
             tab_context: None,
             tree_context: None,
             commit_context: None,
@@ -672,6 +697,32 @@ impl State {
                 Request::Open(path) => {
                     self.open_path(&path);
                     changed = true;
+                }
+            }
+        }
+        if let Overlay::Revisions(picker) = &mut self.overlay {
+            if Some(picker.tab) != self.tabs.active() {
+                self.close_overlay();
+                changed = true;
+            } else if let Some(rx) = &picker.pending {
+                use std::sync::mpsc::TryRecvError;
+                match rx.try_recv() {
+                    Ok(Ok((len, choices))) => {
+                        picker.hash_len = Some(len);
+                        picker.choices = choices;
+                        picker.pending = None;
+                        changed = true;
+                    }
+                    Err(TryRecvError::Empty) => {}
+                    result => {
+                        let message = match result {
+                            Ok(Err(e)) => e,
+                            _ => "Revision reader disconnected".into(),
+                        };
+                        self.close_overlay();
+                        self.notify_error(message);
+                        changed = true;
+                    }
                 }
             }
         }
@@ -1140,33 +1191,27 @@ impl State {
             .get(registration)
             .map(|entry| entry.name.clone())
             .unwrap_or_else(|| "repository".to_owned());
-        let (point, pinned) = match restored {
+        let point = match restored {
             Some(stored) => {
                 let request = stored.view.to_core().unwrap_or(ViewRequest::WorkingTree);
                 let file = stored
                     .file
                     .and_then(|path| RepoPath::parse(path.as_bytes()).ok());
-                (
-                    ViewPoint {
-                        request,
-                        file,
-                        mode: stored.mode.unwrap_or(SourceMode::File),
-                        side: stored.side,
-                        line: stored.line.max(1),
-                        line_file: stored
-                            .line_file
-                            .and_then(|path| RepoPath::parse(path.as_bytes()).ok()),
-                    },
-                    stored.pinned,
-                )
+                ViewPoint {
+                    request,
+                    file,
+                    mode: stored.mode.unwrap_or(SourceMode::File),
+                    side: stored.side,
+                    line: stored.line.max(1),
+                    line_file: stored
+                        .line_file
+                        .and_then(|path| RepoPath::parse(path.as_bytes()).ok()),
+                }
             }
-            None => (ViewPoint::file(ViewRequest::WorkingTree), false),
+            None => ViewPoint::file(ViewRequest::WorkingTree),
         };
         let id = self.tabs.open(registration, worktree, name, point.clone());
         self.closed_points.remove(&registration);
-        if pinned {
-            self.tabs.set_pinned(id, true);
-        }
         self.tabs.activate(id);
         self.backend.set_active_tab(Some(id));
         if let Some(file) = point.file.clone() {
@@ -1202,6 +1247,11 @@ impl State {
         let worktree = tab.worktree.clone();
         let registration = tab.registration;
         let point = tab.point().clone();
+        match &point.request {
+            ViewRequest::Revision(end) => tab.history_from = end.clone(),
+            ViewRequest::WorkingTree => tab.history_from = Endpoint::Head,
+            _ => {}
+        }
         let selection = self.selection.get(&tab_id).cloned();
         let stored = self.stored_records(registration);
         let conflict = self.views.get(&tab_id).and_then(|data| data.conflict);
@@ -1526,7 +1576,7 @@ impl State {
                     Selection::Change(_) => None,
                 };
             }
-            if tab.point().mode == SourceMode::File {
+            if tab.point().mode == SourceMode::File || matches!(request, ViewRequest::Revision(_)) {
                 next.mode = SourceMode::File;
             }
             tab.navigation.record(next);
@@ -1534,7 +1584,7 @@ impl State {
         self.selection.remove(&id);
         // A comparison that cannot be resolved must say so, not keep showing the
         // previous view under the new range.
-        if matches!(request, ViewRequest::Compare(_)) {
+        if matches!(request, ViewRequest::Compare(_) | ViewRequest::Revision(_)) {
             self.views.remove(&id);
             self.images.remove(&id);
         }
@@ -1935,7 +1985,10 @@ impl State {
                     registration: tab.registration,
                     worktree: tab.worktree.clone(),
                     title: tab.title.clone(),
-                    pinned: tab.pinned,
+                    pinned: self
+                        .registry
+                        .get(tab.registration)
+                        .is_some_and(|entry| entry.pinned),
                     order: order as u32,
                     view: StoredView::from_core(&tab.point().request),
                     file: tab.point().file.as_ref().map(RepoPath::display),
@@ -1954,6 +2007,11 @@ impl State {
         }
     }
 
+    pub fn move_pin(&mut self, from: usize, to: usize) {
+        self.registry.move_pin(from, to);
+        self.persist_all();
+    }
+
     fn persist_all(&mut self) {
         let _ = self.prefs.set(crate::persist::REGISTRY_KEY, &self.registry);
         let _ = self.settings.save(&mut self.prefs);
@@ -1963,7 +2021,6 @@ impl State {
 
     /// Saves appearance changes and applies them immediately.
     pub fn save_settings(&mut self) {
-        self.sync_rail();
         let _ = self.settings.save(&mut self.prefs);
         self.pending_restore = true;
         self.persist_session();
@@ -1977,12 +2034,6 @@ impl State {
         }
         self.settings.wrap = !self.settings.wrap;
         self.save_settings();
-    }
-
-    /// The vertical rail is visible exactly when tabs sit on the left.
-    pub fn sync_rail(&mut self) {
-        self.layout.visibility.rail =
-            self.settings.tab_placement == crate::settings::TabPlacement::Left;
     }
 
     pub fn restore(&mut self, snapshot: SessionSnapshot) {
@@ -2019,7 +2070,7 @@ impl State {
                 point.clone(),
             );
             if stored.pinned {
-                self.tabs.set_pinned(id, true);
+                self.registry.set_pinned(stored.registration, true);
             }
             if let Some(file) = point.file {
                 self.selection.insert(id, Selection::Path(file.clone()));
@@ -2032,7 +2083,6 @@ impl State {
             let id = tab.id;
             self.tabs.activate(id);
         }
-        self.sync_rail();
         // Only the selected tab reads; the others restore when they are picked.
         if let Some(active) = self.tabs.active() {
             let registration = self.tabs.get(active).map(|tab| tab.registration);
@@ -2340,6 +2390,7 @@ impl State {
             ViewRequest::Staged => "Staged".to_owned(),
             ViewRequest::Unstaged => "Unstaged".to_owned(),
             ViewRequest::Untracked => "Untracked".to_owned(),
+            ViewRequest::Revision(end) => endpoint_label(end),
             ViewRequest::Commit(oid) => oid.to_hex().chars().take(8).collect(),
             ViewRequest::Compare(spec) => {
                 let mode = match spec.mode {
@@ -2407,6 +2458,70 @@ impl State {
     }
 
     // ----- commands used by the view -------------------------------------------
+
+    pub fn open_revisions(&mut self) {
+        let Some(tab) = self.tabs.active_tab() else {
+            return;
+        };
+        let worktree = tab.worktree.clone();
+        let waker = self.waker.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.overlay = Overlay::Revisions(Box::new(RevisionPicker {
+            tab: tab.id,
+            query: TextEdit::default(),
+            filter: None,
+            choices: Vec::new(),
+            hash_len: None,
+            pending: Some(rx),
+        }));
+        std::thread::spawn(move || {
+            let result = Repository::discover(worktree)
+                .map_err(|e| e.to_string())
+                .and_then(|repo| {
+                    repo.named_revisions()
+                        .map(|choices| (repo.object_format().hex_len(), choices))
+                        .map_err(|e| e.to_string())
+                });
+            if tx.send(result).is_ok()
+                && let Some(wake) = waker
+            {
+                wake();
+            }
+        });
+    }
+
+    pub fn submit_revision(&mut self) {
+        let Overlay::Revisions(picker) = &self.overlay else {
+            return;
+        };
+        let q = picker.query.text.trim();
+        if Some(q.len()) == picker.hash_len
+            && let Ok(oid) = gitto_core::Oid::from_hex(q)
+        {
+            if let Some(tab) = self.tabs.active().and_then(|id| self.tabs.get_mut(id)) {
+                tab.history_from = Endpoint::Commit(oid);
+            }
+            self.close_overlay();
+            self.select_commit(Some(oid));
+            return;
+        }
+        let mut choices = picker.matches().filter(|(end, _)| endpoint_label(end) == q);
+        let first = choices.next().cloned();
+        let ambiguous = choices.next().is_some();
+        drop(choices);
+        if !ambiguous && let Some((end, current)) = first {
+            self.choose_revision(end, current);
+        }
+    }
+
+    pub fn choose_revision(&mut self, end: Endpoint, current: bool) {
+        self.close_overlay();
+        if current {
+            self.select_commit(None);
+        } else {
+            self.navigate(ViewRequest::Revision(end));
+        }
+    }
 
     pub fn open_new_tab_overlay(&mut self) {
         self.overlay = Overlay::NewTab {
@@ -2737,7 +2852,7 @@ impl State {
     fn search_scope_for(&self, tab_id: u64) -> SearchScope {
         match self.tabs.get(tab_id).map(|tab| tab.point().request.clone()) {
             Some(ViewRequest::Commit(oid)) => SearchScope::Revision(oid),
-            Some(ViewRequest::Compare(_)) => {
+            Some(ViewRequest::Compare(_) | ViewRequest::Revision(_)) => {
                 match self
                     .views
                     .get(&tab_id)
@@ -2821,11 +2936,6 @@ impl State {
             Pane::Files => self.layout.visibility.files = !shown.files,
             Pane::Changes => self.layout.visibility.changes = !shown.changes,
             Pane::Commits => self.layout.visibility.commits = !shown.commits,
-            Pane::Rail => {
-                self.settings.rail_collapsed = !self.settings.rail_collapsed;
-                self.save_settings();
-                return;
-            }
         }
         self.persist_session();
     }
@@ -2844,29 +2954,12 @@ impl State {
     pub fn viewer_layout(&self) -> (crate::settings::PaneWidths, bool) {
         let mut layout = self.layout;
         let shown = layout.shown();
-        layout.visibility.rail =
-            self.settings.tab_placement == crate::settings::TabPlacement::Left && !layout.focus;
-        let compact = self.window_width < 1050.;
-        let rail = layout.visibility.rail && (self.settings.rail_collapsed || compact);
-        if rail {
-            layout.visibility.rail = false;
-        }
-        let rail_width = if rail { 48. } else { 0. };
-        let stacked = shown.changes
-            && shown.commits
-            && self.window_width
-                - if layout.visibility.rail {
-                    layout.rail
-                } else {
-                    rail_width
-                }
-                < 1150.;
+        let stacked = shown.changes && shown.commits && self.window_width < 1150.;
         if stacked {
             layout.visibility.commits = false;
         }
         // Folded panes take no space; the footer icons reopen them.
-        let mut widths = layout.widths(self.window_width - rail_width);
-        widths.rail += rail_width;
+        let widths = layout.widths(self.window_width);
         (widths, stacked)
     }
 
@@ -2891,23 +2984,12 @@ impl State {
         if self.layout.focus || !self.layout.visibility.files {
             return;
         }
-        self.layout.files = (ratio * (self.window_width - self.viewer_layout().0.rail))
-            .clamp(crate::settings::FILES_MIN, 520.0);
+        self.layout.files = (ratio * self.window_width).clamp(crate::settings::FILES_MIN, 520.0);
         self.persist_session();
     }
 
     pub fn reset_files_width(&mut self) {
         self.layout.files = crate::settings::FILES_WIDTH;
-        self.persist_session();
-    }
-
-    pub fn set_rail_ratio(&mut self, ratio: f32) {
-        self.layout.rail = (ratio * self.window_width).clamp(crate::settings::RAIL_MIN, 320.0);
-        self.persist_session();
-    }
-
-    pub fn reset_rail(&mut self) {
-        self.layout.rail = crate::settings::RAIL_WIDTH;
         self.persist_session();
     }
 
@@ -2936,7 +3018,7 @@ impl State {
             return;
         }
         let (widths, stacked) = self.viewer_layout();
-        let side = (self.window_width - widths.rail - widths.files).max(1.);
+        let side = (self.window_width - widths.files).max(1.);
         let right = side * (1. - ratio);
         if stacked || !self.layout.visibility.commits || !self.layout.visibility.changes {
             let pane = if self.layout.visibility.changes {
@@ -3991,6 +4073,79 @@ mod tests {
             .status()
             .expect("run git");
         assert!(status.success(), "git {args:?}");
+    }
+
+    #[test]
+    fn revision_choices_include_local_branches_and_tags() {
+        let dir = diff_fixture();
+        git(dir.path(), &["branch", "feature/a"]);
+        git(dir.path(), &["tag", "feature/a"]);
+        let repo = Repository::discover(dir.path()).unwrap();
+        let choices = repo.named_revisions().unwrap();
+        let branch = repo.current_branch().unwrap().unwrap();
+        assert!(choices.contains(&(Endpoint::Branch(branch), true)));
+        git(dir.path(), &["switch", "--detach", "-q"]);
+        assert_eq!(repo.current_branch().unwrap(), None);
+        assert_eq!(choices.iter().filter(|(_, current)| *current).count(), 1);
+        for endpoint in [
+            Endpoint::Branch("feature/a".into()),
+            Endpoint::Tag("feature/a".into()),
+        ] {
+            let loaded = crate::load::load_view(
+                1,
+                dir.path().to_owned(),
+                ViewRequest::Revision(endpoint),
+                Some(Selection::Path(RepoPath::parse(b"a.txt").unwrap())),
+                ReadContext::default(),
+            )
+            .unwrap();
+            assert!(loaded.changes.changes.is_empty());
+            assert!(loaded.file.is_some());
+            let snapshot = loaded.comparison;
+            assert_eq!(snapshot.old, snapshot.new);
+            assert!(matches!(snapshot.new, gitto_core::ResolvedEnd::Commit(_)));
+        }
+        assert!(choices.contains(&(Endpoint::Branch("feature/a".into()), false)));
+        assert!(choices.contains(&(Endpoint::Tag("feature/a".into()), false)));
+    }
+
+    #[test]
+    fn revision_query_filters_shared_names_and_requires_full_hashes() {
+        let (mut state, id, _dir) = state_with_file_view(false);
+        for len in [40, 64] {
+            let mut picker = RevisionPicker {
+                tab: id,
+                query: TextEdit::default(),
+                filter: None,
+                hash_len: Some(len),
+                pending: None,
+                choices: vec![
+                    (Endpoint::Branch("release".into()), false),
+                    (Endpoint::Tag("release".into()), false),
+                ],
+            };
+            picker.query.text = "Rel".into();
+            assert_eq!(picker.matches().count(), 2);
+            picker.filter = Some(CompareKind::Tag);
+            assert_eq!(
+                picker.matches().collect::<Vec<_>>(),
+                vec![&picker.choices[1]]
+            );
+            picker.query.text = "a".repeat(len - 1);
+            state.overlay = Overlay::Revisions(Box::new(picker));
+            state.submit_revision();
+            let Overlay::Revisions(r) = &mut state.overlay else {
+                panic!("short ID opened")
+            };
+            r.query.text.push('a');
+            let oid = gitto_core::Oid::from_hex(&r.query.text).unwrap();
+            state.submit_revision();
+            assert_eq!(
+                state.tabs.get(id).unwrap().point().request,
+                ViewRequest::Commit(oid)
+            );
+            assert!(matches!(state.overlay, Overlay::None));
+        }
     }
 
     fn diff_fixture() -> tempfile::TempDir {

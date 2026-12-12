@@ -1,6 +1,6 @@
 use rune::Color;
 
-use super::chrome::{TAB_HEIGHT, window_titlebar};
+use super::chrome::window_titlebar;
 use super::panes::commits::relative_time;
 use super::panes::files::status_dot_color;
 use super::theme::{TITLEBAR, palette};
@@ -30,18 +30,9 @@ fn palettes_follow_the_theme_and_transparency_choice() {
 }
 
 #[test]
-fn traffic_lights_centre_on_the_tab_row_or_the_title_bar() {
-    // Buttons are 14 pt squares, so their centre is the origin plus 7 pt.
-    let on_top = window_titlebar(true);
-    assert_eq!(on_top.height(), TITLEBAR);
-    let (x, y) = on_top.traffic_lights_origin().expect("placed lights");
-    assert_eq!(x, 16.0);
-    assert_eq!(
-        y + rune::Chrome::TRAFFIC_LIGHT / 2.0,
-        TITLEBAR - TAB_HEIGHT + TAB_HEIGHT / 2.0,
-        "centred on the bottom-flush tab row"
-    );
-    let on_bar = window_titlebar(false);
+fn traffic_lights_centre_on_the_title_bar() {
+    let on_bar = window_titlebar();
+    assert_eq!(on_bar.height(), TITLEBAR);
     let (_, y) = on_bar.traffic_lights_origin().expect("placed lights");
     assert_eq!(
         y + rune::Chrome::TRAFFIC_LIGHT / 2.0,

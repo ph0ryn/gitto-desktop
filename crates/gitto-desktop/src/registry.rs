@@ -102,6 +102,17 @@ impl Registry {
         }
     }
 
+    pub fn move_pin(&mut self, from: usize, to: usize) {
+        let positions: Vec<_> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| e.pinned.then_some(i))
+            .collect();
+        let entry = self.entries.remove(positions[from]);
+        self.entries.insert(positions[to], entry);
+    }
+
     /// Removes a registration. The repository on disk is untouched.
     pub fn remove(&mut self, id: u64) -> Option<Registration> {
         let index = self.entries.iter().position(|entry| entry.id == id)?;

@@ -91,6 +91,7 @@ impl ReadSnapshot<'_> {
 
 #[derive(Clone, Debug)]
 pub struct LoadedView {
+    pub branch: Option<String>,
     pub comparison: Comparison,
     pub changes: ChangeList,
     pub tree: FileTree,
@@ -620,6 +621,7 @@ pub fn load_view(
         }
     };
     Ok(LoadedView {
+        branch: repo.current_branch().map_err(describe)?,
         comparison,
         changes,
         tree,

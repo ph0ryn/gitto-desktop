@@ -54,6 +54,7 @@ pub enum ViewRequest {
     Unstaged,
     Untracked,
     Commit(Oid),
+    Revision(Endpoint),
     Compare(CompareSpec),
 }
 
@@ -111,6 +112,20 @@ impl Repository {
             ViewRequest::Unstaged => self.open_unstaged(),
             ViewRequest::Untracked => self.open_untracked(),
             ViewRequest::Commit(commit) => self.open_commit(*commit),
+            ViewRequest::Revision(endpoint) => {
+                // Resolve once so a moving branch cannot introduce changes.
+                let tip = self.resolve_endpoint(endpoint)?;
+                Ok(Comparison {
+                    kind: ComparisonKind::Compare {
+                        from: endpoint.clone(),
+                        to: endpoint.clone(),
+                        mode: CompareMode::Direct,
+                    },
+                    old: tip,
+                    new: tip,
+                    merge_base: None,
+                })
+            }
             ViewRequest::Compare(spec) => self.open_compare(spec),
         }
     }
