@@ -10,14 +10,16 @@ use std::path::PathBuf;
 use rune::{Color, Cx, El, ScrollSpec, SystemMaterial, TextStyle, col, el, row, text};
 use rune_kit::shell::{TabItem, TabOrientation, TabReorder, TabStrip};
 
-use crate::app::{Overlay, State, TreeRow};
+use crate::app::{
+    CompareDraft, CompareKind, CompareSide, ImagePair, ImageState, Overlay, State, TreeRow,
+};
 use crate::load::Selection;
 use crate::session::SourceMode;
 use crate::settings::{
     CHANGES_WIDTH, COMMITS_WIDTH, CodeColors, DiffLayout, FILES_WIDTH, Pane, TabPlacement,
     ThemeChoice,
 };
-use gitto_core::{DiffOutcome, LineDiff, LineKind, ViewRequest};
+use gitto_core::{CompareMode, DiffOutcome, ViewRequest};
 
 const TITLEBAR: f32 = 38.0;
 const HEADER: f32 = 40.0;
@@ -216,6 +218,7 @@ fn titlebar(state: &State, p: &Palette) -> El {
         .on_reorder(|s: &mut State, reorder: TabReorder, _| {
             s.reorder_tab(&reorder.id, reorder.from, reorder.to);
         })
+        .fill(Color::TRANSPARENT)
         .tabs(state.tabs.entries().iter().map(|item| {
             TabItem::new(item.registration.to_string(), item.title.clone())
                 .pinned(item.pinned)
@@ -258,6 +261,31 @@ fn text_button(key: impl Into<String>, label: &str, p: &Palette) -> El {
             .color(p.text),
     );
     button
+}
+
+/// A button that sizes to its label, for dialog actions.
+fn action_button(
+    key: impl Into<String>,
+    label: &str,
+    p: &Palette,
+    on_press: impl Fn(&mut State) + 'static,
+) -> El {
+    row()
+        .key(key.into())
+        .h(28.0)
+        .px(10.0)
+        .center_y()
+        .radius(6.0)
+        .focusable(true)
+        .role("button")
+        .label(label.to_owned())
+        .hover_fill(p.selection)
+        .on_press(on_press)
+        .child(
+            text(label.to_owned())
+                .font(TextStyle::new(12.5, 500.0))
+                .color(p.text),
+        )
 }
 
 // ----- panes -------------------------------------------------------------------
@@ -324,15 +352,27 @@ fn rail(state: &State, p: &Palette, width: f32) -> El {
             .on_reorder(|s: &mut State, reorder: TabReorder, _| {
                 s.reorder_tab(&reorder.id, reorder.from, reorder.to);
             })
+            .fill(Color::TRANSPARENT)
             .tabs(state.tabs.entries().iter().map(|item| {
-                let title = if collapsed { String::new() } else { item.title.clone() };
+                let title = if collapsed {
+                    String::new()
+                } else {
+                    item.title.clone()
+                };
                 TabItem::new(item.registration.to_string(), title)
                     .pinned(item.pinned)
                     .closable(!collapsed && !item.pinned)
                     .avatar(text("●").font(small(state)).color(p.muted))
             }))
             .build(&rune_kit::Kit::neutral(p.dark));
-        rail = rail.child(col().key("rail-tabs-box").w_full().grow(1.0).min_h(0.0).child(strip));
+        rail = rail.child(
+            col()
+                .key("rail-tabs-box")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(strip),
+        );
         rail = rail.child(
             text_button("rail-new", "+", p).on_press(|s: &mut State| s.open_new_tab_overlay()),
         );
@@ -471,6 +511,13 @@ fn files_pane(state: &State, p: &Palette) -> El {
             .color(p.text)
             .truncate()
             .grow(1.0),
+    );
+    toolbar = toolbar.child(
+        text("Compare")
+            .key("compare-open")
+            .font(small(state))
+            .color(p.accent)
+            .on_press(|s: &mut State| s.open_compare()),
     );
     toolbar = toolbar.child(
         text("⌕")
@@ -682,8 +729,72 @@ fn content_pane(state: &State, p: &Palette) -> El {
             .on_press(|s: &mut State| s.toggle_focus()),
     );
     pane = pane.child(header);
+    if state.find.open {
+        pane = pane.child(find_bar(state, p));
+    }
     pane = pane.child(content_body(state, p, mode));
     pane
+}
+
+/// The in-content search, inserted under the Content header (`ui.md`: FindBar).
+fn find_bar(state: &State, p: &Palette) -> El {
+    let count = if state.find.matches.is_empty() {
+        "No matches".to_owned()
+    } else {
+        format!("{} of {}", state.find.current + 1, state.find.matches.len())
+    };
+    row()
+        .key("find-bar")
+        .w_full()
+        .h(SUBROW)
+        .px(8.0)
+        .gap(6.0)
+        .center_y()
+        .fill(p.header)
+        .border_sides([0.0, 1.0, 0.0, 0.0], p.border)
+        .child(
+            rune::text_input(&state.find.query, small(state))
+                .key("find-query")
+                .label("Find in the open content")
+                .placeholder("Find in the open content", p.muted)
+                .color(p.text)
+                .h(SUBROW - 8.0)
+                .px(6.0)
+                .radius(5.0)
+                .fill(p.code.alpha(0.35))
+                .on_edit(|s: &mut State| &mut s.find.query)
+                .on_submit(|s: &mut State, tx: &mut rune::Tx| s.find_next(true, tx)),
+        )
+        .child(
+            text(count)
+                .key("find-count")
+                .font(small(state))
+                .color(p.muted),
+        )
+        .child(
+            text("‹")
+                .key("find-prev")
+                .font(ui_font(state))
+                .color(p.text)
+                .px(3.0)
+                .on_press(|s: &mut State, tx: &mut rune::Tx| s.find_next(false, tx)),
+        )
+        .child(
+            text("›")
+                .key("find-next")
+                .font(ui_font(state))
+                .color(p.text)
+                .px(3.0)
+                .on_press(|s: &mut State, tx: &mut rune::Tx| s.find_next(true, tx)),
+        )
+        .child(
+            text("×")
+                .key("find-close")
+                .font(ui_font(state))
+                .color(p.muted)
+                .px(3.0)
+                .on_press(|s: &mut State| s.close_find()),
+        )
 }
 
 fn segment(
@@ -714,9 +825,30 @@ fn segment(
 }
 
 fn content_body(state: &State, p: &Palette, mode: SourceMode) -> El {
+    if state.active_view().is_none()
+        && let Some(tab) = state.tabs.active_tab()
+        && let Some(failure) = &tab.failure
+    {
+        return text_notice(
+            state,
+            p,
+            &format!("This comparison cannot be shown: {failure}"),
+        );
+    }
     let Some(view) = state.active_view() else {
         return empty_hint(state, p, "Open a file", "Pick a file in Files or Changes.");
     };
+    if view.file.is_none() {
+        if view.files.is_empty() {
+            return empty_hint(
+                state,
+                p,
+                "No file selected",
+                "Choose a change in Changes or a file in Files.",
+            );
+        }
+        return diff_panel(state, p);
+    }
     let Some(file) = &view.file else {
         return empty_hint(
             state,
@@ -726,18 +858,9 @@ fn content_body(state: &State, p: &Palette, mode: SourceMode) -> El {
         );
     };
     match (&file.diff, mode) {
-        (DiffOutcome::Text(diff), SourceMode::Diff) => diff_surface(state, p, diff),
+        (DiffOutcome::Text(_), SourceMode::Diff) => diff_panel(state, p),
         (DiffOutcome::Text(_), SourceMode::File) => file_surface(state, p, file),
-        (DiffOutcome::NotText { reason }, _) => text_notice(
-            state,
-            p,
-            match reason {
-                gitto_core::NonTextReason::Binary { .. } => "Binary file: no text to show.",
-                gitto_core::NonTextReason::TooLarge { .. } => {
-                    "Too large to show: the file is over the display limit."
-                }
-            },
-        ),
+        (DiffOutcome::NotText { .. }, mode) => image_panel(state, p, mode == SourceMode::Diff),
         (DiffOutcome::Unavailable { failure, .. }, _) => {
             text_notice(state, p, &format!("The file could not be read: {failure}"))
         }
@@ -773,147 +896,231 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
     let Some(content) = crate::load::side_text(side) else {
         return text_notice(state, p, "This version is not text.");
     };
-    let lines: Vec<String> = content.lines().map(str::to_owned).collect();
-    let font = code_font(state);
-    let line_h = font.size * state.settings.line_height;
-    let wrap = state.settings.wrap;
-    let p2 = *p;
-    let digits = lines.len().to_string().len().max(2) as f32;
-    let gutter = digits * font.size * 0.62 + 18.0;
-    let mut body = col()
-        .key("file-body")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default());
-    if !wrap {
-        body = body.scroll_xy();
+    if content.is_empty() {
+        return text_notice(state, p, "Empty file.");
     }
-    body = body.child(
-        row().key("file-lines").grow(1.0).min_w(360.0).child(
-            col()
-                .key("file-code")
-                .grow(1.0)
-                .growth(rune::GrowthSpec::default())
-                .virtual_rows(
-                    lines.len(),
-                    line_h,
-                    |_: &State, i| format!("file-line-{i}").into(),
-                    move |_: &State, i| {
-                        let number = format!("{:>width$}", i + 1, width = digits as usize);
-                        let content = lines.get(i).cloned().unwrap_or_default();
-                        let mut row_el = row()
-                            .key(format!("file-line-row-{i}"))
-                            .h(line_h)
-                            .w_full()
-                            .gap(10.0)
-                            .pl(8.0)
-                            .child(text(number).font(font).color(p2.muted).w(gutter))
-                            .child(text(content).font(font).color(p2.text).truncate());
-                        if wrap {
-                            row_el = row_el.h_fit();
-                        }
-                        row_el
-                    },
-                ),
-        ),
-    );
-    body.on_visible_rows(|s: &mut State, range| {
-        if range.start < range.end {
-            s.note_line(range.start as u32 + 1);
-        }
-        false
-    })
+    let path = side.version.path().display();
+    let language = rune_kit::syntax::lang_for_path(&path).map(str::to_owned);
+    let wrap = state.settings.wrap;
+    let kit = rune_kit::Kit::neutral(p.dark);
+    let handle = state.code_layout.clone();
+    let code = rune_kit::CodeView::new(content)
+        .language_opt(language)
+        .wrap(wrap)
+        .wrap_anywhere(wrap)
+        .by_line(wrap)
+        .style(code_font(state))
+        .active_line(
+            state
+                .find_current_line()
+                .map(|line| line.saturating_sub(1) as usize),
+        )
+        .layout_handle(&handle)
+        .build(&kit);
+    let mut body = col().key("file-body").w_full().grow(1.0).min_h(0.0);
+    body = if wrap {
+        body.scroll(ScrollSpec::default())
+    } else {
+        body.scroll_xy()
+    };
+    body.child(code)
+        .on_scroll_offset(move |pos| handle.set_scroll_offset(pos.offset))
 }
 
-fn diff_surface(state: &State, p: &Palette, diff: &LineDiff) -> El {
-    let lines = diff.lines();
-    let font = code_font(state);
-    let line_h = font.size * state.settings.line_height;
-    let p2 = *p;
-    let rows: Vec<(Option<u32>, Option<u32>, String, LineKind)> = lines
-        .iter()
-        .map(|line| {
-            (
-                line.old_line,
-                line.new_line,
-                String::from_utf8_lossy(&line.text).into_owned(),
-                line.kind,
-            )
-        })
-        .collect();
-    let digits = lines
-        .iter()
-        .filter_map(|line| line.new_line.or(line.old_line))
-        .max()
-        .unwrap_or(1)
-        .to_string()
-        .len()
-        .max(2);
-    let number_font = TextStyle::new(font.size - 1.0, 400.0);
-    let mut body = col()
-        .key("diff-body")
+/// The Kit diff of the whole comparison or the selected file.
+fn diff_panel(state: &State, p: &Palette) -> El {
+    let kit = rune_kit::Kit::neutral(p.dark);
+    let mut panel = col().key("diff-panel").w_full().grow(1.0).min_h(0.0);
+    if let Some(header) = diff_header(state, p) {
+        panel = panel.child(header);
+    }
+    panel.child(
+        rune_kit::diff::DiffView::new(|s: &State| &s.diff, |s: &mut State| &mut s.diff)
+            .key("diff-view")
+            .focusable(true)
+            .scroll_bar(true)
+            .on_visible_file(|s: &mut State, file| s.note_visible_file(file))
+            .on_visible_rows(|s: &mut State, range| s.mark_visible_diff(range))
+            .build(state, &kit),
+    )
+}
+
+/// The subject, author, date and totals shown above a whole-comparison diff
+/// (`ui.md`, "Content": コミット全体).
+fn diff_header(state: &State, p: &Palette) -> Option<El> {
+    let view = state.active_view()?;
+    if view.file.is_some() {
+        return None;
+    }
+    let (title, meta) = match &view.comparison.kind {
+        gitto_core::ComparisonKind::Commit { commit } => {
+            let oid = *commit;
+            let info = state.commits().into_iter().find(|info| info.id == oid);
+            match info {
+                Some(info) => (
+                    info.summary,
+                    format!(
+                        "{} · {} · +{} −{}",
+                        info.author_name,
+                        relative_time(info.authored_at),
+                        view.changes.total_additions,
+                        view.changes.total_deletions
+                    ),
+                ),
+                None => (
+                    oid.to_hex().chars().take(8).collect::<String>(),
+                    format!(
+                        "+{} −{}",
+                        view.changes.total_additions, view.changes.total_deletions
+                    ),
+                ),
+            }
+        }
+        _ => (
+            state.comparison_label(),
+            format!(
+                "{} files · +{} −{}",
+                view.changes.changes.len(),
+                view.changes.total_additions,
+                view.changes.total_deletions
+            ),
+        ),
+    };
+    Some(
+        col()
+            .key("diff-summary")
+            .w_full()
+            .px(12.0)
+            .py(6.0)
+            .gap(2.0)
+            .fill(p.header)
+            .border_sides([0.0, 0.0, 1.0, 0.0], p.border)
+            .child(text(title).font(strong(state)).color(p.text).truncate())
+            .child(text(meta).font(small(state)).color(p.muted).truncate()),
+    )
+}
+
+/// Images before and after, side by side at the same magnification
+/// (`docs/spec.md:59`, `ui.md`: 変更前後を同じ倍率で並べる).
+fn image_panel(state: &State, p: &Palette, compare: bool) -> El {
+    let Some(pair) = state.active_image_pair() else {
+        return text_notice(state, p, "The binary content is not available.");
+    };
+    let (left, right) = if compare {
+        (
+            Some(("Before", &pair.old, pair.old_image.as_ref())),
+            Some(("After", &pair.new, pair.new_image.as_ref())),
+        )
+    } else if pair.new_image.is_some() || matches!(pair.new, ImageState::Bytes(_)) {
+        (None, Some(("After", &pair.new, pair.new_image.as_ref())))
+    } else {
+        (Some(("Before", &pair.old, pair.old_image.as_ref())), None)
+    };
+    let scale = image_scale(state, compare, pair);
+    let mut row = row()
+        .key("image-compare")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .scroll_xy()
-        .child(
-            col()
-                .key("diff-lines")
-                .grow(1.0)
-                .growth(rune::GrowthSpec::default())
-                .virtual_rows(
-                    rows.len(),
-                    line_h,
-                    |_: &State, i| format!("diff-row-{i}").into(),
-                    move |_: &State, i| {
-                        let Some((old, new, content, kind)) = rows.get(i).cloned() else {
-                            return el();
-                        };
-                        let (marker, color) = match kind {
-                            LineKind::Added => ("+", p2.addition),
-                            LineKind::Deleted => ("−", p2.deletion),
-                            LineKind::Context => (" ", p2.text),
-                        };
-                        let fill = match kind {
-                            LineKind::Added => p2.addition.alpha(0.08),
-                            LineKind::Deleted => p2.deletion.alpha(0.08),
-                            LineKind::Context => Color::TRANSPARENT,
-                        };
-                        row()
-                            .key(format!("diff-row-{i}"))
-                            .h(line_h)
-                            .w_full()
-                            .min_w(420.0)
-                            .center_y()
-                            .fill(fill)
-                            .child(
-                                text(old.map(|number| number.to_string()).unwrap_or_default())
-                                    .font(number_font)
-                                    .color(p2.muted)
-                                    .w(digits as f32 * font.size * 0.62)
-                                    .pr(4.0),
-                            )
-                            .child(
-                                text(new.map(|number| number.to_string()).unwrap_or_default())
-                                    .font(number_font)
-                                    .color(p2.muted)
-                                    .w(digits as f32 * font.size * 0.62)
-                                    .pr(6.0),
-                            )
-                            .child(text(marker.to_owned()).font(font).color(color).w(12.0))
-                            .child(text(content.to_owned()).font(font).color(p2.text))
-                    },
-                ),
-        );
-    body = body.on_visible_rows(|s: &mut State, range| {
-        if range.start < range.end {
-            s.mark_visible_read()
+        .padding(12.0)
+        .gap(12.0)
+        .center();
+    for side in [left, right].into_iter().flatten() {
+        row = row.child(image_side(state, p, side.0, side.1, side.2, scale));
+    }
+    row
+}
+
+/// One magnification for both sides, so their pixels stay comparable.
+fn image_scale(state: &State, compare: bool, pair: &ImagePair) -> f32 {
+    let sizes = [pair.old_image.as_ref(), pair.new_image.as_ref()]
+        .into_iter()
+        .flatten()
+        .filter_map(|image| image.intrinsic_size())
+        .collect::<Vec<_>>();
+    let max_w = sizes
+        .iter()
+        .map(|size| size[0])
+        .fold(0.0_f32, f32::max)
+        .max(1.0);
+    let max_h = sizes
+        .iter()
+        .map(|size| size[1])
+        .fold(0.0_f32, f32::max)
+        .max(1.0);
+    let content = state
+        .layout
+        .widths(state.window_width.max(700.0))
+        .content
+        .max(360.0);
+    let available = if compare {
+        (content - 72.0) / 2.0
+    } else {
+        content - 48.0
+    };
+    (available.max(80.0) / max_w).min(420.0 / max_h).min(1.0)
+}
+
+fn image_side(
+    state: &State,
+    p: &Palette,
+    label: &str,
+    side: &ImageState,
+    image: Option<&rune::Image>,
+    scale: f32,
+) -> El {
+    let mut column = col().key(format!("image-side-{label}")).gap(6.0).center();
+    column = column.child(text(label).font(strong(state)).color(p.text));
+    if let ImageState::Bytes(_) = side {
+        if let Some(image) = image {
+            if let Some(error) = image.error() {
+                column = column.child(
+                    text(format!("The image could not be decoded: {}", error.0))
+                        .font(small(state))
+                        .color(p.deletion)
+                        .wrap(),
+                );
+            } else if let Some(size) = image.intrinsic_size() {
+                let [width, height] = size;
+                column = column.child(
+                    el().key(format!("image-{label}"))
+                        .w(width * scale)
+                        .h(height * scale)
+                        .radius(6.0)
+                        .pixels(image.pixels()),
+                );
+            } else {
+                column = column.child(
+                    el().key(format!("image-{label}"))
+                        .w(220.0)
+                        .h(160.0)
+                        .radius(6.0)
+                        .pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
+                );
+            }
         } else {
-            false
+            column = column.child(
+                text("The image is still decoding.")
+                    .font(small(state))
+                    .color(p.muted),
+            );
         }
-    });
-    body
+    } else {
+        let reason = crate::app::image_state_label(side)
+            .unwrap_or_else(|| "This image is not shown.".to_owned());
+        column = column.child(
+            col()
+                .key(format!("image-note-{label}"))
+                .w(220.0)
+                .h(120.0)
+                .center()
+                .padding(8.0)
+                .radius(6.0)
+                .fill(p.header)
+                .child(text(reason).font(small(state)).color(p.muted).wrap()),
+        );
+    }
+    column
 }
 
 fn changes_pane(state: &State, p: &Palette) -> El {
@@ -1036,6 +1243,10 @@ fn change_row(state: &State, p: &Palette, index: usize, change: &gitto_core::Fil
     let read = state.is_row_read(index);
     let selected =
         matches!(state.active_selection(), Some(Selection::Change(selected)) if *selected == index);
+    let current = state
+        .tabs
+        .active()
+        .is_some_and(|tab| state.visible_change.get(&tab) == Some(&index));
     let name = change
         .new_path
         .as_ref()
@@ -1055,6 +1266,9 @@ fn change_row(state: &State, p: &Palette, index: usize, change: &gitto_core::Fil
         .on_press(move |s: &mut State| s.select_change(index));
     if selected {
         item = item.fill(p.selection);
+    } else if current {
+        // The file the whole diff is scrolled to (`ui.md`, "ペイン間の同期").
+        item = item.fill(p.accent.alpha(0.10));
     }
     item = item.child(
         text(match change.stage_check {
@@ -1372,6 +1586,8 @@ fn overlay(state: &State, p: &Palette) -> Option<El> {
         Overlay::None => None,
         Overlay::NewTab { query } => Some(scrim(state, p, new_tab_panel(state, p, query))),
         Overlay::Settings => Some(scrim(state, p, settings_panel(state, p))),
+        Overlay::Compare { draft } => Some(scrim(state, p, compare_panel(state, p, draft))),
+        Overlay::Search => Some(scrim(state, p, search_panel(state, p))),
         Overlay::ConfirmWorktree {
             current, candidate, ..
         } => Some(scrim(
@@ -1542,6 +1758,367 @@ fn new_tab_panel(state: &State, p: &Palette, query: &rune::TextEdit) -> El {
     panel
 }
 
+/// Compare: a side for each end, a swap button between them, the mode below
+/// (`ui.md`, "補助画面と操作").
+fn compare_panel(state: &State, p: &Palette, draft: &CompareDraft) -> El {
+    let mut panel = col().key("compare").w(640.0).gap(10.0);
+    panel = panel.child(text("Compare").font(strong(state)).color(p.text));
+    let p2 = *p;
+    panel = panel.child(
+        row()
+            .key("compare-sides")
+            .w_full()
+            .gap(10.0)
+            .child(compare_side(state, &p2, true, &draft.from))
+            .child(
+                col()
+                    .key("compare-swap-box")
+                    .w(48.0)
+                    .center()
+                    .gap(6.0)
+                    .child(
+                        text("⇄")
+                            .key("compare-swap")
+                            .font(TextStyle::new(18.0, 500.0))
+                            .color(p.accent)
+                            .px(6.0)
+                            .on_press(|s: &mut State| s.compare_swap()),
+                    ),
+            )
+            .child(compare_side(state, &p2, false, &draft.to)),
+    );
+    let mut modes = row().key("compare-modes").w_full().gap(8.0).center_y();
+    modes = modes.child(text("Mode").font(small(state)).color(p.muted));
+    for (label, mode) in [
+        ("Direct", CompareMode::Direct),
+        ("From common ancestor", CompareMode::FromMergeBase),
+    ] {
+        let selected = draft.mode == mode;
+        let mut option = row()
+            .key(format!("compare-mode-{label}"))
+            .h(26.0)
+            .px(9.0)
+            .center_y()
+            .radius(5.0)
+            .fill(if selected {
+                p.selection
+            } else {
+                Color::TRANSPARENT
+            })
+            .focusable(true)
+            .role("button")
+            .label(label.to_owned())
+            .checked(selected)
+            .on_press(move |s: &mut State| s.compare_set_mode(mode));
+        option = option.child(
+            text(label.to_owned())
+                .font(small(state))
+                .color(if selected { p.text } else { p.muted }),
+        );
+        modes = modes.child(option);
+    }
+    panel = panel.child(modes);
+    if let Err(reason) = draft.request() {
+        panel = panel.child(
+            text(reason)
+                .key("compare-reason")
+                .font(small(state))
+                .color(p.deletion)
+                .wrap(),
+        );
+    }
+    panel = panel.child(compare_commit_picks(state, p, draft));
+    panel = panel.child(
+        row()
+            .key("compare-actions")
+            .w_full()
+            .gap(8.0)
+            .justify_end()
+            .child(action_button("compare-cancel", "Cancel", p, |s| {
+                s.close_overlay();
+            }))
+            .child(action_button("compare-run", "Compare", p, |s| {
+                s.compare_submit();
+            })),
+    );
+    panel
+}
+
+/// One end of Compare: the endpoint kinds and, when needed, a ref name.
+fn compare_side(state: &State, p: &Palette, from: bool, side: &CompareSide) -> El {
+    let mut column = col()
+        .key(if from { "compare-from" } else { "compare-to" })
+        .w(240.0)
+        .gap(6.0);
+    column = column.child(
+        text(if from { "From" } else { "To" })
+            .font(strong(state))
+            .color(p.text),
+    );
+    let kinds: &[&[(CompareKind, &str)]] = &[
+        &[(CompareKind::Head, "HEAD"), (CompareKind::Branch, "Branch")],
+        &[(CompareKind::Tag, "Tag"), (CompareKind::Commit, "Commit")],
+        &[
+            (CompareKind::Index, "Index"),
+            (CompareKind::Worktree, "Worktree"),
+        ],
+        &[(CompareKind::Empty, "Empty")],
+    ];
+    let mut rows = col()
+        .key(if from {
+            "compare-from-kinds"
+        } else {
+            "compare-to-kinds"
+        })
+        .gap(4.0);
+    for group in kinds {
+        let mut line = row().key(format!(
+            "compare-kinds-{}{}",
+            if from { "from" } else { "to" },
+            group.len()
+        ));
+        line = line.gap(4.0);
+        for (kind, label) in *group {
+            let selected = side.kind == *kind;
+            let mut option = row()
+                .key(format!(
+                    "compare-{}-{label}",
+                    if from { "from" } else { "to" }
+                ))
+                .h(24.0)
+                .px(7.0)
+                .center_y()
+                .radius(5.0)
+                .fill(if selected {
+                    p.selection
+                } else {
+                    Color::TRANSPARENT
+                })
+                .focusable(true)
+                .role("button")
+                .label((*label).to_owned())
+                .checked(selected)
+                .on_press(move |s: &mut State| s.compare_set_kind(from, *kind));
+            option = option.child(
+                text((*label).to_owned())
+                    .font(small(state))
+                    .color(if selected { p.text } else { p.muted }),
+            );
+            line = line.child(option);
+        }
+        rows = rows.child(line);
+    }
+    column = column.child(rows);
+    if matches!(side.kind, CompareKind::Branch | CompareKind::Tag) {
+        let placeholder = if side.kind == CompareKind::Branch {
+            "Branch name"
+        } else {
+            "Tag name"
+        };
+        column = column.child(
+            rune::text_input(&side.name, small(state))
+                .key(if from {
+                    "compare-from-name"
+                } else {
+                    "compare-to-name"
+                })
+                .label(placeholder)
+                .placeholder(placeholder, p.muted)
+                .color(p.text)
+                .w_full()
+                .h(28.0)
+                .px(6.0)
+                .radius(5.0)
+                .fill(p.code.alpha(0.35))
+                .on_edit(move |s: &mut State| s.compare_name_mut(from)),
+        );
+    }
+    column = column.child(
+        text(side.label())
+            .key(if from {
+                "compare-from-label"
+            } else {
+                "compare-to-label"
+            })
+            .font(small(state))
+            .color(p.muted)
+            .truncate(),
+    );
+    column
+}
+
+/// Recent commits with a button for each side, so Commit endpoints need no OID typing.
+fn compare_commit_picks(state: &State, p: &Palette, draft: &CompareDraft) -> El {
+    let mut list = col()
+        .key("compare-commits")
+        .w_full()
+        .gap(2.0)
+        .max_h(170.0)
+        .scroll(ScrollSpec::default())
+        .child(text("Recent commits").font(small(state)).color(p.muted));
+    let commits = state.commits();
+    if commits.is_empty() {
+        list = list.child(
+            text("The history is still loading.")
+                .font(small(state))
+                .color(p.muted),
+        );
+    }
+    for info in commits.into_iter().take(12) {
+        let oid = info.id;
+        let short: String = oid.to_hex().chars().take(8).collect();
+        let from_selected = draft.from.commit == Some(oid);
+        let to_selected = draft.to.commit == Some(oid);
+        let mut line = row()
+            .key(format!("compare-commit-{short}"))
+            .w_full()
+            .h(24.0)
+            .gap(6.0)
+            .center_y()
+            .child(
+                text(format!("{short} {}", info.summary))
+                    .font(small(state))
+                    .color(p.text)
+                    .truncate()
+                    .grow(1.0),
+            );
+        for (label, from, selected) in [("←", true, from_selected), ("→", false, to_selected)] {
+            let mut pick = row()
+                .key(format!(
+                    "compare-commit-{short}-{}",
+                    if from { "from" } else { "to" }
+                ))
+                .h(20.0)
+                .px(6.0)
+                .center()
+                .radius(4.0)
+                .fill(if selected {
+                    p.selection
+                } else {
+                    Color::TRANSPARENT
+                })
+                .focusable(true)
+                .role("button")
+                .label(format!("{label} {short}"))
+                .on_press(move |s: &mut State| s.compare_set_commit(from, oid));
+            pick = pick.child(text(label).font(small(state)).color(p.accent));
+            line = line.child(pick);
+        }
+        list = list.child(line);
+    }
+    list
+}
+
+/// Search: a query over the browsed version and the hits it found
+/// (`docs/spec.md:63`).
+fn search_panel(state: &State, p: &Palette) -> El {
+    let mut panel = col().key("search").w(660.0).gap(8.0);
+    panel = panel.child(text("Search").font(strong(state)).color(p.text));
+    panel = panel.child(
+        text("Searches every file of the version being browsed.")
+            .font(small(state))
+            .color(p.muted),
+    );
+    panel = panel.child(
+        rune::text_input(&state.search.query, ui_font(state))
+            .key("search-query")
+            .label("Search the browsed version")
+            .placeholder("Search the browsed version", p.muted)
+            .color(p.text)
+            .w_full()
+            .h(32.0)
+            .px(8.0)
+            .radius(6.0)
+            .fill(p.code.alpha(0.5))
+            .on_edit(|s: &mut State| &mut s.search.query)
+            .on_submit(|s: &mut State, _| s.run_search()),
+    );
+    let mut results = col()
+        .key("search-results")
+        .w_full()
+        .gap(2.0)
+        .max_h(320.0)
+        .scroll(ScrollSpec::default());
+    if let Some(failure) = &state.search.failure {
+        results = results.child(
+            text(failure.clone())
+                .font(small(state))
+                .color(p.deletion)
+                .wrap(),
+        );
+    } else if let Some(found) = &state.search.results {
+        results = results.child(
+            text(if found.truncated {
+                format!("{} matches (more not shown)", found.hits.len())
+            } else {
+                format!("{} matches", found.hits.len())
+            })
+            .key("search-count")
+            .font(small(state))
+            .color(p.muted),
+        );
+        if found.hits.is_empty() {
+            results = results.child(
+                text("No matches in this version.")
+                    .font(small(state))
+                    .color(p.muted),
+            );
+        }
+        for (index, hit) in found.hits.iter().enumerate().take(100) {
+            let path = hit.path.clone();
+            let line = hit.line;
+            let mut item = row()
+                .key(format!("search-hit-{index}"))
+                .w_full()
+                .h(26.0)
+                .px(6.0)
+                .gap(8.0)
+                .center_y()
+                .radius(5.0)
+                .focusable(true)
+                .role("button")
+                .label(format!("{}:{line}", path.display()))
+                .hover_fill(p.selection)
+                .on_press(move |s: &mut State| s.open_search_hit(path.clone(), line));
+            item = item
+                .child(
+                    text(format!("{}:{line}", hit.path.display()))
+                        .font(small(state))
+                        .color(p.accent)
+                        .max_w(280.0)
+                        .truncate(),
+                )
+                .child(
+                    text(String::from_utf8_lossy(&hit.text).into_owned())
+                        .font(small(state))
+                        .color(p.text)
+                        .truncate()
+                        .grow(1.0),
+                );
+            results = results.child(item);
+        }
+    } else {
+        results = results.child(
+            text("Type a query and press Search.")
+                .font(small(state))
+                .color(p.muted),
+        );
+    }
+    panel = panel.child(results);
+    panel = panel.child(
+        row()
+            .key("search-actions")
+            .w_full()
+            .gap(8.0)
+            .justify_end()
+            .child(action_button("search-run", "Search", p, |s| s.run_search()))
+            .child(action_button("search-close", "Close", p, |s| {
+                s.close_overlay();
+            })),
+    );
+    panel
+}
+
 fn settings_panel(state: &State, p: &Palette) -> El {
     let categories = [
         "Appearance",
@@ -1549,6 +2126,7 @@ fn settings_panel(state: &State, p: &Palette) -> El {
         "Diff",
         "Launcher",
         "Repositories",
+        "Shortcuts",
     ];
     let mut left = col().key("settings-categories").w(160.0).gap(2.0);
     for (index, category) in categories.iter().enumerate() {
@@ -1699,10 +2277,7 @@ fn settings_panel(state: &State, p: &Palette) -> El {
                     p,
                     "Wrap long lines",
                     state.settings.wrap,
-                    |s| {
-                        s.settings.wrap = !s.settings.wrap;
-                        s.save_settings();
-                    },
+                    |s| s.toggle_wrap(),
                 ))
                 .child(settings_row(
                     state,
@@ -1752,6 +2327,30 @@ fn settings_panel(state: &State, p: &Palette) -> El {
                 .child(wide_button(state, p, "", "Install launcher", false, |s| {
                     s.install_launcher();
                 }));
+        }
+        5 => {
+            for binding in &state.shortcuts {
+                let item = row()
+                    .key(format!("shortcut-{}", binding.keys))
+                    .w_full()
+                    .h(28.0)
+                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        text(binding.label)
+                            .font(small(state))
+                            .color(p.text)
+                            .grow(1.0),
+                    )
+                    .child(
+                        text(shortcut_label(binding.keys))
+                            .font(small(state))
+                            .color(p.muted)
+                            .w(180.0),
+                    )
+                    .on_press(|_: &mut State| {});
+                right = right.child(item);
+            }
         }
         _ => {
             let entries: Vec<(u64, String, String, bool)> = state
@@ -1835,6 +2434,29 @@ fn theme_index(theme: ThemeChoice) -> usize {
         ThemeChoice::System => 0,
         ThemeChoice::Light => 1,
         ThemeChoice::Dark => 2,
+    }
+}
+
+/// How Settings writes a chord for the user.
+fn shortcut_label(keys: &str) -> String {
+    if cfg!(target_os = "macos") {
+        keys.replace("mod", "⌘")
+            .replace("shift", "⇧")
+            .replace("bracketleft", "[")
+            .replace("bracketright", "]")
+            .replace("comma", ",")
+            .replace("down", "↓")
+            .replace("up", "↑")
+            .replace("escape", "Esc")
+            .replace('+', "")
+    } else {
+        keys.replace("mod", "Ctrl")
+            .replace("bracketleft", "[")
+            .replace("bracketright", "]")
+            .replace("comma", ",")
+            .replace("down", "↓")
+            .replace("up", "↑")
+            .replace("escape", "Esc")
     }
 }
 
@@ -2092,8 +2714,101 @@ mod headless {
     use crate::session::ViewPoint;
     use rune::prefs::Prefs;
     use rune::{Env, Runtime};
+    use rune_kit::diff::DiffMode;
+    use std::path::Path;
     use std::path::PathBuf;
     use std::sync::Arc;
+
+    /// A 1×1 transparent PNG, enough for the image pipeline.
+    const PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+
+    fn git(repo: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .status()
+            .expect("run git");
+        assert!(status.success(), "git {args:?}");
+    }
+
+    fn loaded_state(image: bool, single: bool) -> (State, u64, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+        git(root, &["init", "-q"]);
+        git(root, &["add", "a.txt"]);
+        git(root, &["commit", "-qm", "first"]);
+        std::fs::write(root.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        if image {
+            std::fs::write(root.join("pic.png"), PNG).unwrap();
+        } else {
+            std::fs::write(root.join("b.txt"), "new\n").unwrap();
+        }
+        let changes = crate::load::load_view(
+            1,
+            root.to_path_buf(),
+            ViewRequest::WorkingTree,
+            None,
+            Vec::new(),
+            gitto_core::ReadLimits::default(),
+        )
+        .unwrap();
+        let index = if image {
+            changes
+                .changes
+                .changes
+                .iter()
+                .position(|change| {
+                    change
+                        .new_path
+                        .as_ref()
+                        .is_some_and(|path| path.display() == "pic.png")
+                })
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let selection = single.then_some(Selection::Change(index));
+        let view = crate::load::load_view(
+            1,
+            root.to_path_buf(),
+            ViewRequest::WorkingTree,
+            selection.clone(),
+            Vec::new(),
+            gitto_core::ReadLimits::default(),
+        )
+        .unwrap();
+        let mut state = State::new(Prefs::memory(), Arc::new(Shared::default()), None);
+        let id = state.tabs.open(
+            1,
+            root.to_path_buf(),
+            "repo".into(),
+            ViewPoint::diff(ViewRequest::WorkingTree),
+        );
+        if let Some(selection) = selection {
+            state.selection.insert(id, selection);
+        }
+        state.views.insert(
+            id,
+            crate::app::TabData {
+                view: Some(view),
+                loading: false,
+            },
+        );
+        state.rebuild_diff(id, None);
+        state.window_width = 1200.0;
+        (state, id, dir)
+    }
 
     fn state_with_tabs() -> State {
         let mut state = State::new(Prefs::memory(), Arc::new(Shared::default()), None);
@@ -2205,5 +2920,115 @@ mod headless {
         assert!(rt.state.settings.tabs_hidden);
         assert!(rt.find("titlebar").is_none());
         assert!(rt.find("files-pane").is_some());
+    }
+
+    #[test]
+    fn the_whole_diff_and_the_find_bar_draw() {
+        let (mut state, id, _dir) = loaded_state(false, false);
+        state.settings.diff_layout = DiffLayout::Split;
+        state.rebuild_diff(id, None);
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (1200.0, 800.0),
+            Env {
+                system_dark: false,
+                scale: 2.0,
+            },
+        );
+        rt.frame(0.0);
+        assert!(rt.find("diff-view").is_some(), "the diff view draws");
+        assert!(
+            rt.find("diff-summary").is_some(),
+            "the whole comparison has a header"
+        );
+        assert_eq!(rt.state.diff.mode(), DiffMode::Split);
+        rt.state.find.open = true;
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("find-bar").is_some());
+        assert!(rt.find("find-query").is_some());
+    }
+
+    #[test]
+    fn the_compare_overlay_draws_and_submits() {
+        let (mut state, _id, _dir) = loaded_state(false, false);
+        state.open_compare();
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (1200.0, 800.0),
+            Env {
+                system_dark: false,
+                scale: 2.0,
+            },
+        );
+        rt.frame(0.0);
+        assert!(rt.find("compare").is_some());
+        assert!(rt.find("compare-from").is_some());
+        assert!(rt.find("compare-to").is_some());
+        assert!(rt.find("compare-reason").is_none(), "the default is valid");
+        let (x, y) = rt.find("compare-run").expect("the Compare button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert!(matches!(rt.state.overlay, Overlay::None));
+        assert!(matches!(
+            rt.state.tabs.active_tab().unwrap().point().request,
+            ViewRequest::Compare(_)
+        ));
+    }
+
+    #[test]
+    fn the_image_comparison_draws_before_and_after() {
+        let (mut state, id, _dir) = loaded_state(true, true);
+        state.image_cache = Some(rune::ImageCache::new(Arc::new(|| {})));
+        state.load_images(id);
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (1200.0, 800.0),
+            Env {
+                system_dark: false,
+                scale: 2.0,
+            },
+        );
+        rt.frame(0.0);
+        assert!(rt.find("image-compare").is_some(), "the image pair draws");
+        assert!(rt.find("image-side-Before").is_some() || rt.find("image-note-Before").is_some());
+        assert!(rt.find("image-side-After").is_some() || rt.find("image-note-After").is_some());
+    }
+
+    #[test]
+    fn dragging_a_tab_past_its_neighbour_reorders_the_strip() {
+        let state = state_with_tabs();
+        let order = state.tabs.order();
+        let first = order[0];
+        let second = order[1];
+        let registration = state.tabs.get(first).unwrap().registration;
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (1200.0, 800.0),
+            Env {
+                system_dark: false,
+                scale: 2.0,
+            },
+        );
+        rt.frame(0.0);
+        let (x, y) = rt
+            .find(&format!("t-{registration}"))
+            .expect("the first tab");
+        rt.pointer_down(x, y);
+        for step in 1..=8 {
+            rt.pointer_move(x + 30.0 * step as f32, y);
+            rt.frame(step as f64 / 60.0);
+        }
+        rt.pointer_up(x + 240.0, y);
+        rt.frame(1.0);
+        assert_eq!(
+            rt.state.tabs.order(),
+            vec![second, first],
+            "the dragged tab moved past its neighbour"
+        );
     }
 }

@@ -10,23 +10,29 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use gitto_core::browse::search::{SearchRequest, SearchResults, SearchScope};
 use gitto_core::browse::tree::{NodeKind, TreeNode};
 use gitto_core::{
-    Endpoint, FileChange, HistoryPage, ReadLimits, RepoPath, Repository, ViewRequest, WatchEvent,
-    WatchOptions, Watcher,
+    CompareMode, CompareSpec, Endpoint, FileChange, HistoryPage, ReadLimits, RepoPath, Repository,
+    ViewRequest, WatchEvent, WatchOptions, Watcher,
 };
 use rune::prefs::Prefs;
-use rune::{TextEdit, Tx, Waker};
+use rune::{KeyEvent, TextEdit, Tx, Waker};
+use rune_kit::code_editor::{CodeLayoutHandle, SourceAnchor};
+use rune_kit::diff::{
+    DiffMode, DiffOptions as RuneDiffOptions, DiffState, FileDiff, FileStatus, LineRange, LineRef,
+    Side,
+};
 use rune_kit::shell::TabDragState;
 
 use crate::ipc::{self, Request, Server};
-use crate::load::{Backend, LoadedView, Outcome, Selection};
+use crate::load::{Backend, LoadedFile, LoadedView, Outcome, Selection};
 use crate::persist::{
     SessionSnapshot, StoredRead, StoredReads, StoredTab, StoredView, stored_read,
 };
 use crate::registry::{OpenPlan, Registry, plan_open};
 use crate::session::{Navigation, SourceMode, Tabs, Ticket, ViewPoint};
-use crate::settings::{PaneLayout, Settings};
+use crate::settings::{DiffLayout, PaneLayout, Settings};
 
 /// Requests the IPC server queued for the window, and how to wake it.
 #[derive(Default)]
@@ -62,6 +68,12 @@ pub enum Overlay {
         query: Box<TextEdit>,
     },
     Settings,
+    /// Two endpoints chosen by hand (`docs/spec.md:49`).
+    Compare {
+        draft: Box<CompareDraft>,
+    },
+    /// Search the browsed version's whole content (`docs/spec.md:63`).
+    Search,
     /// A repository is open at another working directory (`docs/spec.md:14`).
     ConfirmWorktree {
         tab: u64,
@@ -75,12 +87,275 @@ pub enum Overlay {
     },
 }
 
+/// Which control chose one endpoint of Compare.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CompareKind {
+    #[default]
+    Head,
+    Branch,
+    Tag,
+    Commit,
+    Index,
+    Worktree,
+    Empty,
+}
+
+/// One side of the Compare overlay.
+pub struct CompareSide {
+    pub kind: CompareKind,
+    /// Branch or tag name, when the kind needs one.
+    pub name: TextEdit,
+    pub commit: Option<gitto_core::Oid>,
+}
+
+impl Default for CompareSide {
+    fn default() -> Self {
+        Self {
+            kind: CompareKind::Head,
+            name: TextEdit::default(),
+            commit: None,
+        }
+    }
+}
+
+impl CompareSide {
+    fn endpoint(&self) -> Option<Endpoint> {
+        let name = self.name.text.trim().to_owned();
+        Some(match self.kind {
+            CompareKind::Head => Endpoint::Head,
+            CompareKind::Branch if !name.is_empty() => Endpoint::Branch(name),
+            CompareKind::Tag if !name.is_empty() => Endpoint::Tag(name),
+            CompareKind::Commit => Endpoint::Commit(self.commit?),
+            CompareKind::Index => Endpoint::Index,
+            CompareKind::Worktree => Endpoint::Worktree,
+            CompareKind::Empty => Endpoint::Empty,
+            CompareKind::Branch | CompareKind::Tag => return None,
+        })
+    }
+
+    /// Why this side cannot be used yet, in the user's terms.
+    pub fn reason(&self) -> Option<String> {
+        match self.kind {
+            CompareKind::Branch if self.name.text.trim().is_empty() => {
+                Some("Type a branch name".to_owned())
+            }
+            CompareKind::Tag if self.name.text.trim().is_empty() => {
+                Some("Type a tag name".to_owned())
+            }
+            CompareKind::Commit if self.commit.is_none() => {
+                Some("Choose a commit from the list".to_owned())
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the endpoint will resolve to a commit, which the common-ancestor
+    /// mode needs (`CompareMode::FromMergeBase`).
+    pub fn is_commitish(&self) -> bool {
+        matches!(
+            self.kind,
+            CompareKind::Head | CompareKind::Branch | CompareKind::Tag | CompareKind::Commit
+        )
+    }
+
+    pub fn label(&self) -> String {
+        let name = self.name.text.trim();
+        match self.kind {
+            CompareKind::Head => "HEAD".to_owned(),
+            CompareKind::Branch => format!("Branch {name}"),
+            CompareKind::Tag => format!("Tag {name}"),
+            CompareKind::Commit => match self.commit {
+                Some(oid) => oid.to_hex().chars().take(8).collect(),
+                None => "Commit".to_owned(),
+            },
+            CompareKind::Index => "Index".to_owned(),
+            CompareKind::Worktree => "Working Tree".to_owned(),
+            CompareKind::Empty => "Empty".to_owned(),
+        }
+    }
+}
+
+/// The Compare overlay's choices before they become a request.
+pub struct CompareDraft {
+    pub from: CompareSide,
+    pub to: CompareSide,
+    pub mode: CompareMode,
+}
+
+impl Default for CompareDraft {
+    fn default() -> Self {
+        Self {
+            from: CompareSide {
+                kind: CompareKind::Head,
+                ..CompareSide::default()
+            },
+            to: CompareSide {
+                kind: CompareKind::Worktree,
+                ..CompareSide::default()
+            },
+            mode: CompareMode::Direct,
+        }
+    }
+}
+
+impl CompareDraft {
+    /// The request this draft makes, or the reason it cannot be made.
+    pub fn request(&self) -> Result<CompareSpec, String> {
+        let from = self
+            .from
+            .endpoint()
+            .ok_or_else(|| self.from.reason().unwrap_or_default())?;
+        let to = self
+            .to
+            .endpoint()
+            .ok_or_else(|| self.to.reason().unwrap_or_default())?;
+        if self.mode == CompareMode::FromMergeBase
+            && !(self.from.is_commitish() && self.to.is_commitish())
+        {
+            return Err(gitto_core::ResolveError::MergeBaseRequiresCommits.to_string());
+        }
+        Ok(CompareSpec {
+            from,
+            to,
+            mode: self.mode,
+        })
+    }
+}
+
 /// The transient messages of the status bar.
 #[derive(Default)]
 pub struct Status {
     pub message: Option<String>,
     pub rechecking: bool,
     pub failure: Option<String>,
+}
+
+/// One match of the Content pane's find bar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FindMatch {
+    /// Index in the diff model; 0 in the File view.
+    pub file: usize,
+    pub line: u32,
+    /// The match sits on the removed side of the diff.
+    pub old_side: bool,
+}
+
+/// The in-content find bar (`docs/spec.md:63`, `ui.md`: FindBar はヘッダー下).
+#[derive(Default)]
+pub struct FindBar {
+    pub open: bool,
+    pub query: TextEdit,
+    pub matches: Vec<FindMatch>,
+    pub current: usize,
+}
+
+/// The whole-version search and its last results.
+#[derive(Default)]
+pub struct SearchState {
+    pub query: TextEdit,
+    pub request: Option<SearchRequest>,
+    pub results: Option<SearchResults>,
+    pub failure: Option<String>,
+}
+
+/// One window command reachable from the keyboard (`ui.md`, "Settings").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shortcut {
+    NewTab,
+    CloseTab,
+    Settings,
+    Find,
+    Search,
+    Back,
+    Forward,
+    NextChange,
+    PreviousChange,
+    ToggleDiff,
+    Focus,
+    NextTab,
+    PreviousTab,
+    Compare,
+    Dismiss,
+}
+
+/// One binding and how Settings lists it.
+pub struct ShortcutBinding {
+    pub shortcut: Shortcut,
+    pub chord: rune::Chord,
+    /// The chord written for the user, with the platform's modifier names.
+    pub keys: &'static str,
+    pub label: &'static str,
+}
+
+/// The window's keyboard bindings.
+///
+/// Parts that handle their own keys (the diff's cursor, text fields) see them
+/// first, so these never compete with typing.
+pub fn shortcut_bindings() -> Vec<ShortcutBinding> {
+    [
+        (Shortcut::NewTab, "mod+t", "New tab"),
+        (Shortcut::CloseTab, "mod+w", "Close tab"),
+        (Shortcut::Settings, "mod+comma", "Settings"),
+        (Shortcut::Find, "mod+f", "Find in the open content"),
+        (
+            Shortcut::Search,
+            "mod+shift+f",
+            "Search the browsed version",
+        ),
+        (Shortcut::Back, "mod+bracketleft", "Back"),
+        (Shortcut::Forward, "mod+bracketright", "Forward"),
+        (Shortcut::NextChange, "mod+down", "Next change"),
+        (Shortcut::PreviousChange, "mod+up", "Previous change"),
+        (Shortcut::ToggleDiff, "mod+d", "Switch Diff and File"),
+        (Shortcut::Focus, "mod+shift+m", "Focus mode"),
+        (Shortcut::NextTab, "mod+shift+bracketright", "Next tab"),
+        (
+            Shortcut::PreviousTab,
+            "mod+shift+bracketleft",
+            "Previous tab",
+        ),
+        (Shortcut::Compare, "mod+shift+c", "Compare…"),
+        (Shortcut::Dismiss, "escape", "Close the overlay or find bar"),
+    ]
+    .into_iter()
+    .filter_map(|(shortcut, keys, label)| {
+        rune::Chord::parse(keys).ok().map(|chord| ShortcutBinding {
+            shortcut,
+            chord,
+            keys,
+            label,
+        })
+    })
+    .collect()
+}
+
+/// One side of an image comparison, as far as it can be shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImageState {
+    /// The version does not contain the path.
+    Missing,
+    /// A text file with no bytes.
+    Empty,
+    /// Omitted by a read limit.
+    TooLarge { size: u64 },
+    /// The version exists but could not be read.
+    Unreadable(String),
+    /// Binary content in a format the app does not preview.
+    Unsupported,
+    /// Not a binary image (text shown as a diff instead).
+    NotAnImage,
+    /// The raw bytes of a supported image.
+    Bytes(Vec<u8>),
+}
+
+/// Both sides of the image shown in Content.
+pub struct ImagePair {
+    /// The content this pair was decoded from.
+    pub key: String,
+    pub old: ImageState,
+    pub new: ImageState,
+    pub old_image: Option<rune::Image>,
+    pub new_image: Option<rune::Image>,
 }
 
 /// One tab's loaded data.
@@ -107,6 +382,37 @@ pub struct State {
     pub status: Status,
     pub overlay: Overlay,
     pub settings_category: usize,
+    /// The Content pane's diff model: every file of the whole comparison, or the
+    /// selected one (`ui.md`, "Content").
+    pub diff: DiffState,
+    /// Which change each diff file came from, for the Changes follow row.
+    pub diff_changes: Vec<usize>,
+    /// What the current diff was built from; it is rebuilt only when this changes.
+    pub diff_signature: Option<DiffSignature>,
+    /// The change row the visible diff file maps to, per tab.
+    pub visible_change: HashMap<u64, usize>,
+    /// The Changes list should scroll to the visible diff's row.
+    follow_change: bool,
+    /// The File view's layout handle, for restoring a line after a load or wrap toggle.
+    pub code_layout: CodeLayoutHandle,
+    /// The Content pane's find bar.
+    pub find: FindBar,
+    find_query: String,
+    /// The whole-version search.
+    pub search: SearchState,
+    /// Decoded before/after images of the selected file.
+    pub images: HashMap<u64, ImagePair>,
+    pub image_cache: Option<rune::ImageCache>,
+    /// A settings change (wrap, diff layout) rebuilds the diff with the new mode.
+    pending_restore: bool,
+    /// The File view's anchor captured before a wrap toggle, restored once the
+    /// new layout settles (`docs/spec.md:84`).
+    pending_anchor: Option<SourceAnchor>,
+    anchor_wait: u8,
+    /// Where the last rebuild intended to put the reading position.
+    pub(crate) restore_target: Option<RestoreTarget>,
+    /// The window's keyboard bindings, also listed in Settings.
+    pub shortcuts: Vec<ShortcutBinding>,
     /// The tab strip's drag gesture, shared by the horizontal and vertical strips.
     pub drag: TabDragState,
     pub window_width: f32,
@@ -150,6 +456,22 @@ impl State {
             status: Status::default(),
             overlay: Overlay::None,
             settings_category: 0,
+            diff: DiffState::default(),
+            diff_changes: Vec::new(),
+            diff_signature: None,
+            visible_change: HashMap::new(),
+            follow_change: false,
+            code_layout: CodeLayoutHandle::new(),
+            find: FindBar::default(),
+            find_query: String::new(),
+            search: SearchState::default(),
+            images: HashMap::new(),
+            image_cache: None,
+            pending_restore: false,
+            pending_anchor: None,
+            anchor_wait: 0,
+            restore_target: None,
+            shortcuts: shortcut_bindings(),
             drag: TabDragState::default(),
             window_width: 1470.0,
             want_folder_pick: false,
@@ -170,6 +492,7 @@ impl State {
     /// Gives the background readers and the IPC queue a waker.
     pub fn setup(&mut self, waker: Waker) {
         self.backend.set_waker(waker.clone());
+        self.image_cache = Some(rune::ImageCache::new(waker.clone()));
         if let Ok(mut slot) = self.shared.waker.lock() {
             *slot = Some(waker);
         }
@@ -193,7 +516,7 @@ impl State {
             changed = true;
         }
         for outcome in self.backend.take() {
-            if self.apply(outcome) {
+            if self.apply(outcome, tx) {
                 changed = true;
             }
         }
@@ -206,13 +529,59 @@ impl State {
                 changed = true;
             }
         }
+        if self.find.open && self.find.query.text != self.find_query {
+            self.find_query = self.find.query.text.clone();
+            self.recompute_find();
+            changed = true;
+        }
+        if self.pending_restore {
+            self.pending_restore = false;
+            if let Some(tab) = self.tabs.active() {
+                self.rebuild_diff(tab, Some(tx));
+            }
+        }
+        if self.pending_anchor.is_some() {
+            if let Some(mode) = self.tabs.active_tab().map(|tab| tab.point().mode)
+                && mode == SourceMode::File
+            {
+                if self.anchor_wait > 0 {
+                    self.anchor_wait -= 1;
+                } else if let Some(anchor) = self.pending_anchor
+                    && self.code_layout.snapshot().is_some()
+                {
+                    self.code_layout.scroll_to_anchor(tx, "file-body", anchor);
+                    self.pending_anchor = None;
+                }
+            } else {
+                self.pending_anchor = None;
+            }
+        }
+        if self.follow_change {
+            self.follow_change = false;
+            if let Some(id) = self.tabs.active()
+                && let Some(change) = self.visible_change.get(&id).copied()
+                && let Some(row) = self
+                    .change_items()
+                    .iter()
+                    .position(|item| matches!(item, ChangeItem::Change(index) if *index == change))
+            {
+                // Keep the Changes current row in view without touching history.
+                tx.scroll_to_instant("changes-list", 0.0, row as f32 * 30.0);
+            }
+        }
+        if let Some(mode) = self.tabs.active_tab().map(|tab| tab.point().mode)
+            && mode == SourceMode::File
+            && let Some(anchor) = self.code_layout.read_anchor()
+        {
+            self.note_line(anchor.line as u32 + 1);
+        }
         if changed {
             tx.request_poll();
         }
         changed
     }
 
-    fn apply(&mut self, outcome: Outcome) -> bool {
+    fn apply(&mut self, outcome: Outcome, tx: &mut Tx) -> bool {
         match outcome {
             Outcome::View { ticket, result } => {
                 let Some(tab) = self.tabs.get(ticket.tab) else {
@@ -248,6 +617,8 @@ impl State {
                         if mode == SourceMode::File {
                             self.request_full_text_reads(ticket.tab);
                         }
+                        self.rebuild_diff(ticket.tab, Some(tx));
+                        self.load_images(ticket.tab);
                         self.persist_reads();
                     }
                     Err(error) => {
@@ -280,12 +651,7 @@ impl State {
                 }
             }
             Outcome::Search { result, .. } => {
-                match result {
-                    Ok(results) => {
-                        self.status.message = Some(format!("{} matches", results.hits.len()));
-                    }
-                    Err(error) => self.status.failure = Some(error),
-                }
+                self.store_search(result);
                 true
             }
             Outcome::FullTextReads { ticket, records } => {
@@ -302,6 +668,66 @@ impl State {
                 true
             }
         }
+    }
+
+    /// Keeps a finished search's result or failure for the Search overlay.
+    fn store_search(&mut self, result: Result<SearchResults, String>) {
+        match result {
+            Ok(results) => {
+                self.status.message = Some(format!("{} matches", results.hits.len()));
+                self.search.results = Some(results);
+                self.search.failure = None;
+            }
+            Err(error) => {
+                self.status.failure = Some(error.clone());
+                self.search.failure = Some(error);
+            }
+        }
+    }
+
+    // ----- images ---------------------------------------------------------------
+
+    /// Decodes the selected file's binary sides for the image comparison
+    /// (`docs/spec.md:59`).
+    pub(crate) fn load_images(&mut self, tab_id: u64) {
+        let Some(file) = self
+            .views
+            .get(&tab_id)
+            .and_then(|data| data.view.as_ref())
+            .and_then(|view| view.file.as_ref())
+        else {
+            self.images.remove(&tab_id);
+            return;
+        };
+        let old_path = file.view.old.version.path().display();
+        let new_path = file.view.new.version.path().display();
+        let old = image_state(&old_path, &file.view.old.state);
+        let new = image_state(&new_path, &file.view.new.state);
+        let key = format!("{:?}", file.stamp);
+        if self.images.get(&tab_id).is_some_and(|pair| pair.key == key) {
+            return;
+        }
+        let mut pair = ImagePair {
+            key,
+            old,
+            new,
+            old_image: None,
+            new_image: None,
+        };
+        if let Some(cache) = &self.image_cache {
+            if let ImageState::Bytes(bytes) = &pair.old {
+                pair.old_image = Some(cache.load(bytes.clone()));
+            }
+            if let ImageState::Bytes(bytes) = &pair.new {
+                pair.new_image = Some(cache.load(bytes.clone()));
+            }
+        }
+        self.images.insert(tab_id, pair);
+    }
+
+    /// The images of the active tab's selected file, if it was read.
+    pub fn active_image_pair(&self) -> Option<&ImagePair> {
+        self.images.get(&self.tabs.active()?)
     }
 
     // ----- opening repositories -------------------------------------------------
@@ -410,6 +836,9 @@ impl State {
                         file,
                         mode: stored.mode.unwrap_or(SourceMode::Diff),
                         line: stored.line.max(1),
+                        line_file: stored
+                            .line_file
+                            .and_then(|path| RepoPath::parse(path.as_bytes()).ok()),
                     },
                     stored.pinned,
                 )
@@ -461,6 +890,19 @@ impl State {
                 stored,
             },
         );
+        // A search the user already ran is re-checked against the new content
+        // (`docs/spec.md:63`).
+        if let Some(request) = self.search.request.clone() {
+            self.backend.request_search(
+                Ticket {
+                    tab: tab_id,
+                    generation,
+                },
+                &worktree,
+                request,
+                self.limits.clone(),
+            );
+        }
         self.request_history(tab_id);
     }
 
@@ -586,7 +1028,7 @@ impl State {
             if tab.point().request == request && tab.point().file.is_none() {
                 return;
             }
-            let mut next = ViewPoint::diff(request);
+            let mut next = ViewPoint::diff(request.clone());
             if let Some(selection) = self.selection.get(&id) {
                 next.file = match selection {
                     Selection::Path(path) => Some(path.clone()),
@@ -599,6 +1041,12 @@ impl State {
             tab.navigation.record(next);
         }
         self.selection.remove(&id);
+        // A comparison that cannot be resolved must say so, not keep showing the
+        // previous view under the new range.
+        if matches!(request, ViewRequest::Compare(_)) {
+            self.views.remove(&id);
+            self.images.remove(&id);
+        }
         self.reload(id);
     }
 
@@ -662,6 +1110,7 @@ impl State {
         self.history.remove(&id);
         self.selection.remove(&id);
         self.expanded.remove(&id);
+        self.images.remove(&id);
         self.persist_all();
         if let Some(active) = self.tabs.active() {
             let registration = self.tabs.get(active).map(|tab| tab.registration);
@@ -739,6 +1188,7 @@ impl State {
             self.history.remove(&tab);
             self.selection.remove(&tab);
             self.expanded.remove(&tab);
+            self.images.remove(&tab);
         }
         self.registry.remove(registration);
         self.reads.forget_registration(registration);
@@ -778,6 +1228,7 @@ impl State {
             }
             self.selection.remove(&tab);
             self.views.remove(&tab);
+            self.images.remove(&tab);
             self.start_watch(registration);
             self.reload(tab);
             self.persist_all();
@@ -934,6 +1385,7 @@ impl State {
                     file: tab.point().file.as_ref().map(RepoPath::display),
                     mode: Some(tab.point().mode),
                     line: tab.point().line,
+                    line_file: tab.point().line_file.as_ref().map(RepoPath::display),
                 })
                 .collect(),
             active: self.tabs.active_tab().map(|tab| tab.registration),
@@ -953,7 +1405,18 @@ impl State {
     pub fn save_settings(&mut self) {
         self.sync_rail();
         let _ = self.settings.save(&mut self.prefs);
+        self.pending_restore = true;
         self.persist_session();
+    }
+
+    /// Turns wrapping on or off, keeping the File view's anchored line in place.
+    pub fn toggle_wrap(&mut self) {
+        if self.tabs.active_tab().map(|tab| tab.point().mode) == Some(SourceMode::File) {
+            self.pending_anchor = self.code_layout.read_anchor();
+            self.anchor_wait = 2;
+        }
+        self.settings.wrap = !self.settings.wrap;
+        self.save_settings();
     }
 
     /// The vertical rail is visible exactly when tabs sit on the left.
@@ -989,6 +1452,10 @@ impl State {
                     .and_then(|path| RepoPath::parse(path.as_bytes()).ok()),
                 mode: stored.mode.unwrap_or(SourceMode::Diff),
                 line: stored.line.max(1),
+                line_file: stored
+                    .line_file
+                    .as_deref()
+                    .and_then(|path| RepoPath::parse(path.as_bytes()).ok()),
             };
             let id = self.tabs.open(
                 stored.registration,
@@ -1224,7 +1691,17 @@ impl State {
             ViewRequest::Unstaged => "Unstaged".to_owned(),
             ViewRequest::Untracked => "Untracked".to_owned(),
             ViewRequest::Commit(oid) => oid.to_hex().chars().take(8).collect(),
-            ViewRequest::Compare(_) => "Compare".to_owned(),
+            ViewRequest::Compare(spec) => {
+                let mode = match spec.mode {
+                    CompareMode::Direct => "direct",
+                    CompareMode::FromMergeBase => "from common ancestor",
+                };
+                format!(
+                    "{} → {} ({mode})",
+                    endpoint_label(&spec.from),
+                    endpoint_label(&spec.to)
+                )
+            }
         }
     }
 
@@ -1302,8 +1779,316 @@ impl State {
         self.overlay = Overlay::Settings;
     }
 
+    /// Opens Compare with HEAD to the working tree as a starting point.
+    pub fn open_compare(&mut self) {
+        self.overlay = Overlay::Compare {
+            draft: Box::new(CompareDraft::default()),
+        };
+    }
+
+    pub fn compare_draft(&self) -> Option<&CompareDraft> {
+        match &self.overlay {
+            Overlay::Compare { draft } => Some(draft),
+            _ => None,
+        }
+    }
+
+    pub fn compare_draft_mut(&mut self) -> Option<&mut CompareDraft> {
+        match &mut self.overlay {
+            Overlay::Compare { draft } => Some(draft),
+            _ => None,
+        }
+    }
+
+    /// The name field of one side, for the text input's edit handler.
+    pub fn compare_name_mut(&mut self, from: bool) -> &mut TextEdit {
+        let Overlay::Compare { draft } = &mut self.overlay else {
+            unreachable!("the Compare name field is only edited in its overlay");
+        };
+        if from {
+            &mut draft.from.name
+        } else {
+            &mut draft.to.name
+        }
+    }
+
+    pub fn compare_set_kind(&mut self, from: bool, kind: CompareKind) {
+        if let Some(draft) = self.compare_draft_mut() {
+            if from {
+                draft.from.kind = kind;
+            } else {
+                draft.to.kind = kind;
+            }
+        }
+    }
+
+    pub fn compare_set_mode(&mut self, mode: CompareMode) {
+        if let Some(draft) = self.compare_draft_mut() {
+            draft.mode = mode;
+        }
+    }
+
+    pub fn compare_set_commit(&mut self, from: bool, oid: gitto_core::Oid) {
+        if let Some(draft) = self.compare_draft_mut() {
+            let side = if from { &mut draft.from } else { &mut draft.to };
+            side.kind = CompareKind::Commit;
+            side.commit = Some(oid);
+        }
+    }
+
+    /// Swaps the two sides, keeping their names and commits with them.
+    pub fn compare_swap(&mut self) {
+        if let Some(draft) = self.compare_draft_mut() {
+            std::mem::swap(&mut draft.from, &mut draft.to);
+        }
+    }
+
+    /// Opens the comparison the draft describes; the core resolves it and its
+    /// error is shown when it cannot be resolved (`docs/spec.md:49`).
+    pub fn compare_submit(&mut self) {
+        let Some(draft) = self.compare_draft() else {
+            return;
+        };
+        let request = match draft.request() {
+            Ok(spec) => ViewRequest::Compare(spec),
+            Err(reason) => {
+                self.status.failure = Some(reason);
+                return;
+            }
+        };
+        self.close_overlay();
+        self.status.failure = None;
+        self.navigate(request);
+    }
+
     pub fn close_overlay(&mut self) {
         self.overlay = Overlay::None;
+    }
+
+    // ----- find in the open content -------------------------------------------
+
+    /// Opens the find bar for the open content and searches what is loaded.
+    pub fn open_find(&mut self) {
+        self.find.open = true;
+        self.find.current = 0;
+        let text = self.find.query.text.clone();
+        self.find_query = text;
+        self.recompute_find();
+    }
+
+    pub fn close_find(&mut self) {
+        self.find.open = false;
+        self.find.matches.clear();
+        self.find.current = 0;
+        self.diff.set_selection(None);
+    }
+
+    /// The current match's line, for the File view's line highlight.
+    pub fn find_current_line(&self) -> Option<u32> {
+        if !self.find.open {
+            return None;
+        }
+        self.find.matches.get(self.find.current).map(|m| m.line)
+    }
+
+    /// Re-finds in the content now loaded; called on every query or content change
+    /// (`docs/spec.md:63`: content changes re-check the matches).
+    pub fn recompute_find(&mut self) {
+        let query = self.find.query.text.to_lowercase();
+        let mut matches = Vec::new();
+        if !query.is_empty()
+            && let Some(mode) = self.tabs.active_tab().map(|tab| tab.point().mode)
+        {
+            if mode == SourceMode::File {
+                if let Some(text) = self
+                    .active_view()
+                    .and_then(|view| view.file.as_ref())
+                    .and_then(|file| file_side_text(file))
+                {
+                    for (index, line) in text.lines().enumerate() {
+                        if line.to_lowercase().contains(&query) {
+                            matches.push(FindMatch {
+                                file: 0,
+                                line: index as u32 + 1,
+                                old_side: false,
+                            });
+                        }
+                    }
+                }
+            } else {
+                for (file, diff) in self.diff.files().iter().enumerate() {
+                    for hunk in &diff.hunks {
+                        for line in &hunk.lines {
+                            if !line.text.to_lowercase().contains(&query) {
+                                continue;
+                            }
+                            let (line_no, old_side) = match (line.new, line.old) {
+                                (Some(new), _) => (new, false),
+                                (None, Some(old)) => (old, true),
+                                (None, None) => continue,
+                            };
+                            let duplicate = matches.last().is_some_and(|last: &FindMatch| {
+                                last.file == file
+                                    && last.line == line_no
+                                    && last.old_side == old_side
+                            });
+                            if !duplicate {
+                                matches.push(FindMatch {
+                                    file,
+                                    line: line_no,
+                                    old_side,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.find.matches = matches;
+        if self.find.current >= self.find.matches.len() {
+            self.find.current = 0;
+        }
+    }
+
+    /// Moves to the next or previous match, wrapping around.
+    pub fn find_next(&mut self, forward: bool, tx: &mut Tx) {
+        let len = self.find.matches.len();
+        if len == 0 {
+            return;
+        }
+        self.find.current = if forward {
+            (self.find.current + 1) % len
+        } else {
+            (self.find.current + len - 1) % len
+        };
+        let Some(found) = self.find.matches.get(self.find.current).cloned() else {
+            return;
+        };
+        let side = if found.old_side { Side::Old } else { Side::New };
+        if self.tabs.active_tab().map(|tab| tab.point().mode) == Some(SourceMode::File) {
+            let anchor = SourceAnchor::at_line(found.line.saturating_sub(1) as usize);
+            if self.code_layout.snapshot().is_some() {
+                self.code_layout.scroll_to_anchor(tx, "file-body", anchor);
+            } else {
+                let line_h = self.settings.font_size * self.settings.line_height;
+                tx.scroll_to_y("file-body", found.line.saturating_sub(1) as f32 * line_h);
+            }
+        } else {
+            self.diff
+                .scroll_to_line(found.file, LineRef::new(side, found.line), tx);
+            self.diff.set_selection(Some(LineRange::line(
+                found.file,
+                LineRef::new(side, found.line),
+            )));
+        }
+    }
+
+    // ----- whole-version search ------------------------------------------------
+
+    pub fn open_search(&mut self) {
+        self.overlay = Overlay::Search;
+    }
+
+    /// The command a key event makes, if any.
+    pub fn shortcut_for(&self, event: &KeyEvent) -> Option<Shortcut> {
+        self.shortcuts
+            .iter()
+            .find(|binding| binding.chord.matches(event))
+            .map(|binding| binding.shortcut)
+    }
+
+    /// Selects the next or previous tab, wrapping.
+    pub fn cycle_tab(&mut self, forward: bool) {
+        let Some(active) = self.tabs.active() else {
+            return;
+        };
+        let entries = self.tabs.entries();
+        let Some(index) = entries.iter().position(|tab| tab.id == active) else {
+            return;
+        };
+        if entries.len() < 2 {
+            return;
+        }
+        let next = if forward {
+            (index + 1) % entries.len()
+        } else {
+            (index + entries.len() - 1) % entries.len()
+        };
+        let id = entries[next].id;
+        self.activate_tab(id);
+    }
+
+    /// Which version the search runs against.
+    fn search_scope(&self) -> SearchScope {
+        match self
+            .tabs
+            .active_tab()
+            .map(|tab| tab.point().request.clone())
+        {
+            Some(ViewRequest::Commit(oid)) => SearchScope::Revision(oid),
+            Some(ViewRequest::Compare(_)) => {
+                match self.active_view().map(|view| view.comparison.new) {
+                    Some(gitto_core::ResolvedEnd::Commit(oid)) => SearchScope::Revision(oid),
+                    _ => SearchScope::Worktree,
+                }
+            }
+            _ => SearchScope::Worktree,
+        }
+    }
+
+    /// Runs the search over the browsed version and keeps the request so a
+    /// content change can re-check it.
+    pub fn run_search(&mut self) {
+        let query = self.search.query.text.trim().to_owned();
+        if query.is_empty() {
+            self.search.request = None;
+            self.search.results = None;
+            self.search.failure = None;
+            return;
+        }
+        let Some(tab_id) = self.tabs.active() else {
+            return;
+        };
+        let Some(tab) = self.tabs.get(tab_id) else {
+            return;
+        };
+        let request = SearchRequest {
+            scope: self.search_scope(),
+            pattern: gitto_core::SearchPattern::Literal(query),
+            case_sensitive: true,
+            limit: 200,
+        };
+        self.search.request = Some(request.clone());
+        self.search.results = None;
+        self.search.failure = None;
+        self.status.message = Some("Searching…".to_owned());
+        let ticket = Ticket {
+            tab: tab_id,
+            generation: tab.generation,
+        };
+        let worktree = tab.worktree.clone();
+        self.backend
+            .request_search(ticket, &worktree, request, self.limits.clone());
+    }
+
+    /// Opens a search hit's line, keeping the current Diff or File mode.
+    pub fn open_search_hit(&mut self, path: RepoPath, line: u32) {
+        let Some(id) = self.tabs.active() else {
+            return;
+        };
+        self.selection.insert(id, Selection::Path(path.clone()));
+        self.reveal(id, &path);
+        if let Some(tab) = self.tabs.get_mut(id) {
+            let mut next = tab.point().clone();
+            next.file = Some(path.clone());
+            next.line = line.max(1);
+            next.line_file = Some(path);
+            if *tab.point() != next {
+                tab.navigation.record(next);
+            }
+        }
+        self.close_overlay();
+        self.reload(id);
     }
 
     pub fn toggle_tabs_hidden(&mut self) {
@@ -1410,37 +2195,272 @@ impl State {
         self.update_layout();
     }
 
-    /// Marks the displayed difference read, when the user can see it.
-    pub fn mark_visible_read(&mut self) -> bool {
+    // ----- diff model -----------------------------------------------------------
+
+    /// Builds the Content pane's diff from the loaded view: every file of the
+    /// whole comparison in one scroll, or the selected file alone
+    /// (`ui.md`, "Content"; `docs/spec.md:57`).
+    pub fn rebuild_diff(&mut self, tab_id: u64, tx: Option<&mut Tx>) {
+        let Some(tab) = self.tabs.get(tab_id) else {
+            return;
+        };
+        let single = self.selection.contains_key(&tab_id);
+        let signature = DiffSignature {
+            tab: tab_id,
+            generation: tab.generation.0,
+            mode: tab.point().mode,
+            single,
+            layout: self.settings.diff_layout,
+            wrap: self.settings.wrap,
+        };
+        if self.diff_signature.as_ref() == Some(&signature) {
+            return;
+        }
+        let point = tab.point().clone();
+        let (files, changes, line_file) = {
+            let Some(view) = self.views.get(&tab_id).and_then(|data| data.view.as_ref()) else {
+                return;
+            };
+            let mut files = Vec::new();
+            let mut changes = Vec::new();
+            if let Some(file) = view.file.as_ref() {
+                let change = change_for_selection(view, self.selection.get(&tab_id));
+                files.push(diff_file(change, file));
+            } else {
+                for (index, file) in &view.files {
+                    files.push(diff_file(view.changes.changes.get(*index), file));
+                    changes.push(*index);
+                }
+            }
+            let line_file = point.line_file.as_ref().and_then(|path| {
+                view.files.iter().position(|(index, _)| {
+                    view.changes.changes.get(*index).is_some_and(|change| {
+                        change.new_path.as_ref() == Some(path)
+                            || change.old_path.as_ref() == Some(path)
+                    })
+                })
+            });
+            (files, changes, line_file)
+        };
+        self.diff.set_files(files);
+        self.diff.set_mode(match self.settings.diff_layout {
+            DiffLayout::Unified => DiffMode::Unified,
+            DiffLayout::Split => DiffMode::Split,
+        });
+        self.diff.set_wrap(self.settings.wrap);
+        self.diff.show_only(if single { Some(0) } else { None });
+        self.diff_changes = changes;
+        self.diff_signature = Some(signature);
+        self.restore_position(single, line_file, point.line, point.mode, tx);
+        if self.find.open {
+            self.recompute_find();
+        }
+    }
+
+    /// Returns to the saved line after a load, a tab switch or a wrap toggle
+    /// (`docs/spec.md:84`).
+    fn restore_position(
+        &mut self,
+        single: bool,
+        line_file: Option<usize>,
+        line: u32,
+        mode: SourceMode,
+        tx: Option<&mut Tx>,
+    ) {
+        self.restore_target = if line <= 1 {
+            None
+        } else {
+            Some(match mode {
+                SourceMode::Diff => RestoreTarget::Diff {
+                    file: if single { 0 } else { line_file.unwrap_or(0) },
+                    line,
+                },
+                SourceMode::File => RestoreTarget::File { line },
+            })
+        };
+        if line <= 1 {
+            return;
+        }
+        let Some(tx) = tx else {
+            return;
+        };
+        match mode {
+            SourceMode::Diff => {
+                let file = if single { 0 } else { line_file.unwrap_or(0) };
+                if file < self.diff.files().len() {
+                    self.diff
+                        .scroll_to_line(file, LineRef::new(Side::New, line), tx);
+                }
+            }
+            SourceMode::File => {
+                let anchor = SourceAnchor::at_line(line.saturating_sub(1) as usize);
+                if self.code_layout.snapshot().is_some() {
+                    self.code_layout.scroll_to_anchor(tx, "file-body", anchor);
+                } else {
+                    let line_h = self.settings.font_size * self.settings.line_height;
+                    tx.scroll_to_y("file-body", line.saturating_sub(1) as f32 * line_h);
+                }
+            }
+        }
+    }
+
+    /// Which diff file shows `path`'s change, for the saved diff position.
+    pub fn diff_file_for_path(&self, path: Option<&RepoPath>) -> Option<usize> {
+        let path = path?;
+        let view = self.active_view()?;
+        view.files.iter().position(|(index, _)| {
+            view.changes.changes.get(*index).is_some_and(|change| {
+                change.new_path.as_ref() == Some(path) || change.old_path.as_ref() == Some(path)
+            })
+        })
+    }
+
+    /// The change the current selection shows, if one is selected.
+    fn change_for_active_selection(&self) -> Option<usize> {
+        let id = self.tabs.active()?;
+        let view = self.active_view()?;
+        match self.selection.get(&id)? {
+            Selection::Change(index) => Some(*index),
+            Selection::Path(path) => view.changes.changes.iter().position(|change| {
+                change.new_path.as_ref() == Some(path) || change.old_path.as_ref() == Some(path)
+            }),
+        }
+    }
+
+    /// Records which change row the diff's visible file maps to, without adding
+    /// history or moving focus (`ui.md`, "ペイン間の同期").
+    pub fn note_visible_file(&mut self, file: usize) {
+        let Some(id) = self.tabs.active() else {
+            return;
+        };
+        if self.diff.only().is_some() {
+            return;
+        }
+        if let Some(change) = self.diff_changes.get(file).copied()
+            && self.visible_change.get(&id) != Some(&change)
+        {
+            self.visible_change.insert(id, change);
+            self.follow_change = true;
+        }
+    }
+
+    /// The line the visible diff starts at, kept for the session position.
+    fn note_diff_position(&mut self, change: usize, line: u32) -> bool {
         let Some(id) = self.tabs.active() else {
             return false;
         };
-        if self.tabs.get(id).map(|tab| tab.point().mode) != Some(SourceMode::Diff) {
-            return false;
-        }
-        let Some(file) = self
+        let path = self
             .active_view()
-            .and_then(|view| view.file.as_ref())
-            .map(|file| (file.key.clone(), file.stamp.clone()))
-        else {
+            .and_then(|view| view.changes.changes.get(change))
+            .and_then(|change| change.new_path.clone().or_else(|| change.old_path.clone()));
+        if let Some(tab) = self.tabs.get_mut(id) {
+            let current = tab.point().clone();
+            if current.line != line || current.line_file != path {
+                let mut next = current;
+                next.line = line;
+                next.line_file = path;
+                tab.navigation.update_current(next);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Marks the files whose diff rows are on screen read, and follows the
+    /// current file in Changes (`docs/spec.md:63`, `docs/spec.md:67`).
+    pub fn mark_visible_diff(&mut self, range: std::ops::Range<usize>) -> bool {
+        let Some(tab_id) = self.tabs.active() else {
             return false;
         };
-        let Some(tab) = self.tabs.get_mut(id) else {
-            return false;
-        };
-        if tab.reads.is_read(&file.0, &file.1) {
+        if self.tabs.get(tab_id).map(|tab| tab.point().mode) != Some(SourceMode::Diff) {
             return false;
         }
-        let old_path = file.0.old_path.clone();
-        let new_path = file.0.new_path.clone();
-        tab.reads.mark(file.0, file.1);
-        if let Some(data) = self.views.get_mut(&id)
-            && let Some(view) = data.view.as_mut()
+        if range.start >= range.end {
+            return false;
+        }
+        let single = self.diff.only().is_some();
+        let single_change = if single {
+            self.change_for_active_selection()
+        } else {
+            None
+        };
+        let mut visible: Vec<usize> = Vec::new();
+        let mut first: Option<(usize, u32)> = None;
+        for row in range {
+            let Some(meta) = self.diff.row_meta(row) else {
+                continue;
+            };
+            let change = if single {
+                single_change
+            } else {
+                self.diff_changes.get(meta.file).copied()
+            };
+            let Some(change) = change else {
+                continue;
+            };
+            if !visible.contains(&change) {
+                visible.push(change);
+            }
+            if first.is_none()
+                && let Some(line) = meta.new_line.or(meta.old_line)
+            {
+                first = Some((change, line));
+            }
+        }
+        let mut changed = false;
+        if let Some((change, line)) = first {
+            changed |= self.note_diff_position(change, line);
+        }
+        if !single
+            && let Some(change) = visible.first().copied()
+            && self.visible_change.get(&tab_id) != Some(&change)
         {
-            for (index, change) in view.changes.changes.iter().enumerate() {
-                let touched = matches_path(change.old_path.as_ref(), &old_path)
-                    || matches_path(change.new_path.as_ref(), &new_path);
-                if touched && let Some(read) = view.read_rows.get_mut(index) {
+            self.visible_change.insert(tab_id, change);
+            self.follow_change = true;
+            changed = true;
+        }
+        let mut marks: Vec<(gitto_core::ReadKey, gitto_core::ReadStamp, usize)> = Vec::new();
+        {
+            let Some(view) = self.views.get(&tab_id).and_then(|data| data.view.as_ref()) else {
+                return changed;
+            };
+            for change in &visible {
+                let loaded = if single {
+                    view.file.as_ref()
+                } else {
+                    view.files
+                        .iter()
+                        .find(|(index, _)| index == change)
+                        .map(|(_, file)| file)
+                };
+                let Some(loaded) = loaded else {
+                    continue;
+                };
+                let read = self
+                    .tabs
+                    .get(tab_id)
+                    .is_some_and(|tab| tab.reads.is_read(&loaded.key, &loaded.stamp));
+                if !read {
+                    marks.push((loaded.key.clone(), loaded.stamp.clone(), *change));
+                }
+            }
+        }
+        if marks.is_empty() {
+            return changed;
+        }
+        if let Some(tab) = self.tabs.get_mut(tab_id) {
+            for (key, stamp, _) in &marks {
+                tab.reads.mark(key.clone(), stamp.clone());
+            }
+        }
+        let marked: Vec<usize> = marks.iter().map(|(_, _, change)| *change).collect();
+        if let Some(view) = self
+            .views
+            .get_mut(&tab_id)
+            .and_then(|data| data.view.as_mut())
+        {
+            for change in marked {
+                if let Some(read) = view.read_rows.get_mut(change) {
                     *read = true;
                 }
             }
@@ -1524,6 +2544,165 @@ impl State {
 
     pub fn limits(&self) -> &ReadLimits {
         &self.limits
+    }
+}
+
+/// What a diff was built from; the model is rebuilt only when one of these changes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct DiffSignature {
+    tab: u64,
+    generation: u64,
+    mode: SourceMode,
+    single: bool,
+    layout: DiffLayout,
+    wrap: bool,
+}
+
+/// Where a rebuilt Content pane should scroll to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreTarget {
+    Diff { file: usize, line: u32 },
+    File { line: u32 },
+}
+
+/// The change a selection points at, for the diff header and read rows.
+fn change_for_selection<'a>(
+    view: &'a LoadedView,
+    selection: Option<&Selection>,
+) -> Option<&'a FileChange> {
+    match selection? {
+        Selection::Change(index) => view.changes.changes.get(*index),
+        Selection::Path(path) => view.changes.changes.iter().find(|change| {
+            change.new_path.as_ref() == Some(path) || change.old_path.as_ref() == Some(path)
+        }),
+    }
+}
+
+/// One file of the Kit diff, from core's resolved versions and contents.
+///
+/// Only display rows come from the Kit diff function; which files and which
+/// sides are compared stays with `gitto-core` (`docs/architecture.md`).
+fn diff_file(change: Option<&FileChange>, loaded: &LoadedFile) -> FileDiff {
+    let old = crate::load::side_text(&loaded.view.old).unwrap_or("");
+    let new = crate::load::side_text(&loaded.view.new).unwrap_or("");
+    let mut file = FileDiff::between_with(
+        loaded.versions.old_path.as_ref().map(RepoPath::display),
+        loaded.versions.new_path.as_ref().map(RepoPath::display),
+        old,
+        new,
+        RuneDiffOptions::new(),
+    );
+    if let Some(change) = change {
+        file.status = match change.status {
+            gitto_core::ChangeStatus::Added | gitto_core::ChangeStatus::Untracked => {
+                FileStatus::Added
+            }
+            gitto_core::ChangeStatus::Deleted => FileStatus::Deleted,
+            gitto_core::ChangeStatus::Renamed => FileStatus::Renamed,
+            gitto_core::ChangeStatus::Copied => FileStatus::Copied,
+            _ => FileStatus::Modified,
+        };
+        if change.is_binary {
+            file.binary = true;
+        }
+    }
+    if matches!(loaded.diff, gitto_core::DiffOutcome::NotText { .. }) {
+        file.binary = true;
+    }
+    file
+}
+
+/// The version of a file the Content pane shows as text: the new side, or the
+/// old side of a deletion.
+fn file_side_text(file: &LoadedFile) -> Option<&str> {
+    let side = if matches!(file.view.new.state, gitto_core::ContentState::Absent) {
+        &file.view.old
+    } else {
+        &file.view.new
+    };
+    crate::load::side_text(side)
+}
+
+/// Classifies one side of an image comparison without decoding it
+/// (`docs/spec.md:59`: 空・サイズ超過・バイナリ・失敗を区別する).
+pub fn image_state(path: &str, content: &gitto_core::ContentState) -> ImageState {
+    use gitto_core::ContentState;
+    match content {
+        ContentState::Absent => ImageState::Missing,
+        ContentState::TooLarge { size, .. } => ImageState::TooLarge { size: *size },
+        ContentState::Unreadable { failure } => ImageState::Unreadable(failure.to_string()),
+        ContentState::Text { bytes } if bytes.is_empty() => ImageState::Empty,
+        ContentState::Text { .. } => ImageState::NotAnImage,
+        ContentState::Binary { size, full, .. } => match full {
+            None => ImageState::TooLarge { size: *size },
+            Some(bytes) if is_image(path, bytes) => ImageState::Bytes(bytes.clone()),
+            Some(_) => ImageState::Unsupported,
+        },
+        ContentState::Symlink { .. } | ContentState::Submodule { .. } => ImageState::Unsupported,
+    }
+}
+
+/// Why an image side is not drawn, in the user's terms.
+pub fn image_state_label(state: &ImageState) -> Option<String> {
+    match state {
+        ImageState::Missing => Some("This side has no file.".to_owned()),
+        ImageState::Empty => Some("Empty file.".to_owned()),
+        ImageState::TooLarge { size } => Some(format!(
+            "Too large to show: {} MiB is over the limit.",
+            size / (1024 * 1024)
+        )),
+        ImageState::Unreadable(failure) => Some(format!("The file could not be read: {failure}")),
+        ImageState::Unsupported => Some("Binary file in a format with no preview.".to_owned()),
+        ImageState::NotAnImage => Some("Not an image.".to_owned()),
+        ImageState::Bytes(_) => None,
+    }
+}
+
+/// Extensions the image viewer can try, matching the decoders Rune ships.
+const IMAGE_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tif", "tiff", "avif", "heic", "heif",
+    "jxl", "exr", "svg", "svgz", "ktx2",
+];
+
+/// Whether the path names an image and the bytes look like one.
+///
+/// The extension decides, with a magic-number fallback so a renamed image still
+/// previews while arbitrary binaries stay "no preview".
+fn is_image(path: &str, bytes: &[u8]) -> bool {
+    let extension = path
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_lowercase());
+    if let Some(extension) = &extension
+        && IMAGE_EXTENSIONS.contains(&extension.as_str())
+    {
+        return true;
+    }
+    image_magic(bytes)
+}
+
+fn image_magic(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.starts_with(b"\xff\xd8\xff")
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
+        || bytes.starts_with(b"BM")
+        || {
+            let head = String::from_utf8_lossy(&bytes[..bytes.len().min(64)]).to_lowercase();
+            head.trim_start().starts_with("<svg") || head.contains("<svg ")
+        }
+}
+
+/// One endpoint as the status bar and the Compare overlay name it.
+pub fn endpoint_label(endpoint: &Endpoint) -> String {
+    match endpoint {
+        Endpoint::Head => "HEAD".to_owned(),
+        Endpoint::Branch(name) => name.clone(),
+        Endpoint::Tag(name) => name.clone(),
+        Endpoint::Commit(oid) => oid.to_hex().chars().take(8).collect(),
+        Endpoint::Index => "Index".to_owned(),
+        Endpoint::Worktree => "Working Tree".to_owned(),
+        Endpoint::Empty => "Empty".to_owned(),
     }
 }
 
@@ -1613,18 +2792,94 @@ fn subtree_unread(node: &TreeNode, state: &State) -> bool {
         .any(|child| subtree_unread(child, state))
 }
 
-fn matches_path(candidate: Option<&RepoPath>, path: &Option<RepoPath>) -> bool {
-    match (candidate, path) {
-        (Some(candidate), Some(path)) => candidate == path,
-        _ => false,
-    }
-}
-
 fn now_seconds() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0)
+}
+
+/// The window's keyboard handling: keys the focused part left unhandled
+/// (`crates/rune/README.md`, "Key routing").
+pub fn handle_key(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(shortcut) = state.shortcut_for(event) else {
+        return false;
+    };
+    match shortcut {
+        Shortcut::Dismiss => {
+            if !matches!(state.overlay, Overlay::None) {
+                state.close_overlay();
+                true
+            } else if state.find.open {
+                state.close_find();
+                true
+            } else {
+                false
+            }
+        }
+        Shortcut::NewTab => {
+            state.open_new_tab_overlay();
+            true
+        }
+        Shortcut::CloseTab => {
+            if let Some(id) = state.tabs.active() {
+                state.close_tab(id);
+                true
+            } else {
+                false
+            }
+        }
+        Shortcut::Settings => {
+            state.open_settings();
+            true
+        }
+        Shortcut::Find => {
+            if state.find.open {
+                state.close_find();
+            } else {
+                state.open_find();
+            }
+            true
+        }
+        Shortcut::Search => {
+            state.open_search();
+            true
+        }
+        Shortcut::Back => {
+            state.back();
+            true
+        }
+        Shortcut::Forward => {
+            state.forward();
+            true
+        }
+        Shortcut::NextChange => state.diff.next_hunk(true, tx),
+        Shortcut::PreviousChange => state.diff.next_hunk(false, tx),
+        Shortcut::ToggleDiff => {
+            let next = match state.tabs.active_tab().map(|tab| tab.point().mode) {
+                Some(SourceMode::Diff) => SourceMode::File,
+                _ => SourceMode::Diff,
+            };
+            state.set_mode(next);
+            true
+        }
+        Shortcut::Focus => {
+            state.toggle_focus();
+            true
+        }
+        Shortcut::NextTab => {
+            state.cycle_tab(true);
+            true
+        }
+        Shortcut::PreviousTab => {
+            state.cycle_tab(false);
+            true
+        }
+        Shortcut::Compare => {
+            state.open_compare();
+            true
+        }
+    }
 }
 
 /// Runs the IPC server for this process, or reports that another instance owns
@@ -1657,9 +2912,68 @@ pub fn forward_activate() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     fn state() -> State {
         State::new(Prefs::memory(), Arc::new(Shared::default()), None)
+    }
+
+    fn git(repo: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .status()
+            .expect("run git");
+        assert!(status.success(), "git {args:?}");
+    }
+
+    fn diff_fixture() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+        git(root, &["init", "-q"]);
+        git(root, &["add", "a.txt"]);
+        git(root, &["commit", "-qm", "first"]);
+        std::fs::write(root.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        std::fs::write(root.join("b.txt"), "new\n").unwrap();
+        dir
+    }
+
+    fn state_with_file_view(single: bool) -> (State, u64, tempfile::TempDir) {
+        let dir = diff_fixture();
+        let selection = single.then_some(Selection::Change(0));
+        let view = crate::load::load_view(
+            1,
+            dir.path().to_path_buf(),
+            ViewRequest::WorkingTree,
+            selection.clone(),
+            Vec::new(),
+            ReadLimits::default(),
+        )
+        .unwrap();
+        let mut state = state();
+        let id = state.tabs.open(
+            1,
+            dir.path().to_path_buf(),
+            "repo".into(),
+            ViewPoint::diff(ViewRequest::WorkingTree),
+        );
+        if let Some(selection) = selection {
+            state.selection.insert(id, selection);
+        }
+        state.views.insert(
+            id,
+            TabData {
+                view: Some(view),
+                loading: false,
+            },
+        );
+        state.rebuild_diff(id, None);
+        (state, id, dir)
     }
 
     #[test]
@@ -1686,6 +3000,7 @@ mod tests {
                 file: Some("src/main.rs".into()),
                 mode: Some(SourceMode::File),
                 line: 12,
+                line_file: None,
             }],
             active: Some(registration),
             layout: PaneLayout::default(),
@@ -1787,10 +3102,20 @@ mod tests {
                 ViewPoint::diff(ViewRequest::WorkingTree),
             );
         }
-        let before: Vec<u64> = state.tabs.entries().iter().map(|tab| tab.registration).collect();
+        let before: Vec<u64> = state
+            .tabs
+            .entries()
+            .iter()
+            .map(|tab| tab.registration)
+            .collect();
         state.persist_session();
         state.reorder_tab(&before[0].to_string(), 0, 2);
-        let order: Vec<u64> = state.tabs.entries().iter().map(|tab| tab.registration).collect();
+        let order: Vec<u64> = state
+            .tabs
+            .entries()
+            .iter()
+            .map(|tab| tab.registration)
+            .collect();
         assert_eq!(order, vec![before[1], before[2], before[0]]);
         let saved = SessionSnapshot::load(&state.prefs);
         let mut saved: Vec<(u32, u64)> = saved
@@ -1800,15 +3125,406 @@ mod tests {
             .collect();
         saved.sort();
         assert_eq!(
-            saved.iter().map(|(_, registration)| *registration).collect::<Vec<_>>(),
+            saved
+                .iter()
+                .map(|(_, registration)| *registration)
+                .collect::<Vec<_>>(),
             order
         );
         assert!(saved.iter().map(|(order, _)| *order).eq(0..3));
         // A reorder naming a tab that is not at `from` is ignored.
         state.reorder_tab(&before[2].to_string(), 0, 2);
         assert_eq!(
-            state.tabs.entries().iter().map(|tab| tab.registration).collect::<Vec<_>>(),
+            state
+                .tabs
+                .entries()
+                .iter()
+                .map(|tab| tab.registration)
+                .collect::<Vec<_>>(),
             order
         );
+    }
+
+    #[test]
+    fn a_whole_comparison_builds_one_diff_and_follows_the_visible_file() {
+        let (mut state, id, _dir) = state_with_file_view(false);
+        let changes = state.active_view().unwrap().changes.changes.len();
+        assert_eq!(state.diff.only(), None, "every file is in the same diff");
+        assert_eq!(state.diff.files().len(), changes);
+        assert_eq!(state.diff.mode(), DiffMode::Unified);
+        assert!(state.mark_visible_diff(0..2));
+        assert_eq!(state.visible_change.get(&id), Some(&0));
+        assert!(
+            state.active_view().unwrap().read_rows[0],
+            "the visible file is marked read"
+        );
+        state.note_visible_file(1);
+        assert_eq!(state.visible_change.get(&id), Some(&1));
+    }
+
+    #[test]
+    fn the_split_setting_reaches_the_diff_model() {
+        let (mut state, id, _dir) = state_with_file_view(false);
+        state.settings.diff_layout = DiffLayout::Split;
+        state.rebuild_diff(id, None);
+        assert_eq!(state.diff.mode(), DiffMode::Split);
+        state.settings.diff_layout = DiffLayout::Unified;
+        state.rebuild_diff(id, None);
+        assert_eq!(state.diff.mode(), DiffMode::Unified);
+    }
+
+    #[test]
+    fn a_selected_change_shows_only_its_file_and_keeps_the_saved_line() {
+        let (state, _, _dir) = state_with_file_view(true);
+        assert_eq!(state.diff.only(), Some(0));
+        assert_eq!(state.diff.files().len(), 1);
+        let path = RepoPath::parse(b"a.txt").unwrap();
+        assert_eq!(state.diff_file_for_path(Some(&path)), None);
+        let (mut state, id, _dir) = state_with_file_view(false);
+        let path = RepoPath::parse(b"b.txt").unwrap();
+        assert_eq!(state.diff_file_for_path(Some(&path)), Some(1));
+        let path = RepoPath::parse(b"a.txt").unwrap();
+        assert_eq!(state.diff_file_for_path(Some(&path)), Some(0));
+        // The saved position names the file and line in the whole diff.
+        let mut point = state.tabs.get(id).unwrap().point().clone();
+        point.line = 2;
+        point.line_file = Some(RepoPath::parse(b"b.txt").unwrap());
+        state
+            .tabs
+            .get_mut(id)
+            .unwrap()
+            .navigation
+            .update_current(point.clone());
+        state.diff_signature = None;
+        state.rebuild_diff(id, None);
+        assert_eq!(
+            state.tabs.get(id).unwrap().point().line_file,
+            point.line_file
+        );
+        assert_eq!(
+            state.restore_target,
+            Some(RestoreTarget::Diff { file: 1, line: 2 }),
+            "the whole diff scrolls back to the saved file and line"
+        );
+    }
+
+    #[test]
+    fn a_binary_change_becomes_a_note_in_the_diff() {
+        let dir = diff_fixture();
+        std::fs::write(dir.path().join("blob.bin"), [0u8, 1, 2, 0]).unwrap();
+        let view = crate::load::load_view(
+            1,
+            dir.path().to_path_buf(),
+            ViewRequest::WorkingTree,
+            None,
+            Vec::new(),
+            ReadLimits::default(),
+        )
+        .unwrap();
+        let binary = view
+            .files
+            .iter()
+            .find(|(index, _)| {
+                view.changes.changes[*index]
+                    .new_path
+                    .as_ref()
+                    .is_some_and(|path| path.display() == "blob.bin")
+            })
+            .map(|(index, file)| diff_file(Some(&view.changes.changes[*index]), file));
+        let binary = binary.expect("the binary change is read");
+        assert!(binary.binary);
+        assert!(binary.hunks.is_empty());
+    }
+
+    #[test]
+    fn the_file_view_restores_its_saved_line() {
+        let (mut state, id, _dir) = state_with_file_view(true);
+        let mut point = state.tabs.get(id).unwrap().point().clone();
+        point.mode = SourceMode::File;
+        point.line = 2;
+        state
+            .tabs
+            .get_mut(id)
+            .unwrap()
+            .navigation
+            .update_current(point);
+        state.diff_signature = None;
+        state.rebuild_diff(id, None);
+        assert_eq!(state.restore_target, Some(RestoreTarget::File { line: 2 }));
+    }
+
+    #[test]
+    fn compare_endpoints_become_a_request_or_a_reason() {
+        use gitto_core::Oid;
+
+        let mut draft = CompareDraft::default();
+        assert_eq!(
+            draft.request(),
+            Ok(CompareSpec {
+                from: Endpoint::Head,
+                to: Endpoint::Worktree,
+                mode: CompareMode::Direct,
+            })
+        );
+        draft.from.kind = CompareKind::Branch;
+        draft.from.name.text = " main ".into();
+        draft.to.kind = CompareKind::Tag;
+        draft.to.name.text = "v1".into();
+        draft.mode = CompareMode::FromMergeBase;
+        assert_eq!(
+            draft.request(),
+            Ok(CompareSpec {
+                from: Endpoint::Branch("main".into()),
+                to: Endpoint::Tag("v1".into()),
+                mode: CompareMode::FromMergeBase,
+            })
+        );
+        draft.to.kind = CompareKind::Worktree;
+        assert_eq!(
+            draft.request(),
+            Err("the common ancestor mode needs two commits".to_owned())
+        );
+        draft.mode = CompareMode::Direct;
+        assert!(draft.request().is_ok());
+        draft.from.name.text.clear();
+        assert_eq!(
+            draft.request(),
+            Err("Type a branch name".to_owned()),
+            "an incomplete side explains itself"
+        );
+        draft.from.kind = CompareKind::Commit;
+        assert_eq!(
+            draft.request(),
+            Err("Choose a commit from the list".to_owned())
+        );
+        draft.from.commit =
+            Some(Oid::from_hex("0123456789abcdef0123456789abcdef01234567").unwrap());
+        assert_eq!(
+            draft.request().unwrap().from,
+            Endpoint::Commit(Oid::from_hex("0123456789abcdef0123456789abcdef01234567").unwrap())
+        );
+    }
+
+    #[test]
+    fn comparing_navigates_to_a_compare_view_and_swap_moves_both_sides() {
+        let mut state = state();
+        let id = state.tabs.open(
+            1,
+            PathBuf::from("/work/compare"),
+            "compare".into(),
+            ViewPoint::diff(ViewRequest::WorkingTree),
+        );
+        state.open_compare();
+        state.compare_set_kind(true, CompareKind::Index);
+        state.compare_set_kind(false, CompareKind::Empty);
+        state.compare_swap();
+        let draft = state.compare_draft().unwrap();
+        assert_eq!(draft.from.kind, CompareKind::Empty);
+        assert_eq!(draft.to.kind, CompareKind::Index);
+        state.compare_submit();
+        assert!(matches!(state.overlay, Overlay::None));
+        assert_eq!(
+            state.tabs.get(id).unwrap().point().request,
+            ViewRequest::Compare(CompareSpec {
+                from: Endpoint::Empty,
+                to: Endpoint::Index,
+                mode: CompareMode::Direct,
+            })
+        );
+    }
+
+    #[test]
+    fn the_find_bar_finds_the_open_content_and_follows_its_line() {
+        let (mut state, id, _dir) = state_with_file_view(true);
+        state.find.open = true;
+        state.find.query.text = "three".into();
+        state.recompute_find();
+        assert_eq!(state.find.matches.len(), 1);
+        assert_eq!(state.find_current_line(), Some(3));
+        state.find.query.text = "absent".into();
+        state.recompute_find();
+        assert!(state.find.matches.is_empty());
+        assert_eq!(state.find_current_line(), None);
+        // The File view searches the text it shows, not the diff rows.
+        let mut point = state.tabs.get(id).unwrap().point().clone();
+        point.mode = SourceMode::File;
+        state
+            .tabs
+            .get_mut(id)
+            .unwrap()
+            .navigation
+            .update_current(point);
+        state.find.query.text = "two".into();
+        state.recompute_find();
+        assert_eq!(state.find_current_line(), Some(2));
+    }
+
+    #[test]
+    fn search_targets_the_browsed_revision_and_a_hit_opens_its_line() {
+        use gitto_core::Oid;
+
+        let (mut state, id, _dir) = state_with_file_view(false);
+        assert_eq!(state.search_scope(), SearchScope::Worktree);
+        let oid = Oid::from_hex("0123456789abcdef0123456789abcdef01234567").unwrap();
+        let mut point = state.tabs.get(id).unwrap().point().clone();
+        point.request = ViewRequest::Commit(oid);
+        state
+            .tabs
+            .get_mut(id)
+            .unwrap()
+            .navigation
+            .update_current(point);
+        assert_eq!(state.search_scope(), SearchScope::Revision(oid));
+
+        state.open_search();
+        state.search.query.text = "three".into();
+        let path = RepoPath::parse(b"a.txt").unwrap();
+        state.store_search(Ok(gitto_core::SearchResults {
+            hits: vec![gitto_core::SearchHit {
+                path: path.clone(),
+                line: 3,
+                text: b"three".to_vec(),
+            }],
+            truncated: false,
+        }));
+        assert_eq!(state.search.results.as_ref().unwrap().hits.len(), 1);
+        state.open_search_hit(path.clone(), 3);
+        assert!(matches!(state.overlay, Overlay::None));
+        let point = state.tabs.get(id).unwrap().point();
+        assert_eq!(point.file.as_ref(), Some(&path));
+        assert_eq!(point.line, 3);
+        assert_eq!(point.line_file.as_ref(), Some(&path));
+    }
+
+    #[test]
+    fn image_sides_are_told_apart() {
+        use gitto_core::ContentState;
+
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00".to_vec();
+        assert_eq!(
+            image_state("a.png", &ContentState::Text { bytes: Vec::new() }),
+            ImageState::Empty
+        );
+        assert_eq!(
+            image_state(
+                "a.png",
+                &ContentState::Text {
+                    bytes: b"text".to_vec()
+                }
+            ),
+            ImageState::NotAnImage
+        );
+        assert_eq!(
+            image_state("a.png", &ContentState::Absent),
+            ImageState::Missing
+        );
+        assert_eq!(
+            image_state(
+                "a.png",
+                &ContentState::TooLarge {
+                    size: 20 * 1024 * 1024,
+                    text: false
+                }
+            ),
+            ImageState::TooLarge {
+                size: 20 * 1024 * 1024
+            }
+        );
+        assert_eq!(
+            image_state(
+                "a.png",
+                &ContentState::Binary {
+                    size: 40 * 1024 * 1024,
+                    head: Vec::new(),
+                    full: None
+                }
+            ),
+            ImageState::TooLarge {
+                size: 40 * 1024 * 1024
+            }
+        );
+        assert_eq!(
+            image_state(
+                "blob.bin",
+                &ContentState::Binary {
+                    size: 4,
+                    head: vec![0, 1, 2, 3],
+                    full: Some(vec![0, 1, 2, 3])
+                }
+            ),
+            ImageState::Unsupported
+        );
+        assert_eq!(
+            image_state(
+                "a.png",
+                &ContentState::Binary {
+                    size: png.len() as u64,
+                    head: png.clone(),
+                    full: Some(png.clone())
+                }
+            ),
+            ImageState::Bytes(png.clone())
+        );
+        assert_eq!(
+            image_state(
+                "no-extension",
+                &ContentState::Binary {
+                    size: png.len() as u64,
+                    head: png.clone(),
+                    full: Some(png)
+                }
+            ),
+            ImageState::Bytes(b"\x89PNG\r\n\x1a\n\x00\x00".to_vec()),
+            "a magic number still previews"
+        );
+        assert_eq!(
+            image_state(
+                "a.png",
+                &ContentState::Unreadable {
+                    failure: gitto_core::ReadFailure::NotFound
+                }
+            ),
+            ImageState::Unreadable("not found".to_owned())
+        );
+        assert!(
+            image_state_label(&ImageState::Bytes(Vec::new())).is_none(),
+            "a decodable side needs no reason"
+        );
+        assert!(image_state_label(&ImageState::Unsupported).is_some());
+    }
+
+    #[test]
+    fn the_keyboard_map_matches_the_platform_modifier() {
+        use rune::{Key, Mods};
+
+        let state = state();
+        let primary = if cfg!(target_os = "macos") {
+            Mods::CMD
+        } else {
+            Mods::CTRL
+        };
+        let event = KeyEvent {
+            key: Key::Text("t".into()),
+            mods: primary,
+        };
+        assert_eq!(state.shortcut_for(&event), Some(Shortcut::NewTab));
+        let event = KeyEvent {
+            key: Key::Text("f".into()),
+            mods: Mods {
+                shift: true,
+                ..primary
+            },
+        };
+        assert_eq!(state.shortcut_for(&event), Some(Shortcut::Search));
+        let event = KeyEvent {
+            key: Key::Escape,
+            mods: Mods::NONE,
+        };
+        assert_eq!(state.shortcut_for(&event), Some(Shortcut::Dismiss));
+        let event = KeyEvent {
+            key: Key::Text("t".into()),
+            mods: Mods::NONE,
+        };
+        assert_eq!(state.shortcut_for(&event), None, "typing stays typing");
     }
 }

@@ -32,6 +32,9 @@ pub struct ViewPoint {
     pub mode: SourceMode,
     /// First visible line of the file or diff row, one-based.
     pub line: u32,
+    /// In a whole-comparison diff, the file whose line `line` is: restoring a
+    /// tab scrolls back to it (`docs/spec.md:84`).
+    pub line_file: Option<RepoPath>,
 }
 
 impl ViewPoint {
@@ -41,6 +44,7 @@ impl ViewPoint {
             file: None,
             mode: SourceMode::Diff,
             line: 1,
+            line_file: None,
         }
     }
 }
@@ -545,6 +549,7 @@ mod tests {
             file: Some(path.clone()),
             mode: SourceMode::File,
             line: 7,
+            line_file: None,
         };
         assert_eq!(point.file.as_ref(), Some(&path));
         assert_eq!(point.request, ViewRequest::Unstaged);

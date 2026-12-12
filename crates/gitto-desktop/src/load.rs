@@ -37,6 +37,10 @@ pub struct LoadedView {
     pub changes: ChangeList,
     pub tree: FileTree,
     pub file: Option<LoadedFile>,
+    /// Every change's file in change-list order, read when no file is selected so
+    /// the Content pane can scroll one diff of the whole comparison
+    /// (`docs/spec.md:57`). Empty when a single file is selected.
+    pub files: Vec<(usize, LoadedFile)>,
     /// Which change rows were read before and still match their content.
     pub read_rows: Vec<bool>,
     /// Read records confirmed against the current content.
@@ -348,26 +352,66 @@ pub fn load_view(
         })
         .collect();
 
-    let file = match selection {
-        Some(selection) => load_file(
-            &repo,
-            registration,
-            &worktree,
-            &comparison,
-            &selection,
-            &limits,
-        )
-        .ok(),
-        None => None,
+    let (file, files) = match selection {
+        Some(selection) => (
+            load_file(
+                &repo,
+                registration,
+                &worktree,
+                &comparison,
+                &selection,
+                &limits,
+            )
+            .ok(),
+            Vec::new(),
+        ),
+        None => (
+            None,
+            load_all_files(
+                &repo,
+                registration,
+                &worktree,
+                &comparison,
+                &changes,
+                &limits,
+            ),
+        ),
     };
     Ok(LoadedView {
         comparison,
         changes,
         tree,
         file,
+        files,
         read_rows,
         records,
     })
+}
+
+/// Reads every changed file of a comparison for the whole-diff view.
+///
+/// A file that cannot be read is left out; the change list and its counts still
+/// describe it.
+fn load_all_files(
+    repo: &Repository,
+    registration: u64,
+    worktree: &Path,
+    comparison: &Comparison,
+    changes: &ChangeList,
+    limits: &ReadLimits,
+) -> Vec<(usize, LoadedFile)> {
+    let mut files = Vec::new();
+    for (index, change) in changes.changes.iter().enumerate() {
+        let Ok(versions) = repo.change_versions(comparison, change) else {
+            continue;
+        };
+        let Ok(file) = load_versions(repo, registration, worktree, comparison, versions, limits)
+        else {
+            continue;
+        };
+        files.push((index, file));
+    }
+    files
 }
 
 fn row_key(
@@ -446,6 +490,18 @@ pub fn load_file(
         }
         Selection::Path(path) => repo.path_versions(comparison, path).map_err(describe)?,
     };
+    load_versions(repo, registration, worktree, comparison, versions, limits)
+}
+
+/// Reads the content, diff and read identity of one resolved pair of versions.
+fn load_versions(
+    repo: &Repository,
+    registration: u64,
+    worktree: &Path,
+    comparison: &Comparison,
+    versions: FileVersions,
+    limits: &ReadLimits,
+) -> Result<LoadedFile, String> {
     let view = repo.file_view(&versions.pair, limits).map_err(describe)?;
     let diff = line_diff(&view.old, &view.new, DiffOptions::default());
     let stamp = ReadStamp {
@@ -588,6 +644,29 @@ mod tests {
         )
         .unwrap();
         assert!(view.file.is_some());
+    }
+
+    #[test]
+    fn a_view_without_a_selection_reads_every_changed_file() {
+        let dir = repo_with_changes();
+        let view = load_view(
+            1,
+            dir.path().to_path_buf(),
+            ViewRequest::WorkingTree,
+            None,
+            Vec::new(),
+            ReadLimits::default(),
+        )
+        .unwrap();
+        assert!(view.file.is_none());
+        assert_eq!(view.files.len(), view.changes.changes.len());
+        assert_eq!(view.files[0].0, 0, "change indices keep the list order");
+        assert!(view.files.iter().any(|(_, file)| {
+            file.versions
+                .new_path
+                .as_ref()
+                .is_some_and(|path| path.display() == "b.txt")
+        }));
     }
 
     #[test]

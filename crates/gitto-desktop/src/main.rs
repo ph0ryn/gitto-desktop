@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use gitto_desktop::app::{self, Shared, State};
-use gitto_desktop::settings::{TabPlacement, ThemeChoice};
+use gitto_desktop::settings::{DiffLayout, TabPlacement, ThemeChoice};
 use gitto_desktop::{ipc, ui};
 use rune::{App, AppSpec, Waker};
 
@@ -77,9 +77,30 @@ fn main() {
                 state.settings_category = 0;
                 state.overlay = gitto_desktop::app::Overlay::Settings;
             }),
+            ("split", |state: &mut State| {
+                state.settings.diff_layout = DiffLayout::Split;
+            }),
+            ("compare", |state: &mut State| {
+                state.open_compare();
+            }),
+            ("find", |state: &mut State| {
+                state.find.open = true;
+                state.find.query.text = "disk".to_owned();
+                state.recompute_find();
+            }),
+            ("search", |state: &mut State| {
+                state.open_search();
+                state.search.query.text = "disk".to_owned();
+                state.run_search();
+            }),
+            ("shortcuts", |state: &mut State| {
+                state.settings_category = 5;
+                state.overlay = gitto_desktop::app::Overlay::Settings;
+            }),
         ],
         setup: Some(|state: &mut State, waker: Waker| state.setup(waker)),
         poll: Some(|state: &mut State, seconds: f64, tx: &mut rune::Tx| state.poll(seconds, tx)),
+        on_key: Some(gitto_desktop::app::handle_key),
         ..AppSpec::without_init("gitto", (1470.0, 900.0), ui::view)
     };
     let application = App::new(spec).with_state(state).transparent(true);

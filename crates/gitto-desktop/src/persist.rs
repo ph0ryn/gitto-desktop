@@ -153,6 +153,9 @@ pub struct StoredTab {
     pub mode: Option<SourceMode>,
     #[serde(default)]
     pub line: u32,
+    /// The file a whole-comparison line belongs to, when `line` is a diff row.
+    #[serde(default)]
+    pub line_file: Option<String>,
 }
 
 /// The saved window: tab order, points, layout and appearance.
