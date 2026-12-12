@@ -56,7 +56,15 @@ fn tree_list(p: &Palette, rows: Vec<TreeRow>) -> El {
             col()
                 .key("tree-rows")
                 .w_full()
-                .growth(rune::GrowthSpec::default())
+                // The growth spring paces how fast a closing folder's rows
+                // collapse and the rows below slide up, after a short retire
+                // delay. 0.15 s here makes that phase land the whole close
+                // at TREE_ANIM, matching the open; the stack default (a
+                // streaming spring) left it far slower than the fade.
+                .growth(rune::GrowthSpec {
+                    spring: rune::Spring::new(0.15, 0.0),
+                    ..rune::GrowthSpec::default()
+                })
                 .virtual_rows(
                     row_count,
                     TREE_ROW,
@@ -90,6 +98,16 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow) -> El {
         .pr(8.0)
         .gap(4.0)
         .center_y()
+        .arrives_whole()
+        // Rows a folder gains/loses animate in and out over TREE_ANIM seconds
+        // in both directions: the explicit transition is what a virtual list
+        // replays on insertion (a plain default fade is suppressed there),
+        // and the same tween both ways keeps open and close matched.
+        .transition(rune::Transition::offset(0.0, 8.0).combined(rune::Transition::opacity()))
+        .transition_motion(
+            rune::Curve::tween(TREE_ANIM, rune::Easing::EASE_IN_OUT),
+            rune::Curve::tween(TREE_ANIM, rune::Easing::EASE_IN_OUT),
+        )
         .focusable(true)
         .role("treeitem")
         .label(entry.path.display())
@@ -178,3 +196,8 @@ pub(in crate::ui) fn status_dot_color(status: ChangeStatus, p: &Palette) -> Colo
 }
 
 const TREE_ROW: f32 = 28.0;
+
+/// Folder open/close animation duration, both directions. 0.3 s is the pane
+/// slide convention this app already rides on: pane slots in `workspace`
+/// spring on the kit disclosure spring, the motion tokens' SETTLE (0.3 s).
+const TREE_ANIM: f32 = 0.3;

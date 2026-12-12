@@ -1285,3 +1285,180 @@ fn the_wrapped_file_view_has_only_a_vertical_scroll_bar() {
         "the wrapped file view has no horizontal scroll bar, as in the wrapped diff"
     );
 }
+
+#[test]
+fn expanding_and_collapsing_a_folder_animate_at_the_same_speed() {
+    // Opening used to land instantly (virtual rows mount settled with no
+    // explicit transition) while closing faded out and then collapsed on
+    // the growth stack's streaming spring, taking far longer. Both
+    // directions now run over the same moderate duration, and reversing
+    // mid-animation must still land exactly on the settled rows.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    for name in ["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs", "z.txt"] {
+        std::fs::write(root.join(name), "x\n").unwrap();
+    }
+    git(root, &["init", "-q"]);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "first"]);
+    let data = crate::load::load_view(
+        1,
+        root.to_path_buf(),
+        ViewRequest::WorkingTree,
+        None,
+        crate::load::ReadContext::default(),
+    )
+    .unwrap();
+    let mut state = State::new(Prefs::memory(), Arc::new(Shared::default()), None);
+    let id = state.tabs.open(
+        1,
+        root.to_path_buf(),
+        "repo".into(),
+        ViewPoint::diff(ViewRequest::WorkingTree),
+    );
+    state.views.insert(id, crate::app::TabData::loaded(data));
+    state.window_width = 1200.0;
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200.0, 800.0),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    let click_src = |rt: &mut Runtime<State>| {
+        let (x, y) = rt.find("tree-src").expect("the src folder row");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+    };
+    let child = |rt: &Runtime<State>| rt.presented("tree-src/b.rs");
+    let sibling = |rt: &Runtime<State>| rt.presented("tree-z.txt").expect("z.txt row");
+    let closed_y = sibling(&rt).0[1];
+    assert!(child(&rt).is_none(), "src starts collapsed");
+
+    // Open: the revealed rows fade/slide in over the shared duration
+    // instead of snapping to full opacity on the first frame.
+    click_src(&mut rt);
+    let mut open_steps = None;
+    for step in 1..=60 {
+        rt.frame(1.0 / 60.0);
+        let (_, opacity) = child(&rt).expect("b.rs mounts on open");
+        if step == 1 {
+            assert!(opacity < 0.5, "open step1 opacity {opacity}, want mid-fade");
+        }
+        if step == 9 {
+            assert!(
+                (0.3..0.7).contains(&opacity),
+                "open step9 opacity {opacity}, want partially open"
+            );
+        }
+        if opacity >= 0.99 {
+            open_steps = Some(step);
+            break;
+        }
+    }
+    let open_steps: usize = open_steps.expect("the revealed rows settle open");
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let (rect, opacity) = child(&rt).unwrap();
+    assert!(
+        (opacity - 1.0).abs() < 0.01,
+        "open settled opacity {opacity}"
+    );
+    let open_y = rect[1];
+    let open_sibling_y = sibling(&rt).0[1];
+    assert!(
+        (open_sibling_y - closed_y - 4.0 * 28.0).abs() < 1.0,
+        "open sibling at {open_sibling_y}, want {}",
+        closed_y + 4.0 * 28.0
+    );
+
+    // Close: the rows fade/collapse and the sibling below slides back up
+    // over about the same number of frames as the open took.
+    click_src(&mut rt);
+    let mut close_steps = None;
+    for step in 1..=60 {
+        rt.frame(1.0 / 60.0);
+        if step == 12 {
+            let (_, opacity) = child(&rt).expect("b.rs still fading at step12");
+            let mid_y = sibling(&rt).0[1];
+            assert!(
+                opacity < 0.99 && mid_y > closed_y + 10.0 && mid_y < open_sibling_y - 10.0,
+                "close step12 opacity {opacity}, sibling y {mid_y} between {closed_y} and {open_sibling_y}"
+            );
+        }
+        let settled = child(&rt).is_none() && (sibling(&rt).0[1] - closed_y).abs() < 1.0;
+        if settled {
+            close_steps = Some(step);
+            break;
+        }
+    }
+    let close_steps: usize = close_steps.expect("the tree settles closed");
+    assert!(
+        close_steps.abs_diff(open_steps) <= 6,
+        "close took {close_steps} frames, open took {open_steps}"
+    );
+
+    // Rapid toggling mid-animation reverses from the drawn state and
+    // lands exactly: no row stuck at an intermediate height or opacity.
+    let settle_open = |rt: &mut Runtime<State>| {
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let (rect, opacity) = child(rt).expect("b.rs ends presented");
+        assert!(
+            (opacity - 1.0).abs() < 0.01
+                && (rect[1] - open_y).abs() < 1.0
+                && (rect[3] - 28.0).abs() < 1.0,
+            "settled open b.rs at {rect:?} opacity {opacity}"
+        );
+        assert!(
+            (sibling(rt).0[1] - open_sibling_y).abs() < 1.0,
+            "settled open z.txt at {}",
+            sibling(rt).0[1]
+        );
+    };
+    let settle_closed = |rt: &mut Runtime<State>| {
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(child(rt).is_none(), "ends collapsed");
+        assert!(
+            (sibling(rt).0[1] - closed_y).abs() < 1.0,
+            "settled closed z.txt at {}",
+            sibling(rt).0[1]
+        );
+    };
+    // Reverse a close mid-flight, back to open.
+    click_src(&mut rt);
+    settle_open(&mut rt);
+    click_src(&mut rt);
+    for _ in 0..6 {
+        rt.frame(1.0 / 60.0);
+    }
+    click_src(&mut rt);
+    settle_open(&mut rt);
+    // Reverse an open mid-flight, then open again.
+    click_src(&mut rt);
+    settle_closed(&mut rt);
+    click_src(&mut rt);
+    for _ in 0..6 {
+        rt.frame(1.0 / 60.0);
+    }
+    click_src(&mut rt);
+    for _ in 0..6 {
+        rt.frame(1.0 / 60.0);
+    }
+    click_src(&mut rt);
+    settle_open(&mut rt);
+    // And a plain close still lands exactly.
+    click_src(&mut rt);
+    settle_closed(&mut rt);
+}
