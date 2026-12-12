@@ -1,6 +1,7 @@
 //! The Content pane: file text, diffs and image comparison.
 
 use rune::{Color, El, ScrollSpec, col, el, row, text};
+use rune_kit::ScrollBar;
 use rune_kit::glyphs as g;
 
 use crate::app::{ImagePair, ImageState, State};
@@ -422,8 +423,19 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
     } else {
         body.scroll_xy()
     };
-    body.child(code)
-        .on_scroll_offset(move |pos| handle.set_scroll_offset(pos.offset))
+    let body = body
+        .child(code)
+        .on_scroll_offset(move |pos| handle.set_scroll_offset(pos.offset));
+    // The same kit scroll bars the diff mounts (`DiffView::scroll_bar(true)`
+    // in `diff_panel`): an overlay thumb on the right edge, sized to the
+    // visible fraction and draggable, with a horizontal twin while lines
+    // are unwrapped. The wrapper keeps this viewport's key and scroll
+    // handler, so anchor scrolling is unchanged.
+    if wrap {
+        body.scroll_bar(&kit)
+    } else {
+        body.scroll_bars_xy(&kit)
+    }
 }
 
 /// The Kit diff of the whole comparison or the selected file.

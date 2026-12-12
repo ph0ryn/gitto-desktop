@@ -35,13 +35,22 @@ fn git(repo: &Path, args: &[&str]) {
 }
 
 fn loaded_state(image: bool, single: bool) -> (State, u64, tempfile::TempDir) {
+    loaded_state_with_texts(image, single, "one\ntwo\n", "one\ntwo\nthree\n")
+}
+
+fn loaded_state_with_texts(
+    image: bool,
+    single: bool,
+    committed: &str,
+    working: &str,
+) -> (State, u64, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+    std::fs::write(root.join("a.txt"), committed).unwrap();
     git(root, &["init", "-q"]);
     git(root, &["add", "a.txt"]);
     git(root, &["commit", "-qm", "first"]);
-    std::fs::write(root.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    std::fs::write(root.join("a.txt"), working).unwrap();
     if image {
         std::fs::write(root.join("pic.png"), PNG).unwrap();
     } else {
@@ -1174,4 +1183,105 @@ fn the_footer_shows_the_displayed_files_size() {
         "no single file, no size"
     );
     assert!(rt.find("statusbar").is_some(), "the footer itself stays");
+}
+
+#[test]
+fn the_file_view_has_a_vertical_scroll_bar_like_the_diff() {
+    // A file far taller than the pane, opened in File mode (the default
+    // the Diff button switches away from).
+    let committed: String = (1..=300).map(|line| format!("line {line}\n")).collect();
+    let working = format!("{committed}line 301\n");
+    let (mut state, _id, _dir) = loaded_state_with_texts(false, true, &committed, &working);
+    state.set_mode(SourceMode::File);
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200.0, 800.0),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.set_system_scroll_bars(rune::ScrollBars::Always);
+    rt.frame(0.0);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.find("file-body").is_some(), "the file body draws");
+    let thumb = |rt: &Runtime<State>| {
+        rt.elements()
+            .into_iter()
+            .find(|element| element.path.ends_with("/scroll-bar/thumb-slot/thumb"))
+            .map(|element| element.rect)
+            .expect("the file view mounts a vertical scroll bar thumb")
+    };
+    let (track, _) = rt
+        .presented("scroll-bar")
+        .expect("the file view mounts a vertical scroll bar");
+    let (body, _) = rt.presented("file-body").unwrap();
+    assert!(
+        (track[0] + track[2] - (body[0] + body[2])).abs() < 2.0,
+        "the scroll bar hugs the file body's right edge: track {track:?}, body {body:?}"
+    );
+    let at_top = thumb(&rt);
+    assert!(
+        at_top[3] > 20.0 && at_top[3] < track[3] * 0.5,
+        "the thumb is sized to the visible fraction of a long file: thumb {at_top:?}, track {track:?}"
+    );
+    assert!(
+        (at_top[1] - track[1]).abs() < 12.0,
+        "the thumb starts at the top before scrolling: thumb {at_top:?}, track {track:?}"
+    );
+
+    // Dragging the thumb scrolls the file, and the thumb follows.
+    let (x, y) = (at_top[0] + at_top[2] / 2.0, at_top[1] + at_top[3] / 2.0);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x, y + 120.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x, y + 120.0);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    let dragged = thumb(&rt);
+    assert!(
+        dragged[1] > at_top[1] + 40.0,
+        "the thumb moves down when dragged: {at_top:?} -> {dragged:?}"
+    );
+    assert!(
+        rt.state.code_layout.scroll_offset()[1] > 40.0,
+        "dragging the thumb scrolls the file body: offset {:?}",
+        rt.state.code_layout.scroll_offset()
+    );
+}
+
+#[test]
+fn the_wrapped_file_view_has_only_a_vertical_scroll_bar() {
+    let committed: String = (1..=300).map(|line| format!("line {line}\n")).collect();
+    let working = format!("{committed}line 301\n");
+    let (mut state, _id, _dir) = loaded_state_with_texts(false, true, &committed, &working);
+    state.settings.wrap = true;
+    state.set_mode(SourceMode::File);
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200.0, 800.0),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.set_system_scroll_bars(rune::ScrollBars::Always);
+    rt.frame(0.0);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        rt.presented("scroll-bar").is_some(),
+        "the wrapped file view mounts a vertical scroll bar"
+    );
+    assert!(
+        rt.find("scroll-bar-x").is_none(),
+        "the wrapped file view has no horizontal scroll bar, as in the wrapped diff"
+    );
 }
