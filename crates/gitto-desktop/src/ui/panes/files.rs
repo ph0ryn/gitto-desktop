@@ -1,7 +1,7 @@
 //! The File Tree pane.
 
 use gitto_core::ChangeStatus;
-use rune::{Color, El, ScrollSpec, col, el, icon, row, text};
+use rune::{Color, El, ScrollSpec, col, el, row, text};
 use rune_kit::glyphs as g;
 
 use crate::app::{State, TreeRow};
