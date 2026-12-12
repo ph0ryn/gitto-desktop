@@ -126,15 +126,15 @@ fn overlay_surfaces_share_one_uniform_alpha_mapping() {
                 assert_eq!(p.menu.a, 1., "Off stays fully opaque");
             } else if let Some(previous) = previous {
                 assert!(
-                    (previous - p.menu.a - 0.055).abs() < 0.001,
+                    (previous - p.menu.a - 0.09).abs() < 0.001,
                     "preset={preset:?}, dark={dark}: step {}",
                     previous - p.menu.a
                 );
             }
             if preset == Ultra {
                 assert!(
-                    (0.65..=0.85).contains(&p.menu.a),
-                    "Ultra alpha {} must stay readable over content",
+                    (p.menu.a - 0.46).abs() < 0.001,
+                    "Ultra alpha {} must match the code glass density",
                     p.menu.a
                 );
             }
@@ -159,10 +159,79 @@ fn light_ultra_glass_is_more_transparent_than_overlays() {
     assert!(light.code.a < 0.46 && light.side.a > 0.);
     assert!((dark.code.a - 0.43).abs() < 0.001);
     for p in [light, dark] {
-        assert!(p.context_menu.a > p.code.a && p.context_menu.a < 0.75);
+        // Just above the code glass, never a far denser slab.
+        assert!(p.context_menu.a > p.code.a && p.context_menu.a <= p.code.a + 0.03);
         assert_eq!(p.context_menu.a, p.menu.a);
         assert_eq!(palette(&settings, p.dark, true).context_menu.a, 1.);
     }
+}
+
+#[test]
+fn dark_overlay_fill_stays_clear_of_the_glass_it_sits_on() {
+    // Colour fields are linear-light, so luminance and straight-alpha
+    // compositing below are plain weighted sums.
+    fn luminance(rgb: [f32; 3]) -> f32 {
+        0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+    }
+    fn over(fg: Color, behind: [f32; 3]) -> [f32; 3] {
+        [
+            fg.r * fg.a + behind[0] * (1. - fg.a),
+            fg.g * fg.a + behind[1] * (1. - fg.a),
+            fg.b * fg.a + behind[2] * (1. - fg.a),
+        ]
+    }
+    fn rgb(c: Color) -> [f32; 3] {
+        [c.r, c.g, c.b]
+    }
+    let at = |amount| Settings {
+        dark_transparency: amount,
+        light_transparency: amount,
+        ..Settings::default()
+    };
+
+    // Off pins the exact fills: the Dark overlay fill is the brighter
+    // 0x2A3F5F (not the glass areas' own dark fills), shared verbatim
+    // by modal panels, toasts, diff tools and context menus; the Light
+    // fill is untouched.
+    let dark_off = palette(&at(Transparency::Off), true, false);
+    assert_eq!(dark_off.menu, Color::srgb(0x2A3F5F));
+    assert_eq!(dark_off.context_menu, Color::srgb(0x2A3F5F));
+    let light_off = palette(&at(Transparency::Off), false, false);
+    assert_eq!(light_off.menu, Color::srgb(0xF6FAFF));
+    assert_eq!(light_off.context_menu, Color::srgb(0xF6FAFF));
+    assert!(
+        luminance(rgb(dark_off.menu)) > 2.5 * luminance(rgb(dark_off.side)),
+        "Dark overlay fill must stay well clear of the side glass fill"
+    );
+    // Ink stays readable on the brighter fill at Off.
+    let on_menu =
+        |ink: Color| (luminance(rgb(ink)) + 0.05) / (luminance(rgb(dark_off.menu)) + 0.05);
+    assert!(on_menu(dark_off.text) >= 9.0, "text contrast on Dark menu");
+    assert!(
+        on_menu(dark_off.muted) >= 6.0,
+        "muted contrast on Dark menu"
+    );
+
+    // Dark Ultra over a mid-grey material: the panel composited over
+    // the scrimmed code glass is far brighter than the former
+    // 0x16243A fill and no longer falls far below its surround.
+    let dark_ultra = palette(&at(Transparency::Ultra), true, false);
+    assert_eq!(rgb(dark_ultra.menu), rgb(dark_ultra.context_menu));
+    let material = rgb(Color::srgb(0x808080));
+    let scrimmed = over(Color::BLACK.alpha(0.25), over(dark_ultra.code, material));
+    let panel = over(dark_ultra.menu, scrimmed);
+    // The pre-fix Ultra panel: former fill at the former 0.67 alpha.
+    let former = over(Color::srgb(0x16243A).alpha(0.67), scrimmed);
+    assert!(
+        luminance(panel) > 1.4 * luminance(former),
+        "Ultra panel {} must clearly clear the former fill {}",
+        luminance(panel),
+        luminance(former)
+    );
+    assert!(
+        luminance(panel) > 0.6 * luminance(scrimmed),
+        "Ultra panel must not sit far below its scrimmed surround"
+    );
 }
 
 #[test]
