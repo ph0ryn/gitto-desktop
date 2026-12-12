@@ -20,7 +20,14 @@ fn palettes_follow_the_theme_and_transparency_choice() {
     for dark in [true, false] {
         for reduced in [false, true] {
             let p = palette(&settings, dark, reduced);
-            for fill in [p.titlebar, p.side, p.changes, p.code, p.menu] {
+            for fill in [
+                p.titlebar,
+                p.side,
+                p.changes,
+                p.code,
+                p.menu,
+                p.context_menu,
+            ] {
                 assert!(fill.a > 0.0);
                 assert_eq!(fill.a == 1.0, reduced, "{fill:?}, dark={dark}");
             }
@@ -96,5 +103,41 @@ fn transparency_scales_the_material_but_not_the_ink() {
             palette(&settings_at(Transparency::Max), dark, true).code.a,
             1.
         );
+    }
+}
+
+#[test]
+fn light_ultra_and_context_menus_have_distinct_transmission() {
+    let settings = Settings {
+        light_transparency: Transparency::Ultra,
+        dark_transparency: Transparency::Ultra,
+        ..Settings::default()
+    };
+    let light = palette(&settings, false, false);
+    let dark = palette(&settings, true, false);
+    assert!(light.code.a < 0.46 && light.side.a > 0.);
+    assert!((dark.code.a - 0.43).abs() < 0.001);
+    for p in [light, dark] {
+        assert!(p.context_menu.a > p.code.a && p.context_menu.a < 0.75);
+        assert!(p.context_menu.a < p.menu.a);
+        assert_eq!(palette(&settings, p.dark, true).context_menu.a, 1.);
+    }
+}
+
+#[test]
+fn light_glass_steps_evenly_through_both_layers() {
+    use Transparency::*;
+    let mut previous = 0.;
+    for preset in [Off, Low, Mid, High, XHigh, Max, Ultra] {
+        let settings = Settings {
+            light_transparency: preset,
+            ..Settings::default()
+        };
+        let p = palette(&settings, false, false);
+        let transmission = (1. - p.titlebar.a) * (1. - p.code.a);
+        if preset != Off {
+            assert!((transmission - previous - 0.05).abs() < 0.002);
+        }
+        previous = transmission;
     }
 }

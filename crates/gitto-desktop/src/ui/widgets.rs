@@ -40,8 +40,8 @@ pub(super) fn context_menu(root: El, p: &Palette, menu: rune_kit::Menu) -> El {
     kit.ty.ui_compact = TextStyle::new(13., 500.);
     let mut layer = Vec::new();
     menu.padding(6.)
-        .surface_fill(p.menu)
-        .backdrop_blur(if p.menu.a < 1. { 18. } else { 0. })
+        .surface_fill(p.context_menu)
+        .backdrop_blur(if p.context_menu.a < 1. { 18. } else { 0. })
         .inner_border(1.)
         .border_color(p.border)
         .build_overlay(&kit, &mut layer);

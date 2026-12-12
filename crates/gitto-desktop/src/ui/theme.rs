@@ -34,6 +34,7 @@ pub struct Palette {
     pub header: Color,
     pub code: Color,
     pub menu: Color,
+    pub context_menu: Color,
 }
 
 pub(super) fn palette(
@@ -47,8 +48,19 @@ pub(super) fn palette(
     } else {
         settings.light_transparency
     };
+    let level = if reduced_transparency {
+        0.
+    } else {
+        preset as usize as f32
+    };
+    // Context menus sit directly over other content, so keep the tint
+    // stronger than the workspace and vary it in single-layer steps.
+    let menu_alpha = 1. - level * 0.055;
     let strength = match preset {
         _ if reduced_transparency => 0.,
+        // Both the shell and reading pane transmit the same fraction.
+        // Their product increases by five percentage points per step.
+        _ if !dark => (level * 0.05).sqrt(),
         Transparency::Off => 0.,
         Transparency::Low => 0.4,
         Transparency::Mid => 0.65,
@@ -82,6 +94,7 @@ pub(super) fn palette(
             header: Color::WHITE.alpha(0.045),
             code: area(0x0C1527, 0.50),
             menu: area(0x16243A, 0.12),
+            context_menu: Color::srgb(0x16243A).alpha(menu_alpha),
         }
     } else {
         Palette {
@@ -99,12 +112,13 @@ pub(super) fn palette(
             addition: Color::srgb(0x086849),
             deletion: Color::srgb(0xAF2645),
             selection: Color::srgb(0x218AF0).alpha(0.18),
-            titlebar: area(0xDFECFA, 0.40),
-            side: area(0xF7FBFF, 0.68),
-            changes: area(0xF4FAFF, 0.55),
+            titlebar: area(0xDFECFA, 1.0),
+            side: area(0xF7FBFF, 1.70),
+            changes: area(0xF4FAFF, 1.375),
             header: Color::srgb(0x477AB2).alpha(0.055),
-            code: area(0xFFFFFF, 0.40),
-            menu: area(0xF6FAFF, 0.11),
+            code: area(0xFFFFFF, 1.0),
+            menu: area(0xF6FAFF, 0.275),
+            context_menu: Color::srgb(0xF6FAFF).alpha(menu_alpha),
         }
     }
 }
