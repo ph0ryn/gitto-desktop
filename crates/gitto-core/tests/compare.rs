@@ -352,6 +352,9 @@ fn compare_can_mix_the_worktree_index_and_commits() {
         Some("untracked.txt".to_owned())
     );
     assert_eq!(untracked.additions, 1);
+    // A Compare row, so no check column — unlike the Working Tree view,
+    // where an untracked row draws the empty check (`docs/spec.md:67`).
+    assert_eq!(untracked.stage_check, None);
     // `git diff` does not include untracked files, so compare the tracked part.
     assert_eq!(
         (

@@ -275,6 +275,7 @@ fn change_row(
         .child(stats(state, p, change.additions, change.deletions));
     if let Some(staged) = change.stage_check {
         let mut check = row()
+            .key(format!("change-stage-check-{index}"))
             .size(13., 13.)
             .radius(3.)
             .center()

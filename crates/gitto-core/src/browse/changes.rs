@@ -33,7 +33,9 @@ pub enum ChangeRow {
     Staged,
     /// Index to disk; shown without a check mark (`docs/spec.md:43`).
     Unstaged,
-    /// No check mark: untracked, conflicted, commit and Compare changes.
+    /// Not split into staged and unstaged rows: conflicted, commit and
+    /// Compare changes, and untracked files (whose empty check the pane
+    /// still draws; see `stage_check`).
     Single,
 }
 
@@ -47,7 +49,8 @@ pub struct FileChange {
     pub additions: u32,
     pub deletions: u32,
     pub is_binary: bool,
-    /// `Some(true)` staged, `Some(false)` unstaged, `None` no check column.
+    /// `Some(true)` staged, `Some(false)` unstaged or untracked (not in
+    /// the index), `None` no check column.
     pub stage_check: Option<bool>,
     pub old_mode: Option<FileMode>,
     pub new_mode: Option<FileMode>,
@@ -200,7 +203,7 @@ impl Repository {
             additions,
             deletions: 0,
             is_binary,
-            stage_check: None,
+            stage_check: Some(false),
             old_mode: None,
             new_mode: Some(side.mode),
         })

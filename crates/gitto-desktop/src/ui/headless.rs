@@ -1514,6 +1514,142 @@ fn tree_rows_carry_each_files_change_status() {
 }
 
 #[test]
+fn untracked_changes_row_draws_the_empty_stage_check() {
+    // One staged, one unstaged and one untracked row: all three carry the
+    // 13x13 check in the same column at the row's right end. A conflicted
+    // row carries no check at all.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("unstaged.txt"), "one\n").unwrap();
+    git(root, &["init", "-q"]);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "first"]);
+    std::fs::write(root.join("staged.txt"), "staged\n").unwrap();
+    git(root, &["add", "staged.txt"]);
+    std::fs::write(root.join("unstaged.txt"), "one\ntwo\n").unwrap();
+    std::fs::write(root.join("untracked.txt"), "new\n").unwrap();
+    let loaded = crate::load::load_view(
+        1,
+        root.to_path_buf(),
+        ViewRequest::WorkingTree,
+        None,
+        crate::load::ReadContext::default(),
+    )
+    .unwrap();
+    let index_of = |name: &str, row: gitto_core::ChangeRow| {
+        loaded
+            .changes
+            .changes
+            .iter()
+            .position(|change| {
+                change.row == row
+                    && change.new_path.as_ref().map(|p| p.display()).as_deref() == Some(name)
+            })
+            .unwrap_or_else(|| panic!("no {row:?} row for {name}"))
+    };
+    let staged = index_of("staged.txt", gitto_core::ChangeRow::Staged);
+    let unstaged = index_of("unstaged.txt", gitto_core::ChangeRow::Unstaged);
+    let untracked = index_of("untracked.txt", gitto_core::ChangeRow::Single);
+    let mut state = State::new(Prefs::memory(), Arc::new(Shared::default()), None);
+    let id = state.tabs.open(
+        1,
+        root.to_path_buf(),
+        "repo".into(),
+        ViewPoint::diff(ViewRequest::WorkingTree),
+    );
+    state.views.insert(id, crate::app::TabData::loaded(loaded));
+    state.window_width = 1200.0;
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200.0, 800.0),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.0);
+    let check = |rt: &Runtime<State>, index: usize| {
+        rt.presented(&format!("change-stage-check-{index}"))
+            .unwrap_or_else(|| panic!("change {index} draws its stage check"))
+            .0
+    };
+    let staged_rect = check(&rt, staged);
+    let unstaged_rect = check(&rt, unstaged);
+    let untracked_rect = check(&rt, untracked);
+    for rect in [staged_rect, unstaged_rect, untracked_rect] {
+        assert!((rect[2] - 13.0).abs() < 0.5, "check width {rect:?}");
+        assert!((rect[3] - 13.0).abs() < 0.5, "check height {rect:?}");
+        assert!(
+            (rect[0] - untracked_rect[0]).abs() < 0.5,
+            "checks share one column: {rect:?} vs {untracked_rect:?}"
+        );
+    }
+
+    // A conflicted row keeps no check column.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("f.txt"), "base\n").unwrap();
+    git(root, &["init", "-q"]);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    git(root, &["checkout", "-q", "-b", "other"]);
+    std::fs::write(root.join("f.txt"), "theirs\n").unwrap();
+    git(root, &["commit", "-qam", "theirs"]);
+    git(root, &["checkout", "-q", "-"]);
+    std::fs::write(root.join("f.txt"), "ours\n").unwrap();
+    git(root, &["commit", "-qam", "ours"]);
+    let merged = std::process::Command::new("git")
+        .args(["merge", "other"])
+        .current_dir(root)
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .status()
+        .expect("run git");
+    assert!(!merged.success(), "merge should conflict");
+    let loaded = crate::load::load_view(
+        1,
+        root.to_path_buf(),
+        ViewRequest::WorkingTree,
+        None,
+        crate::load::ReadContext::default(),
+    )
+    .unwrap();
+    let conflicted = loaded
+        .changes
+        .changes
+        .iter()
+        .position(|change| change.status == gitto_core::ChangeStatus::Conflicted)
+        .expect("conflicted row");
+    let mut state = State::new(Prefs::memory(), Arc::new(Shared::default()), None);
+    let id = state.tabs.open(
+        1,
+        root.to_path_buf(),
+        "repo".into(),
+        ViewPoint::diff(ViewRequest::WorkingTree),
+    );
+    state.views.insert(id, crate::app::TabData::loaded(loaded));
+    state.window_width = 1200.0;
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200.0, 800.0),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.0);
+    assert!(
+        rt.presented(&format!("change-stage-check-{conflicted}"))
+            .is_none(),
+        "a conflicted row draws no stage check"
+    );
+}
+
+#[test]
 fn the_footer_shows_the_displayed_files_size() {
     // The harness exposes element boxes, not glyphs, so the size text itself
     // is pinned through `active_file_size` (the value the footer formats)

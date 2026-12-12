@@ -147,8 +147,23 @@ fn staged_and_unstaged_views_only_show_their_own_rows() {
         .unwrap();
     assert_eq!(untracked.changes.len(), 1);
     assert_eq!(untracked.changes[0].status, ChangeStatus::Untracked);
-    assert_eq!(untracked.changes[0].stage_check, None);
+    // Not in the index, so the row draws the same empty check as an
+    // unstaged row. The row itself stays `Single`: its comparison is
+    // empty-to-disk, not index-to-disk.
+    assert_eq!(untracked.changes[0].row, ChangeRow::Single);
+    assert_eq!(untracked.changes[0].stage_check, Some(false));
     assert_eq!(untracked.changes[0].additions, 1);
+
+    // The Working Tree view draws the untracked row in the same column.
+    let working = repository
+        .changes(
+            &repository.open_working_tree().unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
+    let untracked = change(&working, "untracked.txt", ChangeRow::Single);
+    assert_eq!(untracked.status, ChangeStatus::Untracked);
+    assert_eq!(untracked.stage_check, Some(false));
 }
 
 #[test]
