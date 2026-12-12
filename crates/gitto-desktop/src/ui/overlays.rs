@@ -275,8 +275,8 @@ fn revisions_panel(state: &State, p: &Palette, picker: &crate::app::RevisionPick
         .w_full()
         .max_h(232.)
         .scroll(ScrollSpec::default());
-    let mut choices = picker.matches().peekable();
-    if choices.peek().is_none() {
+    let choices: Vec<_> = picker.matches().cloned().collect();
+    if choices.is_empty() {
         let hint = if picker.hash_len.is_none() {
             "Loading…"
         } else if picker.hash_len == Some(picker.query.text.len())
@@ -287,40 +287,29 @@ fn revisions_panel(state: &State, p: &Palette, picker: &crate::app::RevisionPick
             "No matching branches or tags"
         };
         list = list.child(text(hint).font(small(state)).color(p.muted));
-    }
-    for (end, current) in choices.cloned() {
-        let name = crate::app::endpoint_label(&end);
-        let kind = if current {
-            "Working Tree"
-        } else if matches!(end, gitto_core::Endpoint::Branch(_)) {
-            "Branch"
-        } else {
-            "Tag"
-        };
+    } else {
+        let choices = std::rc::Rc::new(choices);
+        let keys = choices.clone();
+        let colors = *p;
         list = list.child(
-            row()
-                .key(format!("revision-{kind}-{name}"))
+            col()
+                .key("revision-rows")
                 .w_full()
-                .h(32.)
-                .gap(8.)
-                .px(8.)
-                .center_y()
-                .radius(10.)
-                .cursor(rune::Cursor::Pointer)
-                .hover(p.selection)
-                .focusable(true)
-                .role("button")
-                .label(format!("{kind} {name}"))
-                .on_press(move |s: &mut State| s.choose_revision(end.clone(), current))
-                .child(
-                    text(name)
-                        .font(strong(state))
-                        .color(p.text)
-                        .grow(1.)
-                        .min_w(0.)
-                        .truncate(),
-                )
-                .child(text(kind).font(small(state)).color(p.muted)),
+                .growth(rune::GrowthSpec::default())
+                .virtual_rows(
+                    choices.len(),
+                    REVISION_ROW,
+                    move |_: &State, i| {
+                        let (end, current) = &keys[i];
+                        format!(
+                            "revision-{}-{}",
+                            revision_kind(end, *current),
+                            crate::app::endpoint_label(end)
+                        )
+                        .into()
+                    },
+                    move |state: &State, i| revision_row(state, &colors, choices[i].clone()),
+                ),
         );
     }
     col()
@@ -330,6 +319,45 @@ fn revisions_panel(state: &State, p: &Palette, picker: &crate::app::RevisionPick
         .child(filters)
         .child(list)
         .child(close_footer("revision-close", p))
+}
+
+const REVISION_ROW: f32 = 32.;
+
+fn revision_row(state: &State, p: &Palette, (end, current): (gitto_core::Endpoint, bool)) -> El {
+    let kind = revision_kind(&end, current);
+    let name = crate::app::endpoint_label(&end);
+    row()
+        .w_full()
+        .h(REVISION_ROW)
+        .gap(8.)
+        .px(8.)
+        .center_y()
+        .radius(10.)
+        .cursor(rune::Cursor::Pointer)
+        .hover(p.selection)
+        .focusable(true)
+        .role("button")
+        .label(format!("{kind} {name}"))
+        .on_press(move |s: &mut State| s.choose_revision(end.clone(), current))
+        .child(
+            text(name)
+                .font(strong(state))
+                .color(p.text)
+                .grow(1.)
+                .min_w(0.)
+                .truncate(),
+        )
+        .child(text(kind).font(small(state)).color(p.muted))
+}
+
+fn revision_kind(end: &gitto_core::Endpoint, current: bool) -> &'static str {
+    if current {
+        "Working Tree"
+    } else if matches!(end, gitto_core::Endpoint::Branch(_)) {
+        "Branch"
+    } else {
+        "Tag"
+    }
 }
 
 /// Compare: a side for each end, a swap button between them, the mode below

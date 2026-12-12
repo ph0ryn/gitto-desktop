@@ -138,6 +138,8 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
         .active()
         .and_then(|id| state.views.get(&id))
         .is_some_and(|data| data.history_loading);
+    let filtered = std::rc::Rc::new(filtered);
+    let rows_for_key = filtered.clone();
     let filtered_len = filtered.len();
     let row_count = filtered_len + usize::from(has_more);
     let mut list = col()
@@ -156,7 +158,7 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
                 COMMIT_ROW,
                 move |_: &State, i| {
                     if i < filtered_len {
-                        format!("commit-row-{i}").into()
+                        format!("commit-row-{}", rows_for_key[i].oid).into()
                     } else {
                         "commit-load-more".into()
                     }
@@ -218,7 +220,6 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
                             Color::TRANSPARENT
                         });
                     let mut item = row()
-                        .key(format!("commit-{i}"))
                         .w_full()
                         .h(COMMIT_ROW)
                         .px(9.)

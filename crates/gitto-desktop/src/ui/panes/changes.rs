@@ -3,11 +3,36 @@
 use rune::{El, ScrollSpec, col, el, icon, row, text};
 use rune_kit::glyphs as g;
 
-use crate::app::State;
+use crate::app::{ChangeItem, State};
 use crate::settings::CHANGES_WIDTH;
 
 use super::super::theme::{Palette, TREE_INDENT, TREE_ROW, badge_font, small, strong, ui_font};
 use super::super::widgets::{file_symbol, folder_symbol, pane_header};
+
+// Keep the same row mounted when folding a preceding folder. The same
+// path can appear in both the index and the working tree.
+fn change_key(state: &State, item: &ChangeItem) -> String {
+    match item {
+        ChangeItem::Group { label, .. } => format!("group-{label}"),
+        ChangeItem::Folder {
+            key: (_, group, path),
+            ..
+        } => format!("folder-{group}-{}", path.as_bytes().escape_ascii()),
+        ChangeItem::Change { index, .. } => {
+            let file = &state
+                .active_view()
+                .expect("changes require a view")
+                .changes
+                .changes[*index];
+            let path = file
+                .new_path
+                .as_ref()
+                .or(file.old_path.as_ref())
+                .expect("a change has a source or destination");
+            format!("change-{:?}-{}", file.row, path.as_bytes().escape_ascii())
+        }
+    }
+}
 
 pub(in crate::ui) fn changes_pane(state: &State, p: &Palette) -> El {
     let mut pane = col()
@@ -32,7 +57,7 @@ pub(in crate::ui) fn changes_pane(state: &State, p: &Palette) -> El {
     if count > 0
         && changes
             .iter()
-            .filter(|r| matches!(r, crate::app::ChangeItem::Group { .. }))
+            .filter(|r| matches!(r, ChangeItem::Group { .. }))
             .count()
             > 1
     {
@@ -56,7 +81,8 @@ pub(in crate::ui) fn changes_pane(state: &State, p: &Palette) -> El {
                 .child(text("No changes").font(ui_font(state)).color(p.muted)),
         );
     } else {
-        let count = changes.len();
+        let changes = std::rc::Rc::new(changes);
+        let rows_for_key = changes.clone();
         let palette = *p;
         list = list.child(
             col()
@@ -64,16 +90,16 @@ pub(in crate::ui) fn changes_pane(state: &State, p: &Palette) -> El {
                 .w_full()
                 .growth(rune::GrowthSpec::default())
                 .virtual_rows(
-                    count,
+                    changes.len(),
                     TREE_ROW,
-                    |_: &State, i| format!("change-row-{i}").into(),
+                    move |state: &State, i| change_key(state, &rows_for_key[i]).into(),
                     move |state: &State, i| match changes.get(i) {
-                        Some(crate::app::ChangeItem::Group {
+                        Some(ChangeItem::Group {
                             label,
                             additions,
                             deletions,
                         }) => group_row(state, &palette, label, *additions, *deletions),
-                        Some(crate::app::ChangeItem::Folder {
+                        Some(ChangeItem::Folder {
                             key,
                             folded,
                             unread,
@@ -81,7 +107,6 @@ pub(in crate::ui) fn changes_pane(state: &State, p: &Palette) -> El {
                         }) => {
                             let key = key.clone();
                             let mut item = row()
-                                .key(format!("folder-{}-{}", key.1, key.2))
                                 .w_full()
                                 .h(TREE_ROW)
                                 .pl(9. + *depth as f32 * TREE_INDENT)
@@ -121,7 +146,7 @@ pub(in crate::ui) fn changes_pane(state: &State, p: &Palette) -> El {
                                     }
                                 })
                         }
-                        Some(crate::app::ChangeItem::Change { index, depth }) => state
+                        Some(ChangeItem::Change { index, depth }) => state
                             .active_view()
                             .and_then(|v| v.changes.changes.get(*index))
                             .map(|change| change_row(state, &palette, *index, *depth, change))
@@ -189,7 +214,6 @@ fn change_row(
         .map(|path| path.name_display())
         .unwrap_or_default();
     let mut item = row()
-        .key(format!("change-{index}"))
         .w_full()
         .h(TREE_ROW)
         .px(8.0)

@@ -143,12 +143,6 @@ fn selecting_a_nested_change_reveals_it_in_the_file_tree() {
         crate::load::ReadContext::default(),
     )
     .unwrap();
-    let index = data
-        .changes
-        .changes
-        .iter()
-        .position(|c| c.new_path.as_ref().unwrap().display() == "src/ui/list.rs")
-        .unwrap();
     state.views.get_mut(&id).unwrap().view = Some(data);
     let mut rt = Runtime::new(
         state,
@@ -161,15 +155,7 @@ fn selecting_a_nested_change_reveals_it_in_the_file_tree() {
     );
     rt.frame(0.);
     assert_eq!(rt.state.tree_rows()[0].name, "src");
-    let row = rt
-        .state
-        .change_items()
-        .iter()
-        .position(
-            |item| matches!(item, crate::app::ChangeItem::Change { index: i, .. } if *i == index),
-        )
-        .unwrap();
-    let (x, y) = rt.find(&format!("change-row-{row}")).unwrap();
+    let (x, y) = rt.find("change-Single-src/ui/list.rs").unwrap();
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.02);
@@ -184,7 +170,7 @@ fn selecting_a_nested_change_reveals_it_in_the_file_tree() {
         rt.state.tabs.active_tab().unwrap().point().mode,
         SourceMode::File
     );
-    let (x, y) = rt.find(&format!("change-row-{row}")).unwrap();
+    let (x, y) = rt.find("change-Single-src/ui/list.rs").unwrap();
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.06);
@@ -544,9 +530,8 @@ fn secondary_click_on_a_commit_row_copies_its_full_sha() {
         rt.frame(1. / 60.);
     }
     assert!(rt.find("commits-pane").is_some(), "the Commits pane draws");
-    // The virtual-row wrapper is keyed `commit-row-0` (the row element's
-    // own `commit-0` key sits inside it); its centre lands on the row.
-    assert!(rt.find("commit-row-0").is_some(), "the commit row draws");
+    let key = format!("commit-row-{expected}");
+    assert!(rt.find(&key).is_some(), "the commit row draws");
 
     // The Working Tree pseudo-row has no hash: right-clicking it opens no
     // menu.
@@ -565,7 +550,7 @@ fn secondary_click_on_a_commit_row_copies_its_full_sha() {
     // A commit row: the right-click opens the menu without selecting the
     // commit (still on Working Tree), and choosing Copy SHA copies the
     // full OID and closes the menu.
-    let (x, y) = rt.find("commit-row-0").expect("the commit row");
+    let (x, y) = rt.find(&key).expect("the commit row");
     rt.secondary_down(x, y);
     rt.secondary_up(x, y);
     for _ in 0..20 {
@@ -581,13 +566,13 @@ fn secondary_click_on_a_commit_row_copies_its_full_sha() {
     assert!(rt.state.commit_context.is_some(), "the menu opened");
     // The target commit row keeps its hover highlight while the menu is
     // open, including after the pointer moves onto the menu.
-    assert_wash_covers(&rt, "commit-context-target", "commit-row-0");
+    assert_wash_covers(&rt, "commit-context-target", &key);
     let (mx, my) = rt.find("commit-copy-sha").expect("Copy SHA item");
     rt.pointer_move(mx, my);
     for _ in 0..20 {
         rt.frame(1.0 / 60.0);
     }
-    assert_wash_covers(&rt, "commit-context-target", "commit-row-0");
+    assert_wash_covers(&rt, "commit-context-target", &key);
     let (x, y) = rt.find("commit-copy-sha").expect("Copy SHA item");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -623,6 +608,7 @@ fn secondary_click_on_a_commit_row_copies_its_full_sha() {
 #[test]
 fn load_more_button_sits_below_the_last_row_and_hides_on_the_last_page() {
     let (mut state, id, dir) = loaded_state(false, false);
+    git(dir.path(), &["commit", "--allow-empty", "-qm", "second"]);
     let page = gitto_core::Repository::discover(dir.path())
         .unwrap()
         .history(
@@ -631,6 +617,8 @@ fn load_more_button_sits_below_the_last_row_and_hides_on_the_last_page() {
         )
         .unwrap();
     let commit = page.commits[0].clone();
+    let key = format!("commit-row-{}", commit.id.to_hex());
+    let appended = format!("commit-row-{}", page.commits[1].id.to_hex());
     // One row loaded of a two-commit total, with a next page pending.
     state.history.insert(
         id,
@@ -654,7 +642,7 @@ fn load_more_button_sits_below_the_last_row_and_hides_on_the_last_page() {
     for _ in 0..20 {
         rt.frame(1. / 60.);
     }
-    let (_, row_y) = rt.find("commit-row-0").expect("the loaded commit row");
+    let (_, row_y) = rt.find(&key).expect("the loaded commit row");
     let (_, button_y) = rt
         .find("commit-load-more")
         .expect("the load-more button below the last row");
@@ -678,7 +666,7 @@ fn load_more_button_sits_below_the_last_row_and_hides_on_the_last_page() {
     state.history.insert(
         id,
         gitto_core::HistoryPage {
-            commits: vec![commit.clone(), commit],
+            commits: page.commits,
             next_offset: None,
             total: 2,
         },
@@ -696,7 +684,7 @@ fn load_more_button_sits_below_the_last_row_and_hides_on_the_last_page() {
     for _ in 0..20 {
         rt.frame(1. / 60.);
     }
-    assert!(rt.find("commit-row-1").is_some(), "the appended row draws");
+    assert!(rt.find(&appended).is_some(), "the appended row draws");
     assert!(
         rt.find("commit-load-more").is_none(),
         "no button on the last page"
@@ -2461,6 +2449,8 @@ fn opening_a_commit_rows_context_menu_does_not_remount_its_content() {
             &gitto_core::ReadOptions::default(),
         )
         .unwrap();
+    let key = format!("commit-row-{}", page.commits[0].id.to_hex());
+    let path = format!("/{key}/");
     state.history.insert(id, page);
     let mut rt = Runtime::new(
         state,
@@ -2475,14 +2465,14 @@ fn opening_a_commit_rows_context_menu_does_not_remount_its_content() {
     for _ in 0..20 {
         rt.frame(1. / 60.);
     }
-    let before = text_snapshots(&rt, "/commit-row-0/", "first");
+    let before = text_snapshots(&rt, &path, "first");
     assert_eq!(before.len(), 1, "the commit summary draws once: {before:?}");
-    let (x, y) = rt.find("commit-row-0").expect("commit row");
+    let (x, y) = rt.find(&key).expect("commit row");
     rt.secondary_down(x, y);
     rt.secondary_up(x, y);
     rt.frame(1.0 / 60.0);
-    assert_content_settled(&rt, "/commit-row-0/", "first", &before);
-    assert_wash_covers(&rt, "commit-context-target", "commit-row-0");
+    assert_content_settled(&rt, &path, "first", &before);
+    assert_wash_covers(&rt, "commit-context-target", &key);
     assert!(wash_alpha(&rt, "commit-context-target") > 0., "wash paints");
     rt.pointer_down(8.0, 792.0);
     rt.pointer_up(8.0, 792.0);
@@ -3635,4 +3625,37 @@ fn theme_options_support_arrow_navigation() {
     });
     rt.frame(0.02);
     assert_eq!(rt.state.settings.theme, ThemeChoice::Dark);
+}
+
+#[test]
+fn revision_picker_mounts_distant_choices_only_after_scrolling() {
+    let (mut state, _, _dir) = loaded_state(false, false);
+    state.open_revisions();
+    let Overlay::Revisions(picker) = &mut state.overlay else {
+        unreachable!()
+    };
+    picker.choices = (0..500)
+        .map(|i| (gitto_core::Endpoint::Branch(format!("topic-{i}")), false))
+        .collect();
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200., 800.),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    for _ in 0..20 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.find("revision-Branch-topic-0").is_some());
+    assert!(rt.find("revision-Branch-topic-499").is_none());
+    let (x, y) = rt.find("revision-list").unwrap();
+    rt.wheel(x, y, -20000.);
+    for _ in 0..60 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.find("revision-Branch-topic-499").is_some());
 }
