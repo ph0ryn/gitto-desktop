@@ -181,6 +181,8 @@ pub(super) fn wide_button(
         .px(8.0)
         .center_y()
         .radius(6.0)
+        .fill(p.code.alpha(0.5))
+        .border(1.0, p.border)
         .focusable(true)
         .role("button")
         .label(label.to_owned())

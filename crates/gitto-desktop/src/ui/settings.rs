@@ -5,8 +5,8 @@ use rune::{Color, El, ScrollSpec, col, row, text};
 use crate::app::State;
 use crate::settings::{CodeColors, DiffLayout, TabPlacement, ThemeChoice};
 
-use super::theme::{Palette, small, ui_font};
-use super::widgets::wide_button;
+use super::theme::{Palette, small, strong, ui_font};
+use super::widgets::{action_button, wide_button};
 
 pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
     let categories = [
@@ -17,14 +17,25 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
         "Repositories",
         "Shortcuts",
     ];
-    let mut left = col().key("settings-categories").w(160.0).gap(2.0);
+    // The rail is its own navigation region: a filled, bordered column so its
+    // entries never read as headings. Unselected entries stay muted and only
+    // take the selection fill on hover; the selected one is filled and bold.
+    let mut left = col()
+        .key("settings-categories")
+        .w(168.0)
+        .h_full()
+        .gap(2.0)
+        .padding(6.0)
+        .radius(8.0)
+        .fill(p.muted.alpha(0.06))
+        .border(1.0, p.border);
     for (index, category) in categories.iter().enumerate() {
         let selected = state.settings_category == index;
         let mut item = row()
             .key(format!("settings-category-{index}"))
             .w_full()
-            .h(30.0)
-            .px(8.0)
+            .h(32.0)
+            .px(10.0)
             .center_y()
             .radius(6.0)
             .fill(if selected {
@@ -32,14 +43,20 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
             } else {
                 Color::TRANSPARENT
             })
+            .hover_fill(p.selection)
             .focusable(true)
             .role("button")
+            .checked(selected)
             .label(category.to_string())
             .on_press(move |s: &mut State| s.settings_category = index);
         item = item.child(
             text((*category).to_owned())
-                .font(ui_font(state))
-                .color(p.text),
+                .font(if selected {
+                    strong(state)
+                } else {
+                    ui_font(state)
+                })
+                .color(if selected { p.text } else { p.muted }),
         );
         left = left.child(item);
     }
@@ -180,19 +197,30 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
                     .key(format!("shortcut-{}", binding.keys))
                     .w_full()
                     .h(28.0)
+                    .px(6.0)
                     .gap(8.0)
                     .center_y()
+                    .radius(6.0)
+                    .hover_fill(p.muted.alpha(0.07))
                     .child(
                         text(binding.label)
-                            .font(small(state))
+                            .font(ui_font(state))
                             .color(p.text)
                             .grow(1.0),
                     )
                     .child(
-                        text(shortcut_label(binding.keys))
-                            .font(small(state))
-                            .color(p.muted)
-                            .w(180.0),
+                        row()
+                            .h(22.0)
+                            .px(8.0)
+                            .center_y()
+                            .radius(5.0)
+                            .fill(p.muted.alpha(0.09))
+                            .border(1.0, p.border)
+                            .child(
+                                text(shortcut_label(binding.keys))
+                                    .font(small(state))
+                                    .color(p.text),
+                            ),
                     )
                     .on_press(|_: &mut State| {});
                 right = right.child(item);
@@ -220,9 +248,12 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
                     .key(format!("registration-{id}"))
                     .w_full()
                     .h(32.0)
+                    .px(6.0)
                     .gap(8.0)
                     .center_y()
-                    .child(text(name).font(ui_font(state)).color(p.text))
+                    .radius(6.0)
+                    .hover_fill(p.muted.alpha(0.07))
+                    .child(text(name).font(strong(state)).color(p.text))
                     .child(
                         text(worktree)
                             .font(small(state))
@@ -230,20 +261,20 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
                             .truncate()
                             .grow(1.0),
                     )
-                    .child(
-                        text(if pinned { "Unpin" } else { "Pin" })
-                            .font(small(state))
-                            .color(p.accent)
-                            .px(6.0)
-                            .on_press(move |s: &mut State| s.toggle_pin(id)),
-                    )
-                    .child(
-                        text("Remove")
-                            .font(small(state))
-                            .color(p.deletion)
-                            .px(6.0)
-                            .on_press(move |s: &mut State| s.unregister(id)),
-                    );
+                    .child(text_chip(
+                        state,
+                        p,
+                        if pinned { "Unpin" } else { "Pin" },
+                        p.accent,
+                        move |s: &mut State| s.toggle_pin(id),
+                    ))
+                    .child(text_chip(
+                        state,
+                        p,
+                        "Remove",
+                        p.deletion,
+                        move |s: &mut State| s.unregister(id),
+                    ));
                 item = item.on_press(move |s: &mut State| s.open_registration(id));
                 right = right.child(item);
             }
@@ -266,11 +297,11 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
         )
         .child(
             row().key("settings-footer").w_full().justify_end().child(
-                text("Close")
-                    .font(ui_font(state))
-                    .color(p.accent)
-                    .px(8.0)
-                    .on_press(|s: &mut State| s.close_overlay()),
+                action_button("settings-close", "Close", p, |s: &mut State| {
+                    s.close_overlay()
+                })
+                .fill(field_fill(p))
+                .border(1.0, p.border),
             ),
         )
 }
@@ -306,6 +337,12 @@ fn shortcut_label(keys: &str) -> String {
     }
 }
 
+/// A small bordered field surface, matching the text inputs in the other
+/// dialogs (`p.code` at half alpha behind a `p.border` frame).
+fn field_fill(p: &Palette) -> Color {
+    p.code.alpha(0.5)
+}
+
 fn settings_row(
     state: &State,
     p: &Palette,
@@ -314,25 +351,25 @@ fn settings_row(
     active: usize,
     on_change: impl Fn(&mut State, usize) + Clone + 'static,
 ) -> El {
-    let state_label = label.to_owned();
-    let mut row_el = row()
-        .key(format!("setting-{label}"))
-        .w_full()
-        .h(34.0)
-        .gap(8.0)
+    // The options sit in one bordered track right after the fixed-width
+    // label, so the control column starts at the same x on every row and
+    // each value is visibly bound to its label. Only the chosen segment is
+    // filled and bold; the rest stay muted inside the track.
+    let mut track = row()
+        .key(format!("setting-{label}-options"))
+        .h(30.0)
+        .px(3.0)
+        .gap(2.0)
         .center_y()
-        .child(
-            text(state_label)
-                .font(ui_font(state))
-                .color(p.text)
-                .w(160.0),
-        );
+        .radius(7.0)
+        .fill(field_fill(p))
+        .border(1.0, p.border);
     for (index, option) in options.iter().enumerate() {
         let selected = index == active;
         let on_change = on_change.clone();
         let mut option_el = row()
             .key(format!("setting-{label}-{index}"))
-            .h(26.0)
+            .h(24.0)
             .px(9.0)
             .center_y()
             .radius(5.0)
@@ -341,6 +378,7 @@ fn settings_row(
             } else {
                 Color::TRANSPARENT
             })
+            .hover_fill(p.selection)
             .focusable(true)
             .role("button")
             .label((*option).to_owned())
@@ -350,12 +388,28 @@ fn settings_row(
             });
         option_el = option_el.child(
             text((*option).to_owned())
-                .font(small(state))
+                .font(if selected {
+                    strong(state)
+                } else {
+                    small(state)
+                })
                 .color(if selected { p.text } else { p.muted }),
         );
-        row_el = row_el.child(option_el);
+        track = track.child(option_el);
     }
-    row_el
+    row()
+        .key(format!("setting-{label}"))
+        .w_full()
+        .h(34.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            text(label.to_owned())
+                .font(ui_font(state))
+                .color(p.text)
+                .w(160.0),
+        )
+        .child(track)
 }
 
 fn toggle_row(
@@ -365,7 +419,9 @@ fn toggle_row(
     on: bool,
     on_press: impl Fn(&mut State) + 'static,
 ) -> El {
-    let mut row_el = row()
+    // Same fixed label column as `settings_row`, with the switch pill in the
+    // shared control column instead of drifting to the pane's far edge.
+    row()
         .key(format!("toggle-{label}"))
         .w_full()
         .h(34.0)
@@ -380,14 +436,72 @@ fn toggle_row(
             text(label.to_owned())
                 .font(ui_font(state))
                 .color(p.text)
-                .grow(1.0),
-        );
-    row_el = row_el.child(
-        text(if on { "On" } else { "Off" })
-            .font(small(state))
-            .color(if on { p.accent } else { p.muted }),
-    );
-    row_el
+                .w(160.0),
+        )
+        .child(
+            row()
+                .key(format!("toggle-{label}-switch"))
+                .h(24.0)
+                .min_w(52.0)
+                .px(10.0)
+                .center_y()
+                .justify_center()
+                .radius(12.0)
+                .fill(if on { p.selection } else { field_fill(p) })
+                .border(1.0, p.border)
+                .child(
+                    text(if on { "On" } else { "Off" })
+                        .font(if on { strong(state) } else { small(state) })
+                        .color(if on { p.text } else { p.muted }),
+                ),
+        )
+}
+
+/// A text action inside a bordered chip (Pin / Remove in Repositories).
+fn text_chip(
+    state: &State,
+    p: &Palette,
+    label: &str,
+    color: Color,
+    on_press: impl Fn(&mut State) + 'static,
+) -> El {
+    row()
+        .h(24.0)
+        .px(8.0)
+        .center_y()
+        .radius(5.0)
+        .fill(field_fill(p))
+        .border(1.0, p.border)
+        .hover_fill(p.selection)
+        .focusable(true)
+        .role("button")
+        .label(label.to_owned())
+        .on_press(on_press)
+        .child(text(label.to_owned()).font(small(state)).color(color))
+}
+
+/// A boxed −/+ stepper button for `number_row`.
+fn step_button(
+    state: &State,
+    p: &Palette,
+    key: String,
+    label: String,
+    glyph: &str,
+    on_press: impl Fn(&mut State) + 'static,
+) -> El {
+    row()
+        .key(key)
+        .size(26.0, 26.0)
+        .center()
+        .radius(6.0)
+        .fill(field_fill(p))
+        .border(1.0, p.border)
+        .hover_fill(p.selection)
+        .focusable(true)
+        .role("button")
+        .label(label)
+        .on_press(on_press)
+        .child(text(glyph.to_owned()).font(ui_font(state)).color(p.text))
 }
 
 fn number_row(
@@ -413,24 +527,31 @@ fn number_row(
                 .color(p.text)
                 .w(160.0),
         )
+        .child(step_button(
+            state,
+            p,
+            format!("number-{label}-decrease"),
+            format!("Decrease {label}"),
+            "−",
+            move |s: &mut State| minus(s, -step),
+        ))
         .child(
-            text("−")
-                .font(ui_font(state))
-                .color(p.accent)
-                .px(8.0)
-                .on_press(move |s: &mut State| minus(s, -step)),
+            row()
+                .key(format!("number-{label}-value"))
+                .min_w(44.0)
+                .h(26.0)
+                .center()
+                .radius(6.0)
+                .fill(field_fill(p))
+                .border(1.0, p.border)
+                .child(text(format!("{value:.1}")).font(small(state)).color(p.text)),
         )
-        .child(
-            text(format!("{value:.1}"))
-                .font(small(state))
-                .color(p.text)
-                .w(40.0),
-        )
-        .child(
-            text("+")
-                .font(ui_font(state))
-                .color(p.accent)
-                .px(8.0)
-                .on_press(move |s: &mut State| plus(s, step)),
-        )
+        .child(step_button(
+            state,
+            p,
+            format!("number-{label}-increase"),
+            format!("Increase {label}"),
+            "+",
+            move |s: &mut State| plus(s, step),
+        ))
 }
