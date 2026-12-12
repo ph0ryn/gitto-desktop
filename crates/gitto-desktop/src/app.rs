@@ -306,7 +306,9 @@ pub fn shortcut_bindings() -> Vec<ShortcutBinding> {
             "Search the browsed version",
         ),
         (Shortcut::Back, "mod+bracketleft", "Back"),
+        (Shortcut::Back, "mod+left", "Back"),
         (Shortcut::Forward, "mod+bracketright", "Forward"),
+        (Shortcut::Forward, "mod+right", "Forward"),
         (Shortcut::NextChange, "mod+down", "Next change"),
         (Shortcut::PreviousChange, "mod+up", "Previous change"),
         (Shortcut::ToggleDiff, "mod+d", "Switch Diff and File"),
@@ -4723,6 +4725,33 @@ mod tests {
             mods: Mods::NONE,
         };
         assert_eq!(state.shortcut_for(&event), None, "typing stays typing");
+        for (key, want) in [
+            (Key::Text("[".into()), Shortcut::Back),
+            (Key::Text("]".into()), Shortcut::Forward),
+            (Key::Left, Shortcut::Back),
+            (Key::Right, Shortcut::Forward),
+        ] {
+            let event = KeyEvent { key, mods: primary };
+            assert_eq!(state.shortcut_for(&event), Some(want));
+        }
+        let event = KeyEvent {
+            key: Key::Left,
+            mods: Mods::NONE,
+        };
+        assert_eq!(
+            state.shortcut_for(&event),
+            None,
+            "plain arrows stay caret keys"
+        );
+        let event = KeyEvent {
+            key: Key::Right,
+            mods: Mods::NONE,
+        };
+        assert_eq!(
+            state.shortcut_for(&event),
+            None,
+            "plain arrows stay caret keys"
+        );
     }
 
     #[test]

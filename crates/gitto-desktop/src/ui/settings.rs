@@ -324,6 +324,8 @@ fn shortcut_label(keys: &str) -> String {
             .replace("comma", ",")
             .replace("down", "↓")
             .replace("up", "↑")
+            .replace("left", "←")
+            .replace("right", "→")
             .replace("escape", "Esc")
             .replace('+', "")
     } else {
@@ -333,6 +335,8 @@ fn shortcut_label(keys: &str) -> String {
             .replace("comma", ",")
             .replace("down", "↓")
             .replace("up", "↑")
+            .replace("left", "←")
+            .replace("right", "→")
             .replace("escape", "Esc")
     }
 }
