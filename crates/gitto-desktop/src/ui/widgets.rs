@@ -88,6 +88,12 @@ where
         .key(key.to_owned())
         .label(label.to_owned())
         .placeholder(label.to_owned(), p.muted)
+        // Centre the glyphs inside the fixed-height field, as the find
+        // query does (`content.rs`): the toolbar's `center_y` centres the
+        // field box, but a text input draws its text at the top of the box
+        // without top padding (measured 8.25pt above centre before this,
+        // the residual being the glyph box's ascent gap).
+        .pt(7.)
         .color(p.text)
         .grow(1.0)
         .min_w(0.)

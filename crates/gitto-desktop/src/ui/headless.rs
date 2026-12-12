@@ -556,6 +556,48 @@ fn the_whole_diff_and_the_find_bar_draw() {
 }
 
 #[test]
+fn the_pane_filters_sit_centred_in_their_toolbars() {
+    let (state, _id, _dir) = loaded_state(false, false);
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200.0, 800.0),
+        Env {
+            system_dark: false,
+            scale: 2.0,
+        },
+    );
+    rt.frame(0.0);
+    for (toolbar_key, filter_key) in [
+        ("files-toolbar", "tree-filter"),
+        ("commits-toolbar", "commit-filter"),
+    ] {
+        let (toolbar, _) = rt
+            .presented(toolbar_key)
+            .unwrap_or_else(|| panic!("{toolbar_key} draws"));
+        assert!(
+            (toolbar[3] - 38.).abs() < 1.,
+            "{toolbar_key} hugs its content at SUBROW height: {toolbar:?}"
+        );
+        let (field, _) = rt.presented(filter_key).unwrap();
+        // The 7pt top padding in `filter_input` was measured for this h30
+        // field; changing the height without it would re-shift the glyphs.
+        assert!(
+            (field[3] - 30.).abs() < 1.,
+            "{filter_key} keeps the h30 field: {field:?}"
+        );
+        // The box sits centred in the toolbar. (The harness exposes element
+        // boxes, not glyphs; the glyphs' centring inside the box is covered
+        // by the screenshot check, as for the find query.)
+        let delta = (field[1] + field[3] / 2.) - (toolbar[1] + toolbar[3] / 2.);
+        assert!(
+            delta.abs() < 2.,
+            "{filter_key} is centred in its toolbar: {field:?} in {toolbar:?} (delta {delta})"
+        );
+    }
+}
+
+#[test]
 fn the_mode_button_and_floating_diff_tools_switch_the_content() {
     let (state, _id, _dir) = loaded_state(false, false);
     let mut rt = Runtime::new(
