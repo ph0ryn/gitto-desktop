@@ -87,15 +87,23 @@ pub(in crate::ui) fn content_pane(state: &State, p: &Palette) -> El {
     };
     header = header.child(crumb);
     if state.viewer_layout().0.content >= 550. {
-        header = header.child(
-            tool("find-content", "Find in content", &g::SEARCH, p).on_press(|s: &mut State| {
+        // Highlighted like the Diff button while the find bar is open
+        // (`mode_button` below): selection fill plus the checked state.
+        let find_tool = tool("find-content", "Find in content", &g::SEARCH, p)
+            .checked(state.find.open)
+            .fill(if state.find.open {
+                p.selection
+            } else {
+                Color::TRANSPARENT
+            })
+            .on_press(|s: &mut State| {
                 if s.find.open {
                     s.close_find()
                 } else {
                     s.open_find()
                 }
-            }),
-        );
+            });
+        header = header.child(find_tool);
     }
     header = header.child(mode_button).child(expand);
     pane = pane.child(header);
@@ -131,6 +139,11 @@ fn find_bar(state: &State, p: &Palette) -> El {
                 .label("Find in the open content")
                 .placeholder("Find in the open content", p.muted)
                 .color(p.text)
+                // Grow to fill the row, like the pane filter inputs; without
+                // a width or grow the input collapses and its placeholder
+                // wraps word by word over the count and controls.
+                .grow(1.)
+                .min_w(0.)
                 .h(SUBROW - 8.0)
                 .px(6.0)
                 .radius(5.0)
@@ -142,7 +155,8 @@ fn find_bar(state: &State, p: &Palette) -> El {
             text(count)
                 .key("find-count")
                 .font(small(state))
-                .color(p.muted),
+                .color(p.muted)
+                .truncate(),
         )
         .child(
             text("‹")

@@ -437,6 +437,33 @@ fn the_whole_diff_and_the_find_bar_draw() {
     rt.frame(1.0 / 60.0);
     assert!(rt.find("find-bar").is_some());
     assert!(rt.find("find-query").is_some());
+    // The query grows to fill the bar, so the count and controls keep one
+    // row instead of the placeholder crushing them into a narrow column.
+    let (bar, _) = rt.presented("find-bar").unwrap();
+    let mut right = bar[0];
+    for key in [
+        "find-query",
+        "find-count",
+        "find-prev",
+        "find-next",
+        "find-close",
+    ] {
+        let (rect, _) = rt.presented(key).unwrap();
+        assert!(
+            rect[2] > 0. && rect[0] >= right - 1.,
+            "{key} follows the previous item without overlap: {rect:?} after {right}"
+        );
+        assert!(
+            rect[1] < bar[1] + bar[3] && rect[1] + rect[3] > bar[1],
+            "{key} stays on the find-bar row: {rect:?} in {bar:?}"
+        );
+        right = rect[0] + rect[2];
+    }
+    let (query, _) = rt.presented("find-query").unwrap();
+    assert!(
+        query[2] >= 150.,
+        "the find query has a usable width: {query:?}"
+    );
 }
 
 #[test]
