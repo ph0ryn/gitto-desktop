@@ -2,10 +2,7 @@
 
 use std::path::PathBuf;
 
-use rune::{
-    Color, Cx, El, IntersectionSpec, ScrollSpec, SystemMaterial, TextStyle, col, el, icon, row,
-    text,
-};
+use rune::{Color, Cx, El, ScrollSpec, SystemMaterial, TextStyle, col, el, icon, row, text};
 use rune_kit::glyphs as g;
 use rune_kit::shell::{TabItem, TabOrientation, TabReorder, TabStrip};
 
@@ -1074,54 +1071,11 @@ fn content_pane(state: &State, p: &Palette) -> El {
     }
     header = header.child(modes).child(expand);
     pane = pane.child(header);
-    if !state.conflict_sides().is_empty() {
-        pane = pane.child(conflict_bar(state, p));
-    }
     if state.find.open {
         pane = pane.child(find_bar(state, p));
     }
     pane = pane.child(content_body(state, p, mode));
     pane
-}
-
-/// The versions of a conflicted path that can be read (`docs/spec.md:47`).
-fn conflict_bar(state: &State, p: &Palette) -> El {
-    let mut bar = row()
-        .key("conflict-bar")
-        .w_full()
-        .h(SUBROW)
-        .px(8.0)
-        .gap(6.0)
-        .center_y()
-        .fill(p.header)
-        .border_sides([0.0, 1.0, 0.0, 0.0], p.border)
-        .child(text("Conflict").font(small(state)).color(p.muted));
-    for (side, label, selected) in state.conflict_sides() {
-        bar = bar.child(
-            row()
-                .key(format!("conflict-{label}"))
-                .h(22.0)
-                .px(6.0)
-                .center_y()
-                .radius(4.0)
-                .focusable(true)
-                .role("button")
-                .label(label)
-                .checked(selected)
-                .fill(if selected {
-                    p.selection
-                } else {
-                    Color::TRANSPARENT
-                })
-                .on_press(move |s: &mut State| s.set_conflict_side(side))
-                .child(
-                    text(label.to_owned())
-                        .font(small(state))
-                        .color(if selected { p.accent } else { p.text }),
-                ),
-        );
-    }
-    bar
 }
 
 /// The in-content search, inserted under the Content header (`ui.md`: FindBar).
@@ -1226,9 +1180,6 @@ fn content_body(state: &State, p: &Palette, mode: SourceMode) -> El {
     let Some(view) = state.active_view() else {
         return empty_hint(state, p, "Loading…", "Reading the repository");
     };
-    if let Some(error) = &view.file_error {
-        return text_notice(state, p, &format!("The file could not be read: {error}"));
-    }
     if mode == SourceMode::File && view.file.is_none() {
         return empty_hint(
             state,
@@ -1291,14 +1242,11 @@ fn text_notice(state: &State, p: &Palette, message: &str) -> El {
 }
 
 fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> El {
-    let side = crate::app::file_side(
-        file,
-        state
-            .tabs
-            .active_tab()
-            .map(|tab| tab.point().side)
-            .unwrap_or_default(),
-    );
+    let side = if matches!(file.view.new.state, gitto_core::ContentState::Absent) {
+        &file.view.old
+    } else {
+        &file.view.new
+    };
     let Some(content) = crate::load::side_text(side) else {
         return text_notice(state, p, "This version is not text.");
     };
@@ -1339,32 +1287,6 @@ fn diff_panel(state: &State, p: &Palette) -> El {
     let mut panel = col().key("diff-panel").w_full().grow(1.0).min_h(0.0);
     if let Some(header) = diff_header(state, p) {
         panel = panel.child(header);
-    }
-    if let Some(view) = state.active_view()
-        && let Some((_, error)) = view.file_failures.first()
-    {
-        panel = panel.child(
-            row()
-                .key("diff-failures")
-                .w_full()
-                .px(12.0)
-                .py(4.0)
-                .fill(p.header)
-                .child(
-                    text(format!(
-                        "{} file{} could not be read: {error}",
-                        view.file_failures.len(),
-                        if view.file_failures.len() == 1 {
-                            ""
-                        } else {
-                            "s"
-                        }
-                    ))
-                    .font(small(state))
-                    .color(p.deletion)
-                    .truncate(),
-                ),
-        );
     }
     panel.child(
         rune_kit::diff::DiffView::new(
@@ -1988,55 +1910,7 @@ fn commits_pane(state: &State, p: &Palette) -> El {
                 },
             ),
     );
-    list = list.child(el().key("commits-end").w_full().h(0.0).on_intersection(
-        IntersectionSpec::new(),
-        |s: &mut State, entry, _| {
-            if entry.is_intersecting {
-                s.load_more_history();
-            }
-        },
-    ));
     pane = pane.child(list);
-    let loading = state
-        .tabs
-        .active()
-        .and_then(|id| state.tab_data(id))
-        .is_some_and(|data| data.history_loading);
-    let more = state.history_for_active().and_then(|page| page.next_offset);
-    if loading {
-        pane = pane.child(
-            row()
-                .key("commits-more-loading")
-                .w_full()
-                .h(30.0)
-                .px(12.0)
-                .center_y()
-                .child(
-                    text("Loading older commits…")
-                        .font(small(state))
-                        .color(p.muted),
-                ),
-        );
-    } else if more.is_some() {
-        pane = pane.child(
-            row()
-                .key("commits-more")
-                .w_full()
-                .h(30.0)
-                .px(12.0)
-                .center_y()
-                .focusable(true)
-                .role("button")
-                .label("Load older commits")
-                .hover_fill(p.muted.alpha(0.08))
-                .on_press(|s: &mut State| s.load_more_history())
-                .child(
-                    text("Load older commits")
-                        .font(small(state))
-                        .color(p.accent),
-                ),
-        );
-    }
     pane
 }
 
