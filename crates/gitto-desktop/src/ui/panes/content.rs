@@ -602,9 +602,10 @@ fn diff_panel(state: &State, p: &Palette) -> El {
     let style = content_scroll_bar(p);
     let strip = style.strip();
     let wrap = state.settings.wrap;
-    let gutter_w = if wrap {
-        0.0
-    } else {
+    // The annotation gutter width in both wrap modes: the horizontal bar
+    // starts after it while unwrapped, and a single file's gutter column
+    // (below) is built to it in either mode.
+    let gutter_w = {
         let diff = state.active_diff();
         let files = match diff.only() {
             Some(f) => f..f.saturating_add(1).min(diff.files().len()),
@@ -638,11 +639,35 @@ fn diff_panel(state: &State, p: &Palette) -> El {
     } else {
         diff.child(diff_bar_element(&bars, false))
     };
-    panel.child(if p.code.a == 1. {
+    let diff = if p.code.a == 1. {
         diff
     } else {
         diff.shader(diff_glass(base))
-    })
+    };
+    if single {
+        // A single file's diff is one continuous run of lines, like the file
+        // view: keep its annotation gutter column as a fixed element behind
+        // the rows (header tint over the pane, full panel height including
+        // the bottom strip), so the column continues below the last row
+        // instead of ending with the text. The glass shader turns the rows'
+        // base pixels transparent over it, context rows included; added and
+        // deleted row tints still paint over the column. The overview is
+        // exempt: its files are separate sections, each ending at its own
+        // last row, with no fixed column.
+        panel
+            .child(
+                el().key("diff-gutter-column")
+                    .absolute(0.0, 0.0)
+                    .w(gutter_w)
+                    .h_full()
+                    .fill(p.header)
+                    .inert()
+                    .a11y_hidden(),
+            )
+            .child(diff)
+    } else {
+        panel.child(diff)
+    }
 }
 
 /// Diff scroll-bar geometry, in points, matching the shared style's

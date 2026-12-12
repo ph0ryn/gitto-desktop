@@ -2805,3 +2805,80 @@ fn the_diff_strip_paints_in_the_normal_row_colour() {
         );
     }
 }
+
+#[test]
+fn a_single_file_diff_keeps_its_gutter_column_below_the_last_row() {
+    // A single selected file is one continuous run of lines, like the file
+    // view: its annotation gutter column is a fixed element behind the
+    // rows, running the panel's full height (through the bottom strip)
+    // even though the rows end above the viewport bottom. The whole-
+    // comparison overview is exempt: no fixed column there.
+    for wrap in [false, true] {
+        let (mut state, _id, _dir) = loaded_state(false, true);
+        state.settings.wrap = wrap;
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (1200.0, 800.0),
+            Env {
+                system_dark: false,
+                scale: 1.,
+            },
+        );
+        rt.frame(0.0);
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        let label = format!("wrap={wrap}");
+        let p = palette(&rt.state.settings, false, false);
+        let (root, _) = rt
+            .presented("diff-view")
+            .unwrap_or_else(|| panic!("{label}: the diff root draws"));
+        let (column, _) = rt
+            .presented("diff-gutter-column")
+            .unwrap_or_else(|| panic!("{label}: the single-file gutter column draws"));
+        let gutter_w = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.path.contains("diff-view") && e.path.ends_with("/gutter"))
+            .map(|e| e.rect[2])
+            .unwrap_or_else(|| panic!("{label}: a diff row gutter draws"));
+        assert!(
+            (column[0] - root[0]).abs() < 1.0 && (column[2] - gutter_w).abs() < 1.0,
+            "{label}: the column sits under the row gutters: column {column:?}, gutter width {gutter_w}"
+        );
+        assert!(
+            (column[3] - root[3]).abs() < 1.0,
+            "{label}: the column runs the diff's full height: column {column:?}, root {root:?}"
+        );
+        let column_fill = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.path.ends_with("/diff-gutter-column"))
+            .map(|e| e.fill)
+            .unwrap_or_else(|| panic!("{label}: the gutter column element draws"));
+        assert_eq!(
+            column_fill, p.header,
+            "{label}: the column carries the header tint over the pane"
+        );
+    }
+    // The overview (no single file selected) keeps no fixed column.
+    let (state, _id, _dir) = loaded_state(false, false);
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200.0, 800.0),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.0);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        rt.presented("diff-gutter-column").is_none(),
+        "the whole-comparison overview has no fixed gutter column"
+    );
+}
