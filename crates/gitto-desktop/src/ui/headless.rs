@@ -2076,6 +2076,153 @@ fn expanding_and_collapsing_a_folder_animate_at_the_same_speed() {
     settle_closed(&mut rt);
 }
 
+#[test]
+fn collapse_all_and_expand_all_drive_every_folder_through_the_tree_animation() {
+    // Both toolbar tools act on the whole tree, not on the folders a
+    // filter happens to show: Collapse all clears the expanded set
+    // outright (a filtered view still shows its matches, because the
+    // filter auto-opens their ancestors), so Expand all fills the set
+    // with every directory in the tree. Clearing the filter afterwards
+    // is what reveals which scope each tool used.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for folder in ["src/ui", "docs/guide"] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    for name in [
+        "src/ui/list.rs",
+        "src/main.rs",
+        "docs/guide/intro.md",
+        "z.txt",
+    ] {
+        std::fs::write(root.join(name), "x\n").unwrap();
+    }
+    git(root, &["init", "-q"]);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "first"]);
+    let data = crate::load::load_view(
+        1,
+        root.to_path_buf(),
+        ViewRequest::WorkingTree,
+        None,
+        crate::load::ReadContext::default(),
+    )
+    .unwrap();
+    let mut state = State::new(Prefs::memory(), Arc::new(Shared::default()), None);
+    let id = state.tabs.open(
+        1,
+        root.to_path_buf(),
+        "repo".into(),
+        ViewPoint::diff(ViewRequest::WorkingTree),
+    );
+    state.views.insert(id, crate::app::TabData::loaded(data));
+    state.window_width = 1200.0;
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200.0, 800.0),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    let settle = |rt: &mut Runtime<State>| {
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+    };
+    let click_tool = |rt: &mut Runtime<State>, key: &str| {
+        let (x, y) = rt.find(key).expect("the toolbar tool");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+    };
+    let deep = |rt: &Runtime<State>| rt.presented("tree-src/ui/list.rs");
+    let nested = |rt: &Runtime<State>| rt.presented("tree-docs/guide/intro.md");
+    assert!(
+        deep(&rt).is_none() && nested(&rt).is_none(),
+        "every folder starts collapsed"
+    );
+
+    // Expand all opens folders at every depth through the same fade the
+    // per-folder toggle uses, not an instant jump to settled rows.
+    click_tool(&mut rt, "expand-tree");
+    rt.frame(1.0 / 60.0);
+    let (_, opacity) = deep(&rt).expect("list.rs mounts on expand all");
+    assert!(
+        opacity < 0.99,
+        "expand all step1 opacity {opacity}, want the shared tree animation"
+    );
+    settle(&mut rt);
+    for (row, path) in [
+        ("list.rs", "src/ui/list.rs"),
+        ("intro.md", "docs/guide/intro.md"),
+    ] {
+        let (_, opacity) = rt
+            .presented(&format!("tree-{path}"))
+            .expect("the nested file opens");
+        assert!(
+            (opacity - 1.0).abs() < 0.01,
+            "{row} settled opacity {opacity}"
+        );
+    }
+    assert!(nested(&rt).is_some(), "expand all reaches every folder");
+
+    // Collapse all closes every folder again through the same path.
+    click_tool(&mut rt, "collapse-tree");
+    settle(&mut rt);
+    assert!(
+        deep(&rt).is_none() && nested(&rt).is_none(),
+        "collapse all closes every folder"
+    );
+
+    // Under a filter, the matched file stays visible through both tools
+    // (the filter auto-opens its ancestors), and the tools still act on
+    // the whole tree: after Expand all and clearing the filter, the
+    // non-matching nested file is open too.
+    // Type the filter for real: assigning the TextEdit directly does not
+    // dirty the runtime, so the drawn tree would keep the old rows.
+    let (fx, fy) = rt.find("tree-filter").expect("the filter field");
+    click(&mut rt, fx, fy);
+    for ch in "list".chars() {
+        rt.key(KeyEvent {
+            key: Key::Text(ch.to_string()),
+            mods: Mods::NONE,
+        });
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt);
+    assert_eq!(rt.state.tree_filter.text, "list");
+    assert!(deep(&rt).is_some(), "the filter shows its match");
+    click_tool(&mut rt, "collapse-tree");
+    settle(&mut rt);
+    assert!(
+        deep(&rt).is_some(),
+        "collapse all does not hide a filtered match"
+    );
+    click_tool(&mut rt, "expand-tree");
+    settle(&mut rt);
+    // The tool press moved focus; return to the field to clear it.
+    let (fx, fy) = rt.find("tree-filter").expect("the filter field");
+    click(&mut rt, fx, fy);
+    for _ in 0.."list".len() {
+        rt.key(KeyEvent {
+            key: Key::Backspace,
+            mods: Mods::NONE,
+        });
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt);
+    assert!(rt.state.tree_filter.text.trim().is_empty());
+    assert!(
+        deep(&rt).is_some() && nested(&rt).is_some(),
+        "expand all under a filter expands the whole tree, not only matches"
+    );
+}
+
 fn overlay_runtime(open: fn(&mut State)) -> Runtime<State> {
     let mut state = state_with_tabs();
     open(&mut state);

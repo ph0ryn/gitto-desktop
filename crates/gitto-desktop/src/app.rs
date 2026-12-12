@@ -2982,6 +2982,34 @@ impl State {
         }
     }
 
+    /// Expands every folder in the active tree. This mirrors
+    /// [`Self::collapse_all`]'s scope: both rewrite the tab's whole
+    /// expanded set, so neither is limited to the rows a filter shows.
+    /// Under an active filter the visible rows barely change (matching
+    /// folders auto-open either way); the difference surfaces when the
+    /// filter clears.
+    pub fn expand_all(&mut self) {
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        let Some(view) = self.active_view() else {
+            return;
+        };
+        fn collect(node: &TreeNode, folders: &mut BTreeSet<RepoPath>) {
+            if node.kind == NodeKind::Directory {
+                folders.insert(node.path.clone());
+            }
+            for child in &node.children {
+                collect(child, folders);
+            }
+        }
+        let mut folders = BTreeSet::new();
+        for root in &view.tree.roots {
+            collect(root, &mut folders);
+        }
+        self.expanded.entry(tab).or_default().extend(folders);
+    }
+
     pub fn focus_tree_filter(&mut self) {
         // The filter field is always visible; clearing it restores the whole tree.
         self.tree_filter = TextEdit::default();

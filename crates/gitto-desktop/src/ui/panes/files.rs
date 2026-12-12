@@ -31,8 +31,12 @@ pub(in crate::ui) fn files_pane(state: &State, p: &Palette) -> El {
         ),
     )
     .child(
-        tool("collapse-tree", "Collapse folders", &g::CHEVRON_UP, p)
+        tool("collapse-tree", "Collapse all", &g::CHEVRON_UP, p)
             .on_press(|s: &mut State| s.collapse_all()),
+    )
+    .child(
+        tool("expand-tree", "Expand all", &g::CHEVRON_DOWN, p)
+            .on_press(|s: &mut State| s.expand_all()),
     );
     col()
         .key("files-pane")
