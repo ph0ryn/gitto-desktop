@@ -1,0 +1,14 @@
+[package]
+name = "gitto-desktop"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "gitto-desktop"
+path = "src/main.rs"
+
+[dependencies]
+gitto-core.workspace = true
+rune.workspace = true
+rune-kit.workspace = true

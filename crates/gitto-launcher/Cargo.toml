@@ -1,0 +1,9 @@
+[package]
+name = "gitto-launcher"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "gitto"
+path = "src/main.rs"
