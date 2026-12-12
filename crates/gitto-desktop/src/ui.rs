@@ -18,7 +18,20 @@ use crate::settings::{
 };
 use gitto_core::{CompareMode, DiffOutcome, ViewRequest};
 
-const TITLEBAR: f32 = 46.0;
+const TITLEBAR: f32 = 42.0;
+const TAB_HEIGHT: f32 = 34.;
+const FLARE: f32 = 8.;
+static LEFT_FLARE: rune::Icon = rune::Icon {
+    name: "tab-left",
+    view: 8.,
+    body: r#"<path d="M0 8Q8 8 8 0V8Z" fill="currentColor"/>"#,
+};
+static RIGHT_FLARE: rune::Icon = rune::Icon {
+    name: "tab-right",
+    view: 8.,
+    body: r#"<path d="M0 0Q0 8 8 8H0Z" fill="currentColor"/>"#,
+};
+
 const HEADER: f32 = 44.0;
 const SUBROW: f32 = 38.0;
 const TREE_ROW: f32 = 28.0;
@@ -60,8 +73,8 @@ fn palette(settings: &crate::settings::Settings, system_dark: bool, opaque: bool
             addition: Color::srgb(0x72C58B),
             deletion: Color::srgb(0xF0808A),
             selection: Color::srgb(0x7FB4FF).alpha(0.20),
-            titlebar: area(0x16191F, 0.90, opaque),
-            side: area(0x1B1F26, 0.97, opaque),
+            titlebar: area(0x10141C, 0.53, opaque),
+            side: area(0x1B1F26, 0.80, opaque),
             changes: area(0x20242C, 1.0, opaque),
             header: area(0x1E222A, 1.0, opaque),
             code: area(0x15181E, 1.0, opaque),
@@ -77,8 +90,8 @@ fn palette(settings: &crate::settings::Settings, system_dark: bool, opaque: bool
             addition: Color::srgb(0x237445),
             deletion: Color::srgb(0xBE374A),
             selection: Color::srgb(0x245BC3).alpha(0.12),
-            titlebar: area(0xE9EDF3, 0.94, opaque),
-            side: area(0xF4F6FA, 0.99, opaque),
+            titlebar: area(0xD7E2F2, 0.55, opaque),
+            side: area(0xF4F6FA, 0.86, opaque),
             changes: area(0xFFFFFF, 1.0, opaque),
             header: area(0xFAFBFD, 1.0, opaque),
             code: area(0xFFFFFF, 1.0, opaque),
@@ -128,7 +141,11 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         .system_material(SystemMaterial::Glass);
 
     let mut shell = col().key("shell").w_full().h_full();
-    shell = shell.child(titlebar(state, &p));
+    shell = shell.child(titlebar(
+        state,
+        &p,
+        cx.layout_size("tabs").map(|size| size[0]),
+    ));
     if state.tabs.is_empty() {
         shell = shell.child(start_screen(state, &p));
     } else {
@@ -140,7 +157,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     if let Some(overlay) = overlay(state, &p) {
         root = root.child(overlay);
     }
-    root
+    tab_context_menu(root, state, &p)
 }
 
 fn start_screen(state: &State, p: &Palette) -> El {
@@ -200,18 +217,96 @@ fn tool(key: &str, label: &str, glyph: &'static rune::Icon, p: &Palette) -> El {
         .child(icon(glyph, 16.).color(p.text))
 }
 
+fn tab_context_menu(mut root: El, state: &State, p: &Palette) -> El {
+    if let Some((id, press)) = state.tab_context
+        && let Some(tab) = state.tabs.get(id)
+    {
+        let mut layer = Vec::new();
+        let pinned = tab.pinned;
+        let top = state.settings.tab_placement == TabPlacement::Top;
+        let mut menu = rune_kit::context_menu("tab-actions", el(), Some(press))
+            .item(
+                rune_kit::MenuItem::new(if pinned { "Unpin tab" } else { "Pin tab" })
+                    .key("tab-pin")
+                    .on_select(move |s: &mut State| {
+                        s.tab_context = None;
+                        s.tabs.set_pinned(id, !pinned);
+                        s.persist_session();
+                    }),
+            )
+            .item(
+                rune_kit::MenuItem::new(if top {
+                    "Move tabs to left"
+                } else {
+                    "Move tabs to top"
+                })
+                .key("tabs-position")
+                .on_select(move |s: &mut State| {
+                    s.tab_context = None;
+                    s.settings.tab_placement = if top {
+                        TabPlacement::Left
+                    } else {
+                        TabPlacement::Top
+                    };
+                    s.save_settings();
+                }),
+            );
+        if !pinned {
+            menu = menu.separator().item(
+                rune_kit::MenuItem::new("Close tab")
+                    .key("tab-close")
+                    .on_select(move |s: &mut State| {
+                        s.tab_context = None;
+                        s.close_tab(id);
+                    }),
+            );
+        }
+        menu.on_close(|s: &mut State| s.tab_context = None)
+            .build_overlay(&rune_kit::Kit::neutral(p.dark), &mut layer);
+        for child in layer {
+            root = root.child(child);
+        }
+    }
+    root
+}
+
+fn left_curve(p: &Palette) -> El {
+    icon(&LEFT_FLARE, FLARE)
+        .color(p.header)
+        .pin(Some(-FLARE), None, None, Some(0.))
+}
+
+fn right_curve(p: &Palette) -> El {
+    icon(&RIGHT_FLARE, FLARE)
+        .color(p.header)
+        .pin(None, None, Some(-FLARE), Some(0.))
+}
+
 fn tab_strip(
     state: &State,
     p: &Palette,
     key: &'static str,
     orientation: TabOrientation,
     collapsed: bool,
+    viewport: Option<f32>,
 ) -> El {
+    let horizontal = matches!(orientation, TabOrientation::Horizontal);
+    let mut kit = rune_kit::Kit::neutral(p.dark);
+    if horizontal {
+        kit.c.pressed = Color::TRANSPARENT;
+        kit.c.layer_02 = p.muted.alpha(0.42);
+        kit.c.layer_03 = kit.c.layer_02;
+        kit.c.text_base = p.text;
+        kit.c.text_faint = p.text.alpha(0.85);
+    }
     let active = state
         .tabs
         .active_tab()
         .map(|tab| tab.registration.to_string());
     TabStrip::new(key, orientation)
+        .viewport_width(viewport)
+        .gap(if horizontal { 4. } else { 3. })
+        .row_height(if horizontal { TAB_HEIGHT } else { 30. })
         .active(active.as_deref())
         .drag_state(&state.drag, |s: &mut State| &mut s.drag)
         .on_select(|s: &mut State, key: &str, _| {
@@ -235,10 +330,28 @@ fn tab_strip(
             } else {
                 item.title.clone()
             };
+            let id = item.id;
+            let selected = state.tabs.active() == Some(id);
             TabItem::new(item.registration.to_string(), title)
+                .decorate(move |slot, _| {
+                    let slot = slot.label(item.title.clone()).on_secondary_press(
+                        move |s: &mut State, press, _| s.tab_context = Some((id, press)),
+                    );
+                    if !horizontal {
+                        return slot;
+                    }
+                    if !selected {
+                        return slot.radius(10.);
+                    }
+                    slot.fill(p.header)
+                        .corners([11., 11., 0., 0.])
+                        .continuous_corners()
+                        .child(left_curve(p))
+                        .child(right_curve(p))
+                })
                 .pinned(item.pinned)
                 .closable(!collapsed && !item.pinned)
-                .avatar(if collapsed {
+                .avatar(if collapsed || (horizontal && item.pinned) {
                     text(item.title.chars().take(2).collect::<String>())
                         .font(strong(state))
                         .color(p.text)
@@ -247,12 +360,11 @@ fn tab_strip(
                     icon(&g::FOLDER, 15.).color(p.accent)
                 })
         }))
-        .build(&rune_kit::Kit::neutral(p.dark))
+        .build(&kit)
 }
 
-fn titlebar(state: &State, p: &Palette) -> El {
-    let horizontal =
-        !state.settings.tabs_hidden && state.settings.tab_placement == TabPlacement::Top;
+fn titlebar(state: &State, p: &Palette, viewport: Option<f32>) -> El {
+    let horizontal = state.settings.tab_placement == TabPlacement::Top;
     let mut bar = row()
         .key(if horizontal { "titlebar" } else { "window-bar" })
         .w_full()
@@ -261,19 +373,38 @@ fn titlebar(state: &State, p: &Palette) -> El {
         .gap(4.)
         .center_y()
         .fill(p.titlebar)
-        .border_sides([0., 0., 1., 0.], p.border)
         .child(traffic_light_space());
     if horizontal && !state.tabs.is_empty() {
-        let strip = tab_strip(state, p, "tabs", TabOrientation::Horizontal, false);
-        bar = bar.child(
-            row()
-                .min_w(0.)
-                .max_w(state.tabs.entries().len() as f32 * 232.)
-                .grow(1.)
-                .shrink()
-                .center_y()
-                .child(strip),
+        let strip = tab_strip(
+            state,
+            p,
+            "tabs",
+            TabOrientation::Horizontal,
+            false,
+            viewport,
         );
+        let tabs = state.tabs.entries();
+        let width = tabs
+            .iter()
+            .map(|t| if t.pinned { 36. } else { 224. })
+            .sum::<f32>()
+            + 4. * (tabs.len() - 1) as f32;
+        let mut wrap = row()
+            .min_w(0.)
+            .w(width)
+            .h_full()
+            .pt(TITLEBAR - TAB_HEIGHT)
+            .shrink()
+            .center_y()
+            .child(strip);
+        // The strip clips its scroll content at either end.
+        if tabs.first().map(|t| t.id) == state.tabs.active() {
+            wrap = wrap.child(left_curve(p));
+        }
+        if tabs.last().map(|t| t.id) == state.tabs.active() {
+            wrap = wrap.child(right_curve(p));
+        }
+        bar = bar.child(wrap);
     } else {
         let name = state
             .tabs
@@ -294,15 +425,6 @@ fn titlebar(state: &State, p: &Palette) -> El {
     bar = bar.child(
         tool("tab-new", "New tab", &g::PLUS, p).on_press(|s: &mut State| s.open_new_tab_overlay()),
     );
-    if !state.tabs.is_empty() {
-        let tabs = if state.settings.tabs_hidden {
-            action_button("tab-menu", "Show tabs", p, |s| s.toggle_tabs_hidden()).fill(p.code)
-        } else {
-            tool("tab-menu", "Hide tabs", &TAB_ICON, p)
-                .on_press(|s: &mut State| s.toggle_tabs_hidden())
-        };
-        bar = bar.child(tabs);
-    }
     bar = bar.child(drag_space());
     if !state.tabs.is_empty() {
         bar = bar.child(revision_picker(state, p)).child(
@@ -314,12 +436,6 @@ fn titlebar(state: &State, p: &Palette) -> El {
         tool("settings", "Settings", &SETTINGS_ICON, p).on_press(|s: &mut State| s.open_settings()),
     )
 }
-
-static TAB_ICON: rune::Icon = rune::Icon {
-    name: "gitto-tabs",
-    view: 20.,
-    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M2 8h16M8 3v5"/></g>"#,
-};
 
 static SETTINGS_ICON: rune::Icon = rune::Icon {
     name: "gitto-settings",
@@ -438,6 +554,7 @@ fn rail(state: &State, p: &Palette, width: f32) -> El {
                     "rail-tabs",
                     TabOrientation::Vertical,
                     collapsed,
+                    None,
                 )),
         )
 }
@@ -2559,16 +2676,6 @@ fn settings_panel(state: &State, p: &Palette) -> El {
                         s.settings.rail_collapsed = !s.settings.rail_collapsed;
                         s.save_settings();
                     },
-                ))
-                .child(toggle_row(
-                    state,
-                    p,
-                    "Hide the tab bar",
-                    state.settings.tabs_hidden,
-                    |s| {
-                        s.settings.tabs_hidden = !s.settings.tabs_hidden;
-                        s.save_settings();
-                    },
                 ));
         }
         1 => {
@@ -3257,9 +3364,8 @@ mod headless {
     }
 
     #[test]
-    fn collapsed_panes_and_hidden_tabs_can_be_restored_in_place() {
+    fn collapsed_panes_can_be_restored_in_place() {
         let mut state = state_with_tabs();
-        state.settings.tabs_hidden = true;
         state.layout.visibility.changes = false;
         state.layout.visibility.commits = false;
         state.window_width = 930.0;
@@ -3275,7 +3381,6 @@ mod headless {
         rt.frame(0.0);
         assert!(rt.find("settings").is_some());
         for key in [
-            "tab-menu",
             "toggle-changes",
             "toggle-commits",
             "toggle-files",
@@ -3319,6 +3424,38 @@ mod headless {
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
         assert!(matches!(rt.state.overlay, Overlay::NewTab { .. }));
+    }
+
+    #[test]
+    fn secondary_click_targets_the_clicked_tab_without_selecting_it() {
+        let state = state_with_tabs();
+        let active = state.tabs.active();
+        let first = state.tabs.entries()[0].id;
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (930., 700.),
+            Env {
+                system_dark: false,
+                scale: 1.,
+            },
+        );
+        rt.frame(0.);
+        for action in ["tab-pin", "tabs-position"] {
+            let (x, y) = rt.find("t-1").unwrap();
+            rt.secondary_down(x, y);
+            rt.secondary_up(x, y);
+            for _ in 0..20 {
+                rt.frame(1. / 60.);
+            }
+            let (x, y) = rt.find(action).expect("context menu action");
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1. / 60.);
+            assert_eq!(rt.state.tabs.active(), active);
+            assert!(rt.state.tabs.get(first).unwrap().pinned);
+        }
+        assert!(rt.find("rail").is_some());
     }
 
     #[test]
@@ -3369,25 +3506,33 @@ mod headless {
     }
 
     #[test]
-    fn hiding_the_tab_bar_keeps_the_panes() {
-        let state = state_with_tabs();
+    fn old_hidden_tab_preferences_still_show_the_tabs_and_panes() {
+        let mut state = state_with_tabs();
+        let mut prefs = Prefs::memory();
+        let mut legacy = serde_json::to_value(&state.settings).unwrap();
+        legacy["tabs_hidden"] = true.into();
+        legacy["wrap"] = true.into();
+        prefs.set(crate::settings::SETTINGS_KEY, &legacy).unwrap();
+        state.settings = crate::settings::Settings::load(&prefs);
         let mut rt = Runtime::new(
             state,
             view,
-            (1200.0, 800.0),
+            (930., 700.),
             Env {
                 system_dark: false,
-                scale: 2.0,
+                scale: 1.,
             },
         );
-        rt.frame(0.0);
-        let (x, y) = rt.find("tab-menu").expect("the tab menu button");
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        rt.frame(1.0 / 60.0);
-        assert!(rt.state.settings.tabs_hidden);
-        assert!(rt.find("titlebar").is_none());
+        rt.frame(0.);
+        assert!(rt.state.settings.wrap);
+        assert!(rt.find("tab-menu").is_none());
         assert!(rt.find("files-pane").is_some());
+        let (bar, _) = rt.presented("titlebar").unwrap();
+        let (tab, _) = rt.presented("t-2").unwrap();
+        assert!(
+            (tab[1] + tab[3] - bar[3]).abs() < 1.,
+            "active tab joins the workspace: {tab:?}"
+        );
     }
 
     #[test]

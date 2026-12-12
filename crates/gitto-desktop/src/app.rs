@@ -427,6 +427,7 @@ pub struct State {
     pub shortcuts: Vec<ShortcutBinding>,
     /// The tab strip's drag gesture, shared by the horizontal and vertical strips.
     pub drag: TabDragState,
+    pub tab_context: Option<(u64, rune::PointerPress)>,
     pub window_width: f32,
     pub want_folder_pick: bool,
     pub relocate: Option<u64>,
@@ -493,6 +494,7 @@ impl State {
             mark_on_load: false,
             shortcuts: shortcut_bindings(),
             drag: TabDragState::default(),
+            tab_context: None,
             window_width: 1470.0,
             want_folder_pick: false,
             relocate: None,
@@ -1548,9 +1550,8 @@ impl State {
 
     /// The vertical rail is visible exactly when tabs sit on the left.
     pub fn sync_rail(&mut self) {
-        self.layout.visibility.rail = self.settings.tab_placement
-            == crate::settings::TabPlacement::Left
-            && !self.settings.tabs_hidden;
+        self.layout.visibility.rail =
+            self.settings.tab_placement == crate::settings::TabPlacement::Left;
     }
 
     pub fn restore(&mut self, snapshot: SessionSnapshot) {
@@ -2257,11 +2258,6 @@ impl State {
         self.reload_explicit(id);
     }
 
-    pub fn toggle_tabs_hidden(&mut self) {
-        self.settings.tabs_hidden = !self.settings.tabs_hidden;
-        self.save_settings();
-    }
-
     pub fn toggle_pane(&mut self, pane: crate::settings::Pane) {
         use crate::settings::Pane;
         let shown = self.layout.shown();
@@ -2270,7 +2266,11 @@ impl State {
             Pane::Files => self.layout.visibility.files = !shown.files,
             Pane::Changes => self.layout.visibility.changes = !shown.changes,
             Pane::Commits => self.layout.visibility.commits = !shown.commits,
-            Pane::Rail => self.toggle_tabs_hidden(),
+            Pane::Rail => {
+                self.settings.rail_collapsed = !self.settings.rail_collapsed;
+                self.save_settings();
+                return;
+            }
         }
         self.persist_session();
     }
@@ -2278,9 +2278,8 @@ impl State {
     pub fn viewer_layout(&self) -> (crate::settings::PaneWidths, bool) {
         let mut layout = self.layout;
         let shown = layout.shown();
-        layout.visibility.rail = self.settings.tab_placement == crate::settings::TabPlacement::Left
-            && !self.settings.tabs_hidden
-            && !layout.focus;
+        layout.visibility.rail =
+            self.settings.tab_placement == crate::settings::TabPlacement::Left && !layout.focus;
         let compact = self.window_width < 1050.;
         let rail = layout.visibility.rail && (self.settings.rail_collapsed || compact);
         if rail {

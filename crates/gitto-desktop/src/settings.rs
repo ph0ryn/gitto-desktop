@@ -51,8 +51,6 @@ pub struct Settings {
     pub tab_placement: TabPlacement,
     /// The vertical tab rail is folded to icons only.
     pub rail_collapsed: bool,
-    /// The tab strip is hidden entirely.
-    pub tabs_hidden: bool,
     pub font_size: f32,
     /// Line height as a multiple of the font size.
     pub line_height: f32,
@@ -67,7 +65,6 @@ impl Default for Settings {
             theme: ThemeChoice::System,
             tab_placement: TabPlacement::Top,
             rail_collapsed: false,
-            tabs_hidden: false,
             font_size: 13.0,
             line_height: 1.5,
             wrap: false,
