@@ -1,6 +1,6 @@
 use crate::app::State;
 use crate::ui::theme::{Palette, diff_kit, small, strong};
-use rune::{Color, El, Live, ScrollPos, TextStyle, col, el, text};
+use rune::{Color, El, Live, ScrollPos, TextStyle, col, el, row, text};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -45,9 +45,12 @@ pub(super) fn diff_panel(state: &State, p: &Palette) -> El {
     // Driving the bars from `on_scroll_offset` gives each axis its own
     // start: the vertical hugs the viewport top (below the sticky file
     // header while a whole comparison shows), the horizontal starts after
-    // the widest shown file's line-number gutter. The strips' room is
-    // reserved by padding the diff root on the right (and below while
-    // unwrapped), so both tracks sit over the pane background outside the
+    // the widest shown file's line-number gutter. The vertical bar sits in
+    // a sibling lane beside (right of) the diff root, with no decoration of
+    // its own, so no text can show through behind it and the sticky file
+    // header, bounded by the root, cannot cover it; the horizontal bar's
+    // room is still reserved by padding the diff root below while
+    // unwrapped. Both tracks sit over the pane background outside the
     // scroll viewport and the bottom-right corner stays empty. Thumb
     // size and ink match the file view's shared style.
     let style = content_scroll_bar(p);
@@ -86,7 +89,7 @@ pub(super) fn diff_panel(state: &State, p: &Palette) -> El {
             .fold(0.0_f32, f32::max);
         (w, shift)
     };
-    let bars = Rc::new(DiffBars::new(header_top, gutter_w, gutter_shift, wrap, p));
+    let bars = Rc::new(DiffBars::new(header_top, gutter_w, wrap, p));
     let on_scroll = Rc::clone(&bars);
     let diff = diff_view
         .scroll_bar(false)
@@ -95,16 +98,20 @@ pub(super) fn diff_panel(state: &State, p: &Palette) -> El {
     // The root fill is the normal (context) row background: kit derives both
     // from `bg_base`, which is the opaque pane code colour set above, and a
     // context row paints exactly that. Stating it here keeps the reserved
-    // strips (and the corner) on the normal-row colour even where the root
-    // fill is what paints the padding. (The glass shader below turns those
-    // base pixels transparent over the pane, rows and strips alike.)
+    // bottom strip (and the corner) on the normal-row colour even where the
+    // root fill is what paints the padding. (The glass shader below turns
+    // those base pixels transparent over the pane, rows and strip alike.)
     let diff = diff.fill(base);
     let diff = if wrap {
-        diff.pl(gutter_shift).pr(strip)
+        diff.pl(gutter_shift)
     } else {
-        diff.pl(gutter_shift).pr(strip).pb(strip)
+        diff.pl(gutter_shift).pb(strip)
     };
-    let diff = diff.child(diff_bar_element(&bars, true));
+    // The horizontal bar keeps its strip in the root's bottom padding; the
+    // vertical bar lives in the lane below instead. Sized as a row child
+    // that takes the width the lane leaves: its built `w_full` would claim
+    // the row's whole width.
+    let diff = diff.w(0.0).min_w(0.0).grow(1.0).h_full();
     let diff = if wrap {
         diff
     } else {
@@ -115,6 +122,22 @@ pub(super) fn diff_panel(state: &State, p: &Palette) -> El {
     } else {
         diff.shader(diff_glass(base))
     };
+    // The vertical bar's lane, a sibling of the diff root on the right.
+    // It carries no fill or border of its own: the pane background shows
+    // through, exactly as it does around the bar in the file view.
+    let lane = el()
+        .key("diff-v-bar-lane")
+        .w(strip)
+        .min_w(strip)
+        .h_full()
+        .child(diff_bar_element(&bars, true));
+    let body = row()
+        .key("diff-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(diff)
+        .child(lane);
     if single {
         // A single file's diff is one continuous run of lines, like the file
         // view: keep its annotation gutter column as a fixed element behind
@@ -135,9 +158,9 @@ pub(super) fn diff_panel(state: &State, p: &Palette) -> El {
                     .inert()
                     .a11y_hidden(),
             )
-            .child(diff)
+            .child(body)
     } else {
-        panel.child(diff)
+        panel.child(body)
     }
 }
 
@@ -235,10 +258,6 @@ struct DiffBars {
     viewport_path: RefCell<String>,
     top: f32,
     gutter_w: f32,
-    /// The single-file gutter's left shift: the diff root is padded left by
-    /// this much, so the vertical bar's x (the scroll viewport's right edge
-    /// in root coordinates) sits this far past the viewport width.
-    shift: f32,
     wrap: bool,
     rest: Color,
     hover: Color,
@@ -253,7 +272,7 @@ struct DiffBars {
 }
 
 impl DiffBars {
-    fn new(top: f32, gutter_w: f32, shift: f32, wrap: bool, p: &Palette) -> Self {
+    fn new(top: f32, gutter_w: f32, wrap: bool, p: &Palette) -> Self {
         // Same ink as `content_scroll_bar` (the file view's style), applied
         // to live fills so hover can deepen it without a view commit.
         let rest = p.muted.alpha(0.35);
@@ -262,7 +281,6 @@ impl DiffBars {
             viewport_path: RefCell::new(String::new()),
             top,
             gutter_w,
-            shift,
             wrap,
             rest,
             hover: p.muted.alpha(0.55),
@@ -284,8 +302,10 @@ impl DiffBars {
             Some((start, avail, thumb_len)) => {
                 let travel = avail - thumb_len;
                 let frac = (at.offset[1] / at.max[1].max(f32::MIN_POSITIVE)).clamp(0.0, 1.0);
-                self.v_track
-                    .set([at.viewport[0] + self.shift, start, DIFF_BAR_STRIP, avail]);
+                // Lane-relative: the track fills the sibling lane's width,
+                // so its x is 0 where it used to sit past the viewport's
+                // right edge in root coordinates.
+                self.v_track.set([0.0, start, DIFF_BAR_STRIP, avail]);
                 self.v_slot.set([
                     DIFF_BAR_EDGE,
                     DIFF_BAR_EDGE + travel * frac,
@@ -296,12 +316,8 @@ impl DiffBars {
                     .set([0.0, 0.0, DIFF_BAR_THUMB, thumb_len - border]);
             }
             None => {
-                self.v_track.set([
-                    at.viewport[0] + self.shift,
-                    self.top + DIFF_BAR_INSET,
-                    DIFF_BAR_STRIP,
-                    0.0,
-                ]);
+                self.v_track
+                    .set([0.0, self.top + DIFF_BAR_INSET, DIFF_BAR_STRIP, 0.0]);
                 self.v_slot
                     .set([DIFF_BAR_EDGE, DIFF_BAR_EDGE, DIFF_BAR_THUMB, 0.0]);
                 self.v_thumb.set([0.0, 0.0, DIFF_BAR_THUMB, 0.0]);
@@ -340,8 +356,9 @@ impl DiffBars {
     }
 }
 
-/// One diff scroll bar element: a track in the reserved strip beside (or
-/// below) the diff root with its thumb pill. Both axes share the handler;
+/// One diff scroll bar element: the vertical track in the sibling lane
+/// beside the diff root, the horizontal track in the root's reserved
+/// bottom strip, each with its thumb pill. Both axes share the handler;
 /// `vertical` picks the lives and the dragged axis.
 fn diff_bar_element(bars: &Rc<DiffBars>, vertical: bool) -> El {
     let (track, slot, thumb, fill, key) = if vertical {
@@ -370,8 +387,19 @@ fn diff_bar_element(bars: &Rc<DiffBars>, vertical: bool) -> El {
         .a11y_hidden()
         .bind_path(move |path, _patch| {
             // The internal scroll viewport is the root's `scroll` child.
-            if let Some((parent, _)) = path.rsplit_once('/') {
-                *path_bars.viewport_path.borrow_mut() = format!("{parent}/scroll");
+            // The horizontal bar is the root's child, so its parent is the
+            // root; the vertical bar sits in the lane beside the root, so
+            // strip the lane segment too and step into the sibling root.
+            let target = if vertical {
+                path.rsplit_once('/')
+                    .and_then(|(lane, _)| lane.rsplit_once('/'))
+                    .map(|(body, _)| format!("{body}/diff-view/scroll"))
+            } else {
+                path.rsplit_once('/')
+                    .map(|(parent, _)| format!("{parent}/scroll"))
+            };
+            if let Some(target) = target {
+                *path_bars.viewport_path.borrow_mut() = target;
             }
         })
         .on_drag_any(move |d, tx| diff_bar_drag(&drag_bars, vertical, d, tx))

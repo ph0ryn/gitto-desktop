@@ -543,22 +543,28 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
     let body = body
         .child(code)
         .on_scroll_offset(move |pos| handle.set_scroll_offset(pos.offset));
-    // Kit scroll bars in gutter mode: the strips sit beside (right) and below (bottom)
-    // the viewport in room reserved by the wrapper's padding, over the pane background,
-    // never over the code. The reserved corner stays empty when both bars show. The
-    // horizontal track starts `gutter_w` in — at the line-number gutter's right edge.
-    // The wrapper keeps this viewport's key and scroll handler, so anchor scrolling is
-    // unchanged.
+    // Kit scroll bars in gutter mode: the vertical strip sits beside (right)
+    // the viewport and the horizontal below (bottom) it, over the pane
+    // background, never over the code. The vertical bar's room is the
+    // sibling lane right of the wrapper (`file-v-bar-lane` below) rather
+    // than padding on the viewport: in kit's gutter mode the track is
+    // placed immediately beside the viewport, so it draws in the lane
+    // while the wrapper takes the width the lane leaves. The horizontal
+    // bar keeps its room in the viewport's bottom padding, and starts
+    // `gutter_w` in — at the line-number gutter's right edge. The reserved
+    // corner stays empty when both bars show. The wrapper keeps this
+    // viewport's key and scroll handler, so anchor scrolling is unchanged.
     let vertical = content_scroll_bar(p);
     let strip = vertical.strip();
     let body = if wrap {
-        body.scroll_bar_styled(vertical).pr(strip)
+        body.scroll_bar_styled(vertical)
     } else {
         let horizontal = vertical.horizontal().track_offset(gutter_w, 0.0);
-        body.scroll_bars_xy_styled(vertical, horizontal)
-            .pr(strip)
-            .pb(strip)
+        body.scroll_bars_xy_styled(vertical, horizontal).pb(strip)
     };
+    // Sized as a row child that takes the width the lane leaves: the kit
+    // wrapper's built `w_full` would claim the row's whole width.
+    let body = body.w(0.0).min_w(0.0).grow(1.0).h_full();
     // The gutter column as a fixed element behind the code: full body height
     // (including the reserved bottom strip), header tint over the pane, with
     // the gutter's right border. The kit gutter above it is transparent, so
@@ -580,7 +586,27 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
                 .inert()
                 .a11y_hidden(),
         )
-        .child(body)
+        .child(
+            row()
+                .key("file-body-row")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(body)
+                // The vertical bar's lane: a bare sibling strip with no
+                // decoration of its own, reserving the kit track's room
+                // beside the viewport. Inert, so the overflowing track
+                // the kit draws over it (inside the wrapper to its left)
+                // stays the hit target there.
+                .child(
+                    el().key("file-v-bar-lane")
+                        .w(strip)
+                        .min_w(strip)
+                        .h_full()
+                        .inert()
+                        .a11y_hidden(),
+                ),
+        )
 }
 
 /// The one scroll bar style for the whole Content pane, file and diff alike:

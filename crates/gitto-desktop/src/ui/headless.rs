@@ -1799,6 +1799,16 @@ fn the_file_view_has_a_vertical_scroll_bar_like_the_diff() {
         track[0] >= body[0] + body[2] - 1.0,
         "the scroll bar sits outside (right of) the file body's viewport: track {track:?}, body {body:?}"
     );
+    let (lane, _) = rt
+        .presented("file-v-bar-lane")
+        .expect("the file view reserves a sibling lane for the vertical bar");
+    assert!(
+        lane[2] >= 11.5
+            && body[0] + body[2] <= lane[0] + 1.0
+            && track[0] >= lane[0] - 1.0
+            && track[0] + track[2] <= lane[0] + lane[2] + 1.0,
+        "the vertical track sits in the sibling lane right of the file body: lane {lane:?}, track {track:?}, body {body:?}"
+    );
     assert!(
         track[2] >= 11.5,
         "the reserved strip is 12pt wide: track {track:?}"
@@ -1882,6 +1892,10 @@ fn the_wrapped_file_view_has_only_a_vertical_scroll_bar() {
         "the wrapped file view mounts a vertical scroll bar"
     );
     assert!(
+        rt.presented("file-v-bar-lane").is_some(),
+        "the wrapped file view reserves the sibling lane for the vertical bar"
+    );
+    assert!(
         rt.find("scroll-bar-x").is_none(),
         "the wrapped file view has no horizontal scroll bar, as in the wrapped diff"
     );
@@ -1939,6 +1953,16 @@ fn the_unwrapped_file_view_has_a_horizontal_scroll_bar_outside_the_code() {
         vtrack[0] >= body[0] + body[2] - 1.0,
         "vertical bar right of the viewport, not over the code: track {vtrack:?}, body {body:?}"
     );
+    let (lane, _) = rt
+        .presented("file-v-bar-lane")
+        .expect("the file view reserves a sibling lane for the vertical bar");
+    assert!(
+        lane[2] >= 11.5
+            && body[0] + body[2] <= lane[0] + 1.0
+            && vtrack[0] >= lane[0] - 1.0
+            && vtrack[0] + vtrack[2] <= lane[0] + lane[2] + 1.0,
+        "the vertical track sits in the sibling lane right of the file body: lane {lane:?}, track {vtrack:?}, body {body:?}"
+    );
     assert!(
         htrack[1] >= body[1] + body[3] - 1.0,
         "horizontal bar below the viewport, not over the code: track {htrack:?}, body {body:?}"
@@ -1993,15 +2017,20 @@ fn the_diff_view_scroll_bars_sit_outside_the_viewport_like_the_file_view() {
     let working: String = (1..=300)
         .map(|line| format!("new line {line} config: {}\n", "x".repeat(400)))
         .collect();
-    // (wrap, split layout, drag the thumbs afterwards, dark theme thumb fill)
-    for (wrap, split, drag, dark) in [
-        (true, false, false, false),
-        (true, true, false, false),
-        (false, false, true, false),
-        (false, true, false, false),
-        (true, false, false, true),
+    // (wrap, split layout, drag the thumbs afterwards, dark theme thumb
+    // fill, single file — the last two cases are the whole-comparison
+    // overview, whose sticky file headers a lane inside the root would
+    // cover)
+    for (wrap, split, drag, dark, single) in [
+        (true, false, false, false, true),
+        (true, true, false, false, true),
+        (false, false, true, false, true),
+        (false, true, false, false, true),
+        (true, false, false, true, true),
+        (true, false, false, false, false),
+        (false, false, true, false, false),
     ] {
-        let (mut state, id, _dir) = loaded_state_with_texts(false, true, &committed, &working);
+        let (mut state, id, _dir) = loaded_state_with_texts(false, single, &committed, &working);
         state.settings.wrap = wrap;
         state.settings.diff_layout = if split {
             DiffLayout::Split
@@ -2024,7 +2053,7 @@ fn the_diff_view_scroll_bars_sit_outside_the_viewport_like_the_file_view() {
         for _ in 0..10 {
             rt.frame(1.0 / 60.0);
         }
-        let label = format!("wrap={wrap} split={split} dark={dark}");
+        let label = format!("wrap={wrap} split={split} dark={dark} single={single}");
         let scroll = rt
             .elements()
             .into_iter()
@@ -2038,12 +2067,46 @@ fn the_diff_view_scroll_bars_sit_outside_the_viewport_like_the_file_view() {
             vtrack[0] >= scroll[0] + scroll[2] - 1.0 && vtrack[2] >= 11.5,
             "{label}: vertical bar sits outside the diff viewport in a 12pt strip: track {vtrack:?}, scroll {scroll:?}"
         );
-        // The vertical track hugs the viewport's top (a single-file diff has
-        // no sticky-header offset): it must not start part-way down.
+        // The lane is a sibling right of the diff root: the root (and the
+        // sticky file header bounded by it) ends where the lane begins,
+        // and the track sits inside the lane.
+        let (lane, _) = rt
+            .presented("diff-v-bar-lane")
+            .unwrap_or_else(|| panic!("{label}: the diff reserves a sibling lane"));
+        let (root, _) = rt.presented("diff-view").unwrap();
         assert!(
-            vtrack[1] <= scroll[1] + 10.0,
-            "{label}: vertical track starts at the viewport top: track {vtrack:?}, scroll {scroll:?}"
+            lane[2] >= 11.5
+                && root[0] + root[2] <= lane[0] + 1.0
+                && vtrack[0] >= lane[0] - 1.0
+                && vtrack[0] + vtrack[2] <= lane[0] + lane[2] + 1.0,
+            "{label}: vertical track sits in the sibling lane right of the diff root: lane {lane:?}, root {root:?}, track {vtrack:?}"
         );
+        if let Some(sticky) = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.path.contains("diff-view") && e.path.ends_with("/sticky"))
+            .map(|e| e.rect)
+        {
+            assert!(
+                sticky[0] + sticky[2] <= lane[0] + 1.0 || sticky[1] + sticky[3] <= lane[1] + 1.0,
+                "{label}: the sticky file header does not cover the lane: sticky {sticky:?}, lane {lane:?}"
+            );
+        }
+        // The vertical track starts below the sticky file header while a
+        // whole comparison shows (header_top 36 + inset 4), and hugs the
+        // viewport top for a single file (inset 4 alone): it must not
+        // start part-way down beyond that offset.
+        if single {
+            assert!(
+                vtrack[1] <= scroll[1] + 10.0,
+                "{label}: vertical track starts at the viewport top: track {vtrack:?}, scroll {scroll:?}"
+            );
+        } else {
+            assert!(
+                (vtrack[1] - (scroll[1] + 40.0)).abs() < 2.0,
+                "{label}: vertical track starts below the sticky header offset: track {vtrack:?}, scroll {scroll:?}"
+            );
+        }
         let (vthumb, vfill) = rt
             .elements()
             .into_iter()
@@ -2152,6 +2215,23 @@ fn the_diff_view_scroll_bars_sit_outside_the_viewport_like_the_file_view() {
                 rows_after < rows_top - 40.0,
                 "{label}: dragging the vertical thumb scrolls the diff: rows {rows_top} -> {rows_after}"
             );
+            if !single {
+                // Scrolled into a file section, the sticky header shows;
+                // bounded by the root, it must stop at the lane's edge.
+                let sticky = rt
+                    .elements()
+                    .into_iter()
+                    .find(|e| e.path.contains("diff-view") && e.path.ends_with("/sticky"))
+                    .map(|e| e.rect)
+                    .unwrap_or_else(|| {
+                        panic!("{label}: the sticky file header shows after scrolling")
+                    });
+                assert!(
+                    sticky[0] + sticky[2] <= lane[0] + 1.0
+                        || sticky[1] + sticky[3] <= lane[1] + 1.0,
+                    "{label}: the scrolled sticky header does not cover the lane: sticky {sticky:?}, lane {lane:?}"
+                );
+            }
             let hthumb_now = rt
                 .elements()
                 .into_iter()
