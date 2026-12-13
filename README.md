@@ -26,6 +26,20 @@ nix run github:ph0ryn/gitto-desktop
 nix profile install github:ph0ryn/gitto-desktop
 ```
 
+NixOS / nix-darwin / Home Manager の flake からは overlay 経由で `pkgs.gitto` を導入できる。
+
+```nix
+# inputs
+gitto-desktop.url = "github:ph0ryn/gitto-desktop";
+gitto-desktop.inputs.nixpkgs.follows = "nixpkgs";
+
+# module
+nixpkgs.overlays = [ gitto-desktop.overlays.default ];
+
+# home.packages など
+home.packages = [ pkgs.gitto ];
+```
+
 ### Build from source
 
 Rust 1.99.1 が必要。Linux では `pkg-config` と実行時ライブラリ（`fontconfig`、`libxkbcommon`、`vulkan-loader`、`wayland`）を用意する。

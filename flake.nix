@@ -79,39 +79,52 @@
           vulkan-loader
           wayland
         ];
+
+      # GUI とランチャーは互いをリンクしない別クレートなので、1 回のビルドで
+      # 両方が $out/bin に入る（install の既定動作）。
+      mkGitto =
+        pkgs:
+        assert lib.versionAtLeast pkgs.rustc.version "1.99";
+        pkgs.rustPlatform.buildRustPackage {
+          pname = "gitto";
+          inherit version;
+          src = self;
+          cargoDeps = mkCargoVendorDir pkgs;
+          # README のソースビルドと同じ Cargo コマンド。
+          cargoBuildFlags = [
+            "--locked"
+            "--workspace"
+          ];
+          doCheck = false; # 整形・静的解析・テストは checks.* に一本化する
+          nativeBuildInputs = [
+            pkgs.pkg-config
+          ]
+          ++ lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.makeWrapper;
+          postFixup = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+            wrapProgram $out/bin/gitto-desktop \
+              --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath (linuxRuntimeLibs pkgs)}
+          '';
+          passthru.runeRev = runeRev;
+          meta = {
+            description = "A read-only local git repository viewer";
+            mainProgram = "gitto-desktop";
+            platforms = systems;
+          };
+        };
     in
     {
+      overlays.default = final: _prev: {
+        gitto = mkGitto final;
+      };
+
       packages = eachSystem (
         { pkgs, ... }:
+        let
+          gitto = mkGitto pkgs;
+        in
         {
-          # GUI とランチャーは互いをリンクしない別クレートなので、1 回のビルドで
-          # 両方が $out/bin に入る（install の既定動作）。
-          default = pkgs.rustPlatform.buildRustPackage {
-            pname = "gitto";
-            inherit version;
-            src = self;
-            cargoDeps = mkCargoVendorDir pkgs;
-            # README のソースビルドと同じ Cargo コマンド。
-            cargoBuildFlags = [
-              "--locked"
-              "--workspace"
-            ];
-            doCheck = false; # 整形・静的解析・テストは checks.* に一本化する
-            nativeBuildInputs = [
-              pkgs.pkg-config
-            ]
-            ++ lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.makeWrapper;
-            postFixup = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-              wrapProgram $out/bin/gitto-desktop \
-                --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath (linuxRuntimeLibs pkgs)}
-            '';
-            passthru.runeRev = runeRev;
-            meta = {
-              description = "Local Git repository reader";
-              mainProgram = "gitto-desktop";
-              platforms = systems;
-            };
-          };
+          inherit gitto;
+          default = gitto;
         }
       );
 
