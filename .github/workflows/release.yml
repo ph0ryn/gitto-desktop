@@ -1,6 +1,5 @@
 name: release
 
-# タグを押したときだけ動かす。ブランチから配布物を公開できないようにする。
 on:
   push:
     tags: ["v*"]
@@ -13,7 +12,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Rune の rust-toolchain.toml が要求する版。
   RUST_TOOLCHAIN: "1.99.1"
 
 jobs:
@@ -31,8 +29,6 @@ jobs:
           echo "tag=${tag} workspace.package.version=${crate}"
           test "$tag" = "$crate" || { echo "tag ${tag} != workspace version ${crate}" >&2; exit 1; }
 
-  # 配布バイナリは Nix の外の Cargo で作る。Nix 製の Linux バイナリは glibc を
-  # /nix/store の絶対パスで参照し、Nix の無い環境では動かない。
   build:
     name: build (${{ matrix.name }})
     needs: guard
@@ -58,37 +54,28 @@ jobs:
           rustup target add "${{ matrix.target }}"
       - name: cargo build --release --locked --workspace
         run: cargo build --release --locked --workspace --target "${{ matrix.target }}"
-      - name: Package (Unix)
-        if: runner.os != 'Windows'
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          stage="gitto-${version}-${{ matrix.name }}"
-          mkdir -p "dist/${stage}"
-          cp "target/${{ matrix.target }}/release/gitto-desktop" \
-             "target/${{ matrix.target }}/release/gitto" \
-             README.md \
-             "dist/${stage}/"
-          tar -C dist -czf "dist/${stage}.tar.gz" "${stage}"
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: ./packaging/macos/package.sh "${GITHUB_REF_NAME#v}"
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: ./packaging/linux/package.sh "${GITHUB_REF_NAME#v}" "${{ matrix.target }}"
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $version = "${{ github.ref_name }}".TrimStart("v")
-          $stage = "gitto-$version-${{ matrix.name }}"
-          New-Item -ItemType Directory -Force -Path "dist/$stage" | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/gitto-desktop.exe",
-                    "target/${{ matrix.target }}/release/gitto.exe",
-                    "README.md" -Destination "dist/$stage/"
-          Compress-Archive -Path "dist/$stage" -DestinationPath "dist/$stage.zip"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          makensis "/DVERSION=$version" packaging/windows/installer.nsi
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: gitto-${{ matrix.name }}
           path: |
-            dist/*.tar.gz
-            dist/*.zip
+            dist/*.dmg
+            dist/*.deb
+            dist/*.exe
           if-no-files-found: error
 
-  # 公開権限を持つのはこのジョブだけ。
   publish:
     name: publish release
     needs: build

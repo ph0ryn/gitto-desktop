@@ -16,7 +16,11 @@ nix run github:ph0ryn/gitto-desktop
 
 ### Prebuilt binaries
 
-[GitHub Releases](https://github.com/ph0ryn/gitto-desktop/releases) で OS と CPU に合う配布物を選び、展開して gitto を起動する。
+[GitHub Releases](https://github.com/ph0ryn/gitto-desktop/releases) から OS と CPU に合う配布物を入手する。
+
+- **macOS**: `.dmg` を開き、`gitto.app` を Applications に配置して起動する。
+- **Windows**: `-setup.exe` を実行してインストールする。
+- **Linux**: `.deb` をインストールする（例: `sudo apt install ./gitto-<version>-linux-x86_64.deb`）。
 
 ### Build from source
 

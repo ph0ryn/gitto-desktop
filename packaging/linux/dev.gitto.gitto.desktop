@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=gitto
+Comment=A read-only local git repository viewer
+Exec=gitto-desktop
+Terminal=false
+Categories=Development;RevisionControl;
+StartupWMClass=gitto
