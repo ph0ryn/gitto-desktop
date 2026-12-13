@@ -100,6 +100,20 @@
             pkgs.pkg-config
           ]
           ++ lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.makeWrapper;
+          postInstall =
+            lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
+              app_dir="$out/Applications/gitto.app"
+              mkdir -p "$app_dir/Contents/MacOS" "$app_dir/Contents/Resources"
+              mv "$out/bin/gitto-desktop" "$app_dir/Contents/MacOS/gitto-desktop"
+              mv "$out/bin/gitto" "$app_dir/Contents/MacOS/gitto"
+              substitute packaging/macos/Info.plist.in "$app_dir/Contents/Info.plist" \
+                --replace-fail "@VERSION@" "${version}"
+              ln -s ../Applications/gitto.app/Contents/MacOS/gitto "$out/bin/gitto"
+            ''
+            + lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+              install -Dm644 packaging/linux/dev.gitto.gitto.desktop \
+                "$out/share/applications/dev.gitto.gitto.desktop"
+            '';
           postFixup = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
             wrapProgram $out/bin/gitto-desktop \
               --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath (linuxRuntimeLibs pkgs)}
@@ -107,7 +121,7 @@
           passthru.runeRev = runeRev;
           meta = {
             description = "A read-only local git repository viewer";
-            mainProgram = "gitto-desktop";
+            mainProgram = "gitto";
             platforms = systems;
           };
         };
@@ -132,19 +146,15 @@
         { system, ... }:
         let
           pkg = self.packages.${system}.default;
-        in
-        {
-          # development.md「既定の起動先は GUI」。ランチャーは明示指定で起動する。
-          default = {
-            type = "app";
-            program = "${pkg}/bin/gitto-desktop";
-            meta.description = "gitto GUI";
-          };
           gitto = {
             type = "app";
             program = "${pkg}/bin/gitto";
             meta.description = "gitto launcher";
           };
+        in
+        {
+          default = gitto;
+          inherit gitto;
         }
       );
 

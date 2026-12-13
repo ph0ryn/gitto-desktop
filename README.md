@@ -19,10 +19,10 @@
 Flakes を有効にした Nix 環境（`aarch64-darwin`、`x86_64-linux`、`aarch64-linux`）では、直接起動またはインストールできる。
 
 ```sh
-# GUI を起動する
+# カレントディレクトリのリポジトリを gitto で開く
 nix run github:ph0ryn/gitto-desktop
 
-# GUI（gitto-desktop）とランチャー（gitto）を導入する
+# アプリとランチャー（gitto）を導入する
 nix profile install github:ph0ryn/gitto-desktop
 ```
 
@@ -113,8 +113,8 @@ nix develop
 
 | 目的 | コマンド |
 | --- | --- |
-| GUI を起動する | `nix run .` |
-| パッケージをビルドして起動する | `nix build && ./result/bin/gitto-desktop` |
+| カレントディレクトリのリポジトリを開く | `nix run .` |
+| 配布用パッケージをビルドする | `nix build`（macOS は `./result/Applications/gitto.app`、Linux は `./result/bin/gitto-desktop`） |
 | 整形・静的解析・テストを一括実行する | `nix flake check` |
 
 Nix を使わずにテストを実行する場合は `cargo test --workspace --locked` を使う。

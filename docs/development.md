@@ -12,11 +12,11 @@ nix develop
 
 | 目的 | コマンド |
 | --- | --- |
-| 作業中の GUI を起動する | `nix run .` |
-| 配布用パッケージを手元で確認する | `nix build` の後に `./result/bin/gitto-desktop` |
+| ランチャー経由でカレントディレクトリを開く | `nix run .` |
+| 配布用パッケージを手元で確認する | `nix build` の後に `./result/bin/gitto`（または macOS の `./result/Applications/gitto.app` / Linux の `./result/bin/gitto-desktop`） |
 | 自動検査をまとめて実行する | `nix flake check` |
 
-既定の起動先は GUI とし、フォルダを開くための `gitto` ランチャーと区別する。新しいソースを追加したときは、Nix のビルド入力に含まれるよう Git の追跡対象に加える。
+`nix run .` の既定の起動先は `gitto` ランチャーとする。macOS の Nix パッケージは GUI 本体とランチャーを `Applications/gitto.app` に収め、`bin/gitto` のみを PATH に公開する。新しいソースを追加したときは、Nix のビルド入力に含まれるよう Git の追跡対象に加える。
 
 ## 変更の検証
 
