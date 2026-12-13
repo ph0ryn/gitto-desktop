@@ -1,8 +1,10 @@
 //! Content search via `git grep`.
 
 use std::ffi::OsStr;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::process::Stdio;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use crate::error::CancelToken;
 use crate::path::RepoPath;
@@ -76,8 +78,21 @@ pub(crate) fn grep(
     };
 
     let arg_refs: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-    let mut child = runner
-        .build_command(&arg_refs)
+    run_grep(
+        &mut runner.build_command(&arg_refs),
+        strip_prefix,
+        max_hits,
+        cancel,
+    )
+}
+
+fn run_grep(
+    command: &mut std::process::Command,
+    strip_prefix: bool,
+    max_hits: usize,
+    cancel: Option<&CancelToken>,
+) -> Result<Vec<GrepHit>, GitError> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -87,24 +102,54 @@ pub(crate) fn grep(
         .stdout
         .take()
         .ok_or_else(|| GitError::Unavailable("git grep didn't provide stdout".to_owned()))?;
-    let parsed = read_hits(&mut BufReader::new(stdout), strip_prefix, max_hits, cancel);
-    let stopped_early = match &parsed {
-        Ok((_, truncated)) => *truncated,
-        Err(_) => true,
-    };
-    if stopped_early {
-        // The rest of the output is not needed: stop Git instead of waiting
-        // for it to search the remaining files.
+    let mut stderr = child.stderr.take().expect("stderr was piped");
+    // A full diagnostics pipe can block Git before it writes any matches.
+    let diagnostics = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stderr.read_to_end(&mut bytes)?;
+        Ok::<_, std::io::Error>(bytes)
+    });
+
+    // A no-match search can block in read_until for the entire scan. Keep
+    // the child accessible while the reader waits for its first byte.
+    let parsed = std::thread::scope(|scope| {
+        let (done, waiting) = mpsc::channel::<()>();
+        if let Some(token) = cancel {
+            let child = &mut child;
+            scope.spawn(move || {
+                while let Err(mpsc::RecvTimeoutError::Timeout) =
+                    waiting.recv_timeout(Duration::from_millis(20))
+                {
+                    if token.is_cancelled() {
+                        let _ = child.kill();
+                        break;
+                    }
+                }
+            });
+        }
+        let parsed = read_hits(&mut BufReader::new(stdout), strip_prefix, max_hits, cancel);
+        drop(done); // Wake the watcher immediately on normal completion.
+        parsed
+    });
+    if !matches!(parsed, Ok((_, false))) {
         let _ = child.kill();
     }
-    let output = child
-        .wait_with_output()
+    let status = child
+        .wait()
         .map_err(|error| GitError::Unavailable(error.to_string()))?;
+    let stderr = diagnostics
+        .join()
+        .expect("stderr reader panicked")
+        .map_err(|error| GitError::Unavailable(error.to_string()))?;
+    // Killing Git can leave a partial record in the pipe.
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Ok(Vec::new());
+    }
     let (hits, truncated) = parsed?;
     if truncated {
         return Ok(hits);
     }
-    let status = output.status.code().unwrap_or(-1);
+    let status = status.code().unwrap_or(-1);
     if status == 1 {
         // `git grep` exits 1 when nothing matched.
         return Ok(Vec::new());
@@ -112,7 +157,7 @@ pub(crate) fn grep(
     if status != 0 {
         return Err(GitError::Failed {
             status,
-            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
         });
     }
     Ok(hits)
@@ -189,6 +234,43 @@ mod tests {
 
     fn read(raw: &[u8], strip_prefix: bool, max_hits: usize) -> (Vec<GrepHit>, bool) {
         read_hits(&mut BufReader::new(raw), strip_prefix, max_hits, None).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancellation_interrupts_a_silent_search() {
+        use std::time::{Duration, Instant};
+        let token = CancelToken::new();
+        let mut command = std::process::Command::new("sleep");
+        command.arg("3");
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                token.cancel();
+            });
+            let start = Instant::now();
+            let hits = run_grep(&mut command, false, 10, Some(&token)).unwrap();
+            assert!(hits.is_empty());
+            assert!(
+                start.elapsed() < Duration::from_secs(1),
+                "{:?}",
+                start.elapsed()
+            );
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drains_large_diagnostics_before_the_first_match() {
+        let mut command = std::process::Command::new("sh");
+        command.args([
+            "-c",
+            "dd if=/dev/zero bs=1024 count=1024 >&2; echo failed >&2; exit 2",
+        ]);
+        let error = run_grep(&mut command, false, 10, None).unwrap_err();
+        assert!(
+            matches!(error, GitError::Failed { status: 2, stderr } if stderr.ends_with("failed"))
+        );
     }
 
     #[test]
