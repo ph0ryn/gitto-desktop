@@ -14,7 +14,7 @@ pub(super) fn image_panel(state: &State, p: &Palette, compare: bool) -> El {
             Some(("Before", &pair.old, pair.old_image.as_ref())),
             Some(("After", &pair.new, pair.new_image.as_ref())),
         )
-    } else if pair.new_image.is_some() || matches!(pair.new, ImageState::Bytes(_)) {
+    } else if pair.new_image.is_some() || matches!(pair.new, ImageState::Image) {
         (None, Some(("After", &pair.new, pair.new_image.as_ref())))
     } else {
         (Some(("Before", &pair.old, pair.old_image.as_ref())), None)
@@ -70,7 +70,7 @@ fn image_side(
 ) -> El {
     let mut column = col().key(format!("image-side-{label}")).gap(6.0).center();
     column = column.child(text(label).font(strong(state)).color(p.text));
-    if let ImageState::Bytes(_) = side {
+    if let ImageState::Image = side {
         if let Some(image) = image {
             if let Some(error) = image.error() {
                 column = column.child(

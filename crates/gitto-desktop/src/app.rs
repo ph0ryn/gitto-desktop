@@ -419,8 +419,8 @@ pub enum ImageState {
     Unsupported,
     /// Not a binary image (text shown as a diff instead).
     NotAnImage,
-    /// The raw bytes of a supported image.
-    Bytes(Vec<u8>),
+    /// A supported image ready for preview; the decoded handle lives on [`ImagePair`].
+    Image,
 }
 
 /// Both sides of the image shown in Content.
@@ -1225,10 +1225,18 @@ impl State {
             new_image: None,
         };
         if let Some(cache) = &self.image_cache {
-            if let ImageState::Bytes(bytes) = &pair.old {
+            if matches!(pair.old, ImageState::Image)
+                && let gitto_core::ContentState::Binary {
+                    full: Some(bytes), ..
+                } = &file.view.old.state
+            {
                 pair.old_image = Some(cache.load(bytes.clone()));
             }
-            if let ImageState::Bytes(bytes) = &pair.new {
+            if matches!(pair.new, ImageState::Image)
+                && let gitto_core::ContentState::Binary {
+                    full: Some(bytes), ..
+                } = &file.view.new.state
+            {
                 pair.new_image = Some(cache.load(bytes.clone()));
             }
         }
@@ -1368,6 +1376,7 @@ impl State {
         let id = self.tabs.open(registration, worktree, name, point.clone());
         self.closed_points.remove(&registration);
         self.tabs.activate(id);
+        self.evict_dormant_tabs();
         self.backend.set_active_tab(Some(id));
         if let Some(file) = point.file.clone() {
             self.selection.insert(id, Selection::Path(file));
@@ -1974,6 +1983,7 @@ impl State {
         self.selection.remove(&id);
         self.expanded.remove(&id);
         self.folded_changes.retain(|(tab, _, _)| *tab != id);
+        self.visible_change.remove(&id);
         self.images.remove(&id);
         self.persist_all();
         if let Some(active) = self.tabs.active() {
@@ -2002,18 +2012,50 @@ impl State {
         if !self.tabs.activate(id) {
             return;
         }
+        self.evict_dormant_tabs();
         self.backend.set_active_tab(Some(id));
         let registration = self.tabs.get(id).map(|tab| tab.registration);
         if let Some(registration) = registration {
             self.start_watch(registration);
         }
-        // Show the retained model before the background recheck answers
-        // (`docs/architecture.md:53`).
         self.rebuild_content(id, None);
         if self.tabs.active() == Some(id) {
             self.reload(id);
         }
         self.persist_session();
+    }
+
+    /// Releases re-fetchable display data for every non-active tab.
+    ///
+    /// Reading positions, navigation history, selections, expanded folders,
+    /// folded change groups, conflict side choices, and search queries stay
+    /// intact so returning to a tab restores its exact place on reload.
+    fn evict_dormant_tabs(&mut self) {
+        let active = self.tabs.active();
+        self.views.retain(|id, data| {
+            if Some(*id) == active {
+                return true;
+            }
+            data.view = None;
+            data.loading = false;
+            data.diff = DiffState::default();
+            data.diff_changes = Vec::new();
+            data.diff_signature = None;
+            data.history_loading = false;
+            data.conflict.is_some()
+        });
+        self.history.retain(|id, _| Some(*id) == active);
+        self.images.retain(|id, _| Some(*id) == active);
+        self.visible_change.retain(|id, _| Some(*id) == active);
+        self.searches.retain(|id, search| {
+            if Some(*id) == active {
+                return true;
+            }
+            search.request = None;
+            search.results = None;
+            search.failure = None;
+            !search.query.text.is_empty()
+        });
     }
 
     /// Selects the tab of a registration, as the tab strip's string keys address it.
@@ -3980,7 +4022,7 @@ pub fn image_state(path: &str, content: &gitto_core::ContentState) -> ImageState
         ContentState::Text { .. } => ImageState::NotAnImage,
         ContentState::Binary { size, full, .. } => match full {
             None => ImageState::TooLarge { size: *size },
-            Some(bytes) if is_image(path, bytes) => ImageState::Bytes(bytes.clone()),
+            Some(bytes) if is_image(path, bytes) => ImageState::Image,
             Some(_) => ImageState::Unsupported,
         },
         ContentState::Symlink { .. } | ContentState::Submodule { .. } => ImageState::Unsupported,
@@ -3999,7 +4041,7 @@ pub fn image_state_label(state: &ImageState) -> Option<String> {
         ImageState::Unreadable(failure) => Some(format!("The file could not be read: {failure}")),
         ImageState::Unsupported => Some("Binary file in a format with no preview.".to_owned()),
         ImageState::NotAnImage => Some("Not an image.".to_owned()),
-        ImageState::Bytes(_) => None,
+        ImageState::Image => None,
     }
 }
 
@@ -5799,7 +5841,7 @@ mod tests {
                     full: Some(png.clone())
                 }
             ),
-            ImageState::Bytes(png.clone())
+            ImageState::Image
         );
         assert_eq!(
             image_state(
@@ -5810,7 +5852,7 @@ mod tests {
                     full: Some(png)
                 }
             ),
-            ImageState::Bytes(b"\x89PNG\r\n\x1a\n\x00\x00".to_vec()),
+            ImageState::Image,
             "a magic number still previews"
         );
         assert_eq!(
@@ -5823,7 +5865,7 @@ mod tests {
             ImageState::Unreadable("not found".to_owned())
         );
         assert!(
-            image_state_label(&ImageState::Bytes(Vec::new())).is_none(),
+            image_state_label(&ImageState::Image).is_none(),
             "a decodable side needs no reason"
         );
         assert!(image_state_label(&ImageState::Unsupported).is_some());
@@ -6174,34 +6216,63 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_shows_its_own_diff_even_after_another_tab_reload() {
+    fn switching_tabs_evicts_dormant_display_data_and_keeps_reading_state() {
         let first = repo_named("only-a.txt");
         let second = repo_named("only-b.txt");
         let mut state = state();
         state.open_path(first.path());
         let first_id = state.tabs.active().unwrap();
-        state.open_path(second.path());
-        let second_id = state.tabs.active().unwrap();
         load_into_state(&mut state, first_id);
-        load_into_state(&mut state, second_id);
-
-        state.activate_tab(first_id);
+        state.history.insert(
+            first_id,
+            HistoryPage {
+                commits: Vec::new(),
+                total: 0,
+                next_offset: None,
+            },
+        );
+        state.searches.entry(first_id).or_default().query.text = "needle".into();
+        state.searches.entry(first_id).or_default().results = Some(gitto_core::SearchResults {
+            hits: Vec::new(),
+            truncated: false,
+        });
         assert_eq!(
             state.active_diff().files()[0].new_path.as_deref(),
             Some("only-a.txt")
         );
-        state.activate_tab(second_id);
+
+        state.open_path(second.path());
+        let second_id = state.tabs.active().unwrap();
+        assert!(
+            !state.views.contains_key(&first_id),
+            "opening another tab evicts the dormant tab's view and diff"
+        );
+        assert!(!state.history.contains_key(&first_id));
+        assert!(!state.images.contains_key(&first_id));
+        assert!(
+            state
+                .searches
+                .get(&first_id)
+                .is_some_and(|s| s.results.is_none() && s.query.text == "needle"),
+            "search results are evicted while the typed query stays"
+        );
+
+        load_into_state(&mut state, second_id);
         assert_eq!(
             state.active_diff().files()[0].new_path.as_deref(),
             Some("only-b.txt")
         );
-        // A tab whose read failed keeps its own retained model and never borrows
-        // the other tab's rows.
-        state.views.get_mut(&second_id).unwrap().view = None;
-        state.activate_tab(second_id);
+
+        // Switching back evicts the second tab and never borrows its rows.
+        state.activate_tab(first_id);
+        assert!(!state.views.contains_key(&second_id));
+        assert!(state.active_diff().files().is_empty());
+
+        // Reloading restores the first tab's own diff.
+        load_into_state(&mut state, first_id);
         assert_eq!(
             state.active_diff().files()[0].new_path.as_deref(),
-            Some("only-b.txt")
+            Some("only-a.txt")
         );
     }
 

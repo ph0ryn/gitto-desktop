@@ -730,7 +730,7 @@ fn run(job: Job) -> Option<Outcome> {
                 offset,
                 limit,
             };
-            let result = with_repository(&worktree, |repo, _session| {
+            let result = with_repository_only(&worktree, |repo| {
                 repo.history(
                     &request,
                     &ReadOptions::new(limits).with_cancel(cancel.clone()),
@@ -753,7 +753,7 @@ fn run(job: Job) -> Option<Outcome> {
             limits,
             cancel,
         } => {
-            let result = with_repository(&worktree, |repo, _session| {
+            let result = with_repository_only(&worktree, |repo| {
                 repo.search(
                     &request,
                     &ReadOptions::new(limits).with_cancel(cancel.clone()),
@@ -778,7 +778,10 @@ fn describe(error: impl std::fmt::Display) -> String {
 }
 
 /// Worktrees whose repository one worker keeps open.
-const MAX_CACHED_REPOS: usize = 8;
+///
+/// Only the active tab reads, so keeping one entry drops the previous
+/// worktree's `cat-file --batch` child and commit-tree cache on tab switch.
+const MAX_CACHED_REPOS: usize = 1;
 
 thread_local! {
     /// The repositories this worker thread has open. Each lane runs on its own
@@ -786,10 +789,10 @@ thread_local! {
     static REPOS: RefCell<WorkerCache> = RefCell::new(WorkerCache::default());
 }
 
-/// A repository and the reader that serves it.
+/// A repository and the optional reader that serves it.
 struct CachedRepo {
     repo: Repository,
-    session: ReadSession,
+    session: Option<ReadSession>,
 }
 
 impl CachedRepo {
@@ -824,15 +827,40 @@ impl WorkerCache {
                 self.repos.clear();
             }
             let repo = Repository::discover(worktree).map_err(describe)?;
-            let session = repo.read_session();
-            self.repos
-                .insert(worktree.to_path_buf(), CachedRepo { repo, session });
+            self.repos.insert(
+                worktree.to_path_buf(),
+                CachedRepo {
+                    repo,
+                    session: None,
+                },
+            );
         }
         Ok(self
             .repos
             .get_mut(worktree)
             .expect("the worktree entry was cached above"))
     }
+}
+
+/// Runs `read` with the repository of `worktree` without starting a resident
+/// `ReadSession` (`cat-file --batch` child).
+fn with_repository_only<T>(
+    worktree: &Path,
+    read: impl FnOnce(&Repository) -> Result<T, String>,
+) -> Result<T, String> {
+    REPOS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let (result, gone) = {
+            let entry = cache.entry(worktree)?;
+            let result = read(&entry.repo);
+            let gone = result.is_err() && !entry.still_present();
+            (result, gone)
+        };
+        if gone {
+            cache.repos.remove(worktree);
+        }
+        result
+    })
 }
 
 /// Runs `read` with the repository and read session of `worktree`.
@@ -849,7 +877,10 @@ fn with_repository<T>(
         let mut cache = cache.borrow_mut();
         let (result, gone) = {
             let entry = cache.entry(worktree)?;
-            let result = read(&entry.repo, &mut entry.session);
+            let session = entry
+                .session
+                .get_or_insert_with(|| entry.repo.read_session());
+            let result = read(&entry.repo, session);
             let gone = result.is_err() && !entry.still_present();
             (result, gone)
         };
@@ -1294,24 +1325,20 @@ fn load_versions(
     finish_loaded_file(repo, versions, key, view, compute_diff)
 }
 
-/// Builds the diff and read identity of an already-read pair of versions.
+/// Builds the diff outcome and read identity of an already-read pair of versions.
 ///
-/// The stamp comes from the bytes just read, so it costs no second read of
-/// either side. A read that only needs the contents skips the line alignment;
-/// the sides' states still answer binary, oversized and unreadable in constant
-/// time (`docs/spec.md:63`).
+/// The UI builds its display diff directly from `view` (`FileDiff::between_with`),
+/// so storing a second full `LineDiff` here would duplicate every text line and
+/// hunk in memory. `fast_diff_outcome` preserves the text / non-text /
+/// unavailable classification in constant time (`docs/spec.md:63`).
 fn finish_loaded_file(
     repo: &Repository,
     versions: FileVersions,
     key: ReadKey,
     view: FileView,
-    compute_diff: bool,
+    _compute_diff: bool,
 ) -> Result<LoadedFile, String> {
-    let diff = if compute_diff {
-        line_diff(&view.old, &view.new, DiffOptions::default())
-    } else {
-        fast_diff_outcome(&view)
-    };
+    let diff = fast_diff_outcome(&view);
     let stamp = ReadStamp {
         old: repo.side_stamp(&view.old),
         new: repo.side_stamp(&view.new),
@@ -1384,7 +1411,10 @@ pub fn full_text_reads(
     path: &RepoPath,
     limits: &ReadLimits,
 ) -> Result<Vec<(ReadKey, ReadStamp)>, String> {
-    with_repository(worktree, |repo, session| {
+    with_repository_only(worktree, |repo| {
+        // Use a short-lived session so the auxiliary lane never keeps a
+        // resident `cat-file --batch` child process alive after the read.
+        let mut session = repo.read_session();
         let mut marks = Vec::new();
         let unstaged = repo.open_unstaged().map_err(describe)?;
         let versions = repo.path_versions(&unstaged, path).map_err(describe)?;
