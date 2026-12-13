@@ -4651,6 +4651,7 @@ fn start_toast_timer(waker: Waker) -> std::sync::mpsc::Sender<Instant> {
 /// Only a symbolic link to the same launcher (the previous install) may be
 /// replaced. The new link is created beside the destination and renamed over it,
 /// so a failed install leaves the old entry in place.
+#[cfg(unix)]
 fn install_launcher_link(launcher: &Path, bin: &Path) -> Result<PathBuf, String> {
     if !launcher.is_file() {
         return Err(format!("gitto was not found: {}", launcher.display()));
@@ -4697,6 +4698,11 @@ fn install_launcher_link(launcher: &Path, bin: &Path) -> Result<PathBuf, String>
         ));
     }
     Ok(link)
+}
+
+#[cfg(not(unix))]
+fn install_launcher_link(_launcher: &Path, _bin: &Path) -> Result<PathBuf, String> {
+    Err("installing the gitto launcher is only supported on Unix".to_string())
 }
 
 /// A commit time as a UTC calendar date, without a date crate.

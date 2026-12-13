@@ -152,6 +152,7 @@ fn external_diff_textconv_and_fsmonitor_are_not_run() {
     assert!(!fsmonitor_marker.exists(), "fsmonitor hook must not run");
 }
 
+#[cfg(unix)]
 #[test]
 fn symlinks_never_expose_outside_contents() {
     let outside = support::outside_dir();
@@ -166,11 +167,8 @@ fn symlinks_never_expose_outside_contents() {
     let repo = TestRepo::new();
     repo.write("inside.txt", "inside\n");
     repo.commit_all("initial");
-    #[cfg(unix)]
-    {
-        repo.symlink("file-link.txt", &outside.path().join("secret.txt"));
-        repo.symlink("dir-link", &outside.path().join("tree"));
-    }
+    repo.symlink("file-link.txt", &outside.path().join("secret.txt"));
+    repo.symlink("dir-link", &outside.path().join("tree"));
     repo.run(&["add", "-A"]);
     repo.run(&["commit", "-q", "-m", "links"]);
 

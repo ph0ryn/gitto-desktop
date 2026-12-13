@@ -22,6 +22,7 @@ jobs:
   nix:
     name: nix (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -36,6 +37,10 @@ jobs:
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
+      - uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
+        with:
+          use-gha-cache: true
+          use-flakehub: false
       # 整形・静的解析・テストは flake の checks にまとめてある。ここで個別に呼ばない。
       - name: nix flake check
         run: nix flake check --print-build-logs
@@ -45,19 +50,24 @@ jobs:
   cargo:
     name: cargo (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: macos-15
           - runner: ubuntu-24.04
+          - runner: windows-2025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # 開発シェルが暗黙に提供する依存関係の漏れを検出するため、Nix を使わずに
-      # README と同じコマンドでビルドする。テストは checks.test 側で回す。
+      # 開発シェルが暗黙に提供する依存関係の漏れと、各 OS ネイティブ環境での
+      # テスト・ビルドを検証するため、Nix を使わずに Cargo で実行する。
       - name: Install Rust
         run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-          rustup default "$RUST_TOOLCHAIN"
+          rustup toolchain install "${{ env.RUST_TOOLCHAIN }}" --profile minimal
+          rustup default "${{ env.RUST_TOOLCHAIN }}"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: cargo test --workspace --locked
+        run: cargo test --workspace --locked
       - name: cargo build --release --locked --workspace
         run: cargo build --release --locked --workspace

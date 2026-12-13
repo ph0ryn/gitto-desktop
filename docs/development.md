@@ -28,6 +28,6 @@ nix develop
 
 CI は変更に対して `nix flake check` と `nix build` を実行する。整形、静的解析、テストは flake のチェックにまとめ、ローカルと CI が同じ検査を呼び出す。
 
-ソースビルド用のジョブは Nix の外で実行する。Git、Rust と OS のビルドツールを用意し、[README のソースビルド手順](../README.md#build-from-source)と同じ Cargo コマンドを使う。開発シェルが暗黙に提供する依存関係の漏れを検出する。
+ソースビルド用のジョブは Linux、macOS、Windows で Nix の外から実行する。Git、Rust と OS のビルドツールを用意し、テストと[README のソースビルド手順](../README.md#build-from-source)と同じ Cargo コマンドを使う。開発シェルが暗黙に提供する依存関係の漏れと、各 OS での互換性を検出する。
 
 リリースも GitHub Actions で行う。配布対象ごとに同じソースをビルドし、[配布物の検証](verification.md#配布物)を通したバイナリを OS と CPU が分かる名前で GitHub Releases に添付する。公開処理は通常の CI から分け、公開権限をリリース処理に限定する。

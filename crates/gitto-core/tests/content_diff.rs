@@ -340,9 +340,11 @@ fn symlinks_and_submodules_are_not_followed() {
     repo.write("target.txt", "target contents\n");
     repo.commit_all("target");
     #[cfg(unix)]
-    repo.symlink("link.txt", Path::new("target.txt"));
-    repo.run(&["add", "link.txt"]);
-    repo.commit_all("symlink");
+    {
+        repo.symlink("link.txt", Path::new("target.txt"));
+        repo.run(&["add", "link.txt"]);
+        repo.commit_all("symlink");
+    }
 
     let sub = TestRepo::new();
     sub.write("in-sub.txt", "sub\n");
@@ -359,22 +361,25 @@ fn symlinks_and_submodules_are_not_followed() {
 
     let repository = repo.open();
     let limits = ReadLimits::default();
-    let link = repository
-        .read_side(
-            &VersionRef::Commit {
-                commit: head,
-                path: gitto_core::RepoPath::parse(b"link.txt").unwrap(),
-            },
-            &limits,
-        )
-        .unwrap();
-    assert_eq!(link.mode, FileMode::Symlink);
-    assert_eq!(
-        link.state,
-        ContentState::Symlink {
-            target: b"target.txt".to_vec()
-        }
-    );
+    #[cfg(unix)]
+    {
+        let link = repository
+            .read_side(
+                &VersionRef::Commit {
+                    commit: head,
+                    path: gitto_core::RepoPath::parse(b"link.txt").unwrap(),
+                },
+                &limits,
+            )
+            .unwrap();
+        assert_eq!(link.mode, FileMode::Symlink);
+        assert_eq!(
+            link.state,
+            ContentState::Symlink {
+                target: b"target.txt".to_vec()
+            }
+        );
+    }
 
     let gitlink = repository
         .read_side(
@@ -505,6 +510,7 @@ fn diff_counts_match_git_numstat_for_representative_cases() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn worktree_reads_stay_inside_the_root() {
     let outside = support::outside_dir();
@@ -512,7 +518,6 @@ fn worktree_reads_stay_inside_the_root() {
     let repo = TestRepo::new();
     repo.write("inside.txt", "inside\n");
     repo.commit_all("initial");
-    #[cfg(unix)]
     repo.symlink("escape", outside.path());
 
     let repository = repo.open();
