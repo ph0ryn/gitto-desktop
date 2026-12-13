@@ -1,72 +1,86 @@
 # gitto
 
-gitto はローカルの Git リポジトリをタブで開き、コードの全文と差分、コミット履歴を並べて読めるデスクトップアプリ。
+ローカルの Git リポジトリを読み取り専用で閲覧し、ファイル、変更差分、コミット履歴を並べて確認するデスクトップアプリ。
 
-別のリポジトリから戻ると、前回読んでいた行から続きを読める。その間に内容が変わったファイルは **Changes** で太字になる。gitto は作業ファイルやステージの状態、ブランチを変更しない。
+作業ツリー、ステージ済みの変更、任意のブランチ・タグ・コミットの差分をタブごとに切り替えて読める。閲覧対象の作業ファイル、index、refs には書き込まない。
 
 ## Install
 
+### GitHub Releases
+
+[GitHub Releases](https://github.com/ph0ryn/gitto-desktop/releases) から環境に対応するパッケージを入手する。
+
+- **macOS (Apple Silicon)** — `.dmg` を開き、`gitto.app` を `Applications` にコピーする。
+- **Linux (`x86_64` / `aarch64`)** — `.deb` をダウンロードし、`sudo apt install ./gitto-<version>-linux-<arch>.deb` で導入する。
+- **Windows (`x86_64`)** — `-setup.exe` を実行してインストールする。
+
 ### Nix
 
-Flakes を有効にした Nix で起動する。
+Flakes を有効にした Nix 環境（`aarch64-darwin`、`x86_64-linux`、`aarch64-linux`）では、直接起動またはインストールできる。
 
 ```sh
+# GUI を起動する
 nix run github:ph0ryn/gitto-desktop
+
+# GUI（gitto-desktop）とランチャー（gitto）を導入する
+nix profile install github:ph0ryn/gitto-desktop
 ```
-
-### Prebuilt binaries
-
-[GitHub Releases](https://github.com/ph0ryn/gitto-desktop/releases) から OS と CPU に合う配布物を入手する。
-
-- **macOS**: `.dmg` を開き、`gitto.app` を Applications に配置して起動する。
-- **Windows**: `-setup.exe` を実行してインストールする。
-- **Linux**: `.deb` をインストールする（例: `sudo apt install ./gitto-<version>-linux-x86_64.deb`）。
 
 ### Build from source
 
-Git、Rust（Cargo を含む）、OS 用の C/C++ ビルドツールを用意する。次の例では Cargo でビルドし、生成した GUI を起動する。
+Rust 1.99.1 が必要。Linux では `pkg-config` と実行時ライブラリ（`fontconfig`、`libxkbcommon`、`vulkan-loader`、`wayland`）を用意する。
 
 ```sh
-git clone --depth 1 https://github.com/ph0ryn/gitto-desktop.git
+git clone https://github.com/ph0ryn/gitto-desktop.git
 cd gitto-desktop
 cargo build --release --locked --workspace
-./target/release/gitto-desktop
 ```
+
+ビルドが完了すると `target/release/gitto-desktop`（GUI）と `target/release/gitto`（ランチャー）が生成される。
 
 ## Features
 
-### Open a repository
+### Repositories and tabs
 
-**New Tab** で **Add Repository** を選び、ローカルのフォルダを開く。次からはリポジトリ名やパスで検索して開ける。タブを閉じても登録は残る。
+- **複数リポジトリの管理** — **Open Repository…** やフォルダのドロップからリポジトリを開き、タブで切り替える。**Repositories** から登録済みのリポジトリを検索したり、よく使うものをピン留めしてヘッダーに並べたりできる。
+- **ブランチ・タグ・コミットの切り替え** — ヘッダーからローカルブランチ、タグ、コミット ID を選んで、チェックアウトせずにファイルと履歴を読む。
+- **閲覧状態の復元** — 開いていたタブ、選択中のファイル、行位置、既読状態を保持し、再起動後も続きから読める。
 
-### Read a change
+### Browsing and comparison
 
-1. **Commits** で **Working Tree** または過去のコミットを選ぶ。
-2. **Changes** からファイルを選ぶと、中央にその差分が開く。太字のファイル名は差分を読むと通常の太さに戻る。チェック欄はステージ済みかどうかを示す。
-3. **Diff** から **File** に切り替えると、変更箇所の前後を全文で読める。削除行からは削除前の本文を開ける。
-4. **Back** で元の差分と読んでいた行に戻る。
-
-### Explore history
-
-- **File Tree** からファイルを開き、**Commits** をそのファイルの履歴に絞り込む。
-- **Compare** でブランチやコミットを選び、変更されたファイルと差分をまとめて見る。
-- **Search** で閲覧中の版を横断検索し、一致した行を全文で開く。
+- **Files と本文・差分表示** — **Files** からファイルを開き、本文表示と **Diff** 表示（**Unified** / **Split**）を切り替える。画像ファイルは変更前後を並べて表示する。
+- **Changes と既読管理** — **Changes** で変更ファイル、追加・削除行数、ステージ状態を確認する。未読のファイルは太字で示され、差分を読むと既読になる。
+- **Commits と Working Tree** — **Commits** から過去のコミットと現在の **Working Tree** を行き来し、選択したファイルの履歴を絞り込める。
+- **Compare** — ヘッダーの **Compare** から、作業状態、index、HEAD、ブランチ、タグ、コミットの任意の組み合わせを比較する。
+- **Search** — 閲覧中の版全体を対象にテキストを検索し、該当行へ移動する。
+- **レイアウト調整** — 各ペインの幅調整や個別の表示切り替え、本文領域を広げる Focus Mode に対応する。
 
 ## Configuration
 
-**Settings → Appearance** でタブを上部または左側に配置し、ライト・ダーク・システム追従を選べる。ペインの境界をドラッグすると幅が変わる。**Focus Mode** で本文を広げ、解除すると元の配置に戻る。
+ヘッダー右端の **Settings** から外観や表示を変更できる。変更は表示中の内容に反映される。
 
-差分表示では右下に浮かぶボタンで、変更前後を縦にまとめる **Unified** と、左右に並べる **Split** を切り替えられる。
+- **Appearance** — **Theme**（System / Light / Dark）と、Light・Dark それぞれの **Transparency**
+- **Text & Code** — **Font size**、**Line height**、**Wrap long lines**、**Code colours**
+- **Shortcuts** — キーボードショートカットの一覧確認
 
 ## Integrations
 
-**Settings** からランチャー `gitto` をインストールすると、ターミナルからも開ける。
+`gitto` ランチャーを使うと、ターミナルから指定したディレクトリを含むリポジトリを GUI で開ける。
+
+- Linux の `.deb` パッケージや `nix profile install` では `gitto` コマンドが自動で導入される。
+- macOS などの Unix 環境では、アプリ内の **Settings** → **Launcher** から **Install launcher** を実行すると `~/.local/bin/gitto` が作成される（`~/.local/bin` を `PATH` に含める必要がある）。
+- Windows のインストーラーでは `gitto.exe` がアプリと同じフォルダに配置される。
 
 ```sh
+# 現在のディレクトリを含むリポジトリを開く
+gitto
 gitto .
+
+# 指定したディレクトリを含むリポジトリを開く
+gitto path/to/repo
 ```
 
-現在のディレクトリを含むリポジトリが登録され、アプリで開く。すでに開いていれば、そのタブが手前に戻る。
+アプリが停止中なら起動し、対象リポジトリのタブを前面に出す。
 
 ## Documentation
 
@@ -77,9 +91,16 @@ gitto .
 
 ## Development
 
-リポジトリのルートで開発環境に入り、チェックを実行する。
+Flakes を有効にした Nix を使い、リポジトリのルートで作業する。
 
 ```sh
 nix develop
-nix flake check
 ```
+
+| 目的 | コマンド |
+| --- | --- |
+| GUI を起動する | `nix run .` |
+| パッケージをビルドして起動する | `nix build && ./result/bin/gitto-desktop` |
+| 整形・静的解析・テストを一括実行する | `nix flake check` |
+
+Nix を使わずにテストを実行する場合は `cargo test --workspace --locked` を使う。
