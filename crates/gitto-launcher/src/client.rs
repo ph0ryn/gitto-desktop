@@ -96,7 +96,7 @@ mod platform {
             .set_write_timeout(Some(reply_timeout))
             .map_err(DeliverError::Io)?;
 
-        stream.write_all(request).map_err(write_error)?;
+        stream.write_all(request).map_err(exchange_error)?;
 
         let mut reader = BufReader::new(stream.take(MAX_REPLY_LINE as u64 + 1));
         let mut line = Vec::new();
@@ -116,7 +116,7 @@ mod platform {
                 codec::parse_reply(&line).ok_or(DeliverError::UnexpectedReply)
             }
             Err(error) if is_timeout(&error) => Err(DeliverError::NoResponse),
-            Err(error) => Err(DeliverError::Io(error)),
+            Err(error) => Err(exchange_error(error)),
         }
     }
 
@@ -135,7 +135,10 @@ mod platform {
         }
     }
 
-    fn write_error(error: std::io::Error) -> DeliverError {
+    /// A peer that hangs up mid-exchange is a closed connection, not a broken
+    /// environment. Linux reports a reset where macOS reports end of file, so
+    /// both the write and the read side map the same failures here.
+    pub(super) fn exchange_error(error: std::io::Error) -> DeliverError {
         match error.kind() {
             std::io::ErrorKind::BrokenPipe
             | std::io::ErrorKind::ConnectionReset
@@ -363,6 +366,18 @@ mod tests {
         .expect_err("no socket ever appears");
         assert!(matches!(error, DeliverError::NotRunning));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_reset_failure_counts_as_a_closed_connection() {
+        // Linux resets the connection for a peer that closes with unread request
+        // bytes, so the same failure class arrives on the read side where macOS
+        // reports end of file.
+        let error = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        assert!(matches!(
+            platform::exchange_error(error),
+            DeliverError::ClosedEarly
+        ));
     }
 
     #[test]
