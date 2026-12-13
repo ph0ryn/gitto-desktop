@@ -43,12 +43,13 @@ pub(super) fn diff_panel(state: &State, p: &Palette) -> El {
     // axes — starting the horizontal track after the line-number gutter
     // pushed the vertical track down by the same amount, and vice versa.
     // Driving the bars from `on_scroll_offset` gives each axis its own
-    // start: the vertical hugs the viewport top (below the sticky file
-    // header while a whole comparison shows), the horizontal starts after
-    // the widest shown file's line-number gutter. The vertical bar sits in
-    // a sibling lane beside (right of) the diff root, with no decoration of
-    // its own, so no text can show through behind it and the sticky file
-    // header, bounded by the root, cannot cover it; the horizontal bar's
+    // start: the vertical spans the whole viewport from its top inset, the
+    // horizontal starts after the widest shown file's line-number gutter.
+    // The vertical bar sits in a sibling lane beside (right of) the diff
+    // root, with no decoration of its own, so no text can show through
+    // behind it and the sticky file header, bounded by the root, cannot
+    // cover it: the lane's ceiling is the bar's, so the track runs past the
+    // sticky header's bottom to the pane's top edge. The horizontal bar's
     // room is still reserved by padding the diff root below while
     // unwrapped. Both tracks sit over the pane background outside the
     // scroll viewport and the bottom-right corner stays empty. Thumb
@@ -89,7 +90,7 @@ pub(super) fn diff_panel(state: &State, p: &Palette) -> El {
             .fold(0.0_f32, f32::max);
         (w, shift)
     };
-    let bars = Rc::new(DiffBars::new(header_top, gutter_w, wrap, p));
+    let bars = Rc::new(DiffBars::new(gutter_w, wrap, p));
     let on_scroll = Rc::clone(&bars);
     let diff = diff_view
         .scroll_bar(false)
@@ -237,17 +238,18 @@ const DIFF_BAR_MIN_THUMB: f32 = 32.0;
 
 /// One axis of a diff scroll bar: `(track start, track length, thumb length
 /// including clear border)`, or `None` when the content fits on that axis.
-/// The visible span excludes `top` — the sticky header height for the
-/// vertical bar, the line-number gutter width for the horizontal one — so
-/// the thumb is sized to the span the track actually pages through.
-fn diff_bar_axis(viewport_len: f32, max_off: f32, top: f32) -> Option<(f32, f32, f32)> {
-    let span = viewport_len - top;
+/// `span` is the length the axis pages through and `start` the track's first
+/// point: the vertical bar spans the whole viewport from `DIFF_BAR_INSET`
+/// (the sticky header shares that height but cannot cover the lane), the
+/// horizontal one starts after the line-number gutter. The thumb is sized to
+/// the span the track pages through.
+fn diff_bar_axis(span: f32, max_off: f32, start: f32) -> Option<(f32, f32, f32)> {
     let avail = span - 2.0 * DIFF_BAR_INSET;
     if max_off <= 0.0 || avail < DIFF_BAR_MIN_THUMB {
         return None;
     }
     let thumb = (avail * span / (span + max_off)).clamp(DIFF_BAR_MIN_THUMB, avail);
-    Some((top + DIFF_BAR_INSET, avail, thumb))
+    Some((start, avail, thumb))
 }
 
 /// Live geometry for the diff's own scroll bars (see `diff_panel`), driven
@@ -256,7 +258,6 @@ fn diff_bar_axis(viewport_len: f32, max_off: f32, top: f32) -> Option<(f32, f32,
 struct DiffBars {
     pos: RefCell<ScrollPos>,
     viewport_path: RefCell<String>,
-    top: f32,
     gutter_w: f32,
     wrap: bool,
     rest: Color,
@@ -272,14 +273,13 @@ struct DiffBars {
 }
 
 impl DiffBars {
-    fn new(top: f32, gutter_w: f32, wrap: bool, p: &Palette) -> Self {
+    fn new(gutter_w: f32, wrap: bool, p: &Palette) -> Self {
         // Same ink as `content_scroll_bar` (the file view's style), applied
         // to live fills so hover can deepen it without a view commit.
         let rest = p.muted.alpha(0.35);
         Self {
             pos: RefCell::new(ScrollPos::default()),
             viewport_path: RefCell::new(String::new()),
-            top,
             gutter_w,
             wrap,
             rest,
@@ -298,7 +298,7 @@ impl DiffBars {
     fn update(&self, at: ScrollPos) {
         *self.pos.borrow_mut() = at;
         let border = 2.0 * DIFF_BAR_EDGE;
-        match diff_bar_axis(at.viewport[1], at.max[1], self.top) {
+        match diff_bar_axis(at.viewport[1], at.max[1], DIFF_BAR_INSET) {
             Some((start, avail, thumb_len)) => {
                 let travel = avail - thumb_len;
                 let frac = (at.offset[1] / at.max[1].max(f32::MIN_POSITIVE)).clamp(0.0, 1.0);
@@ -316,8 +316,7 @@ impl DiffBars {
                     .set([0.0, 0.0, DIFF_BAR_THUMB, thumb_len - border]);
             }
             None => {
-                self.v_track
-                    .set([0.0, self.top + DIFF_BAR_INSET, DIFF_BAR_STRIP, 0.0]);
+                self.v_track.set([0.0, DIFF_BAR_INSET, DIFF_BAR_STRIP, 0.0]);
                 self.v_slot
                     .set([DIFF_BAR_EDGE, DIFF_BAR_EDGE, DIFF_BAR_THUMB, 0.0]);
                 self.v_thumb.set([0.0, 0.0, DIFF_BAR_THUMB, 0.0]);
@@ -326,7 +325,11 @@ impl DiffBars {
         if self.wrap {
             return;
         }
-        match diff_bar_axis(at.viewport[0], at.max[0], self.gutter_w) {
+        match diff_bar_axis(
+            at.viewport[0] - self.gutter_w,
+            at.max[0],
+            self.gutter_w + DIFF_BAR_INSET,
+        ) {
             Some((start, avail, thumb_len)) => {
                 let travel = avail - thumb_len;
                 let frac = (at.offset[0] / at.max[0].max(f32::MIN_POSITIVE)).clamp(0.0, 1.0);
@@ -436,12 +439,17 @@ fn diff_bar_element(bars: &Rc<DiffBars>, vertical: bool) -> El {
 fn diff_bar_drag(bars: &DiffBars, vertical: bool, d: &mut rune::Drag, tx: &mut rune::Tx) {
     tx.live_only();
     let at = *bars.pos.borrow();
-    let (vp_len, max_off, off, top) = if vertical {
-        (at.viewport[1], at.max[1], at.offset[1], bars.top)
+    let (max_off, off, span, start) = if vertical {
+        (at.max[1], at.offset[1], at.viewport[1], DIFF_BAR_INSET)
     } else {
-        (at.viewport[0], at.max[0], at.offset[0], bars.gutter_w)
+        (
+            at.max[0],
+            at.offset[0],
+            at.viewport[0] - bars.gutter_w,
+            bars.gutter_w + DIFF_BAR_INSET,
+        )
     };
-    let Some((_, avail, thumb_len)) = diff_bar_axis(vp_len, max_off, top) else {
+    let Some((_, avail, thumb_len)) = diff_bar_axis(span, max_off, start) else {
         return;
     };
     let target = bars.viewport_path.borrow().clone();
@@ -474,7 +482,7 @@ fn diff_bar_drag(bars: &DiffBars, vertical: bool, d: &mut rune::Drag, tx: &mut r
                 // the rest of this gesture (data < 0 marks paging).
                 d.data = -1.0;
                 let dir = if along < thumb_start { -1.0 } else { 1.0 };
-                let to = (off + dir * (vp_len - top) * 0.9).clamp(0.0, max_off);
+                let to = (off + dir * span * 0.9).clamp(0.0, max_off);
                 scroll(tx, to);
             }
         }

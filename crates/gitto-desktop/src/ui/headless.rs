@@ -2092,10 +2092,11 @@ fn the_diff_view_scroll_bars_sit_outside_the_viewport_like_the_file_view() {
                 "{label}: the sticky file header does not cover the lane: sticky {sticky:?}, lane {lane:?}"
             );
         }
-        // The vertical track starts below the sticky file header while a
-        // whole comparison shows (header_top 36 + inset 4), and hugs the
-        // viewport top for a single file (inset 4 alone): it must not
-        // start part-way down beyond that offset.
+        // The vertical track spans the whole viewport from the 4pt inset.
+        // The overview's sticky header no longer offsets its start: the
+        // track begins at the lane's top (inset 4), above the header's
+        // bottom, and a single file's bar starts at the same inset. Its
+        // bottom stops at the same 4pt inset in both cases.
         if single {
             assert!(
                 vtrack[1] <= scroll[1] + 10.0,
@@ -2103,10 +2104,14 @@ fn the_diff_view_scroll_bars_sit_outside_the_viewport_like_the_file_view() {
             );
         } else {
             assert!(
-                (vtrack[1] - (scroll[1] + 40.0)).abs() < 2.0,
-                "{label}: vertical track starts below the sticky header offset: track {vtrack:?}, scroll {scroll:?}"
+                (vtrack[1] - (scroll[1] + 4.0)).abs() < 2.0,
+                "{label}: vertical track starts at the lane top, not below the sticky header: track {vtrack:?}, scroll {scroll:?}"
             );
         }
+        assert!(
+            (vtrack[1] + vtrack[3] - (scroll[1] + scroll[3] - 4.0)).abs() < 2.0,
+            "{label}: vertical track spans the viewport to its bottom inset: track {vtrack:?}, scroll {scroll:?}"
+        );
         let (vthumb, vfill) = rt
             .elements()
             .into_iter()
