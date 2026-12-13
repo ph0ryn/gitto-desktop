@@ -42,25 +42,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Windows は対象外。spec / verification に起動経路と実機確認が無い。
         include:
           - { runner: macos-15, target: aarch64-apple-darwin, name: macos-aarch64 }
-          - { runner: macos-15, target: x86_64-apple-darwin, name: macos-x86_64 }
           - { runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu, name: linux-x86_64 }
           - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, name: linux-aarch64 }
+          - { runner: windows-2025, target: x86_64-pc-windows-msvc, name: windows-x86_64 }
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      # Intel macOS の runner は廃止方向なので、Apple Silicon から --target で作る。
       - name: Install Rust
         run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-          rustup default "$RUST_TOOLCHAIN"
+          rustup toolchain install "${{ env.RUST_TOOLCHAIN }}" --profile minimal
+          rustup default "${{ env.RUST_TOOLCHAIN }}"
           rustup target add "${{ matrix.target }}"
       - name: cargo build --release --locked --workspace
         run: cargo build --release --locked --workspace --target "${{ matrix.target }}"
-      - name: Package
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
         run: |
           version="${GITHUB_REF_NAME#v}"
           stage="gitto-${version}-${{ matrix.name }}"
@@ -70,10 +69,23 @@ jobs:
              README.md \
              "dist/${stage}/"
           tar -C dist -czf "dist/${stage}.tar.gz" "${stage}"
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          $stage = "gitto-$version-${{ matrix.name }}"
+          New-Item -ItemType Directory -Force -Path "dist/$stage" | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/gitto-desktop.exe",
+                    "target/${{ matrix.target }}/release/gitto.exe",
+                    "README.md" -Destination "dist/$stage/"
+          Compress-Archive -Path "dist/$stage" -DestinationPath "dist/$stage.zip"
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: gitto-${{ matrix.name }}
-          path: dist/*.tar.gz
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
           if-no-files-found: error
 
   # 公開権限を持つのはこのジョブだけ。
@@ -88,8 +100,6 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Write checksums
-        run: cd dist && sha256sum ./*.tar.gz > SHA256SUMS
       - name: gh release create
         run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "$GITHUB_REF_NAME" dist/*
         env:

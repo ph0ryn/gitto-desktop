@@ -13,9 +13,7 @@
       version = manifest.workspace.package.version;
       runeRev = manifest.workspace.dependencies.rune.rev;
 
-      # x86_64-darwin は nixpkgs 26.11 で打ち切られており、
-      # nixpkgs.legacyPackages.x86_64-darwin は評価時に throw する。Intel macOS の
-      # 配布物は release.yml の Cargo ビルド（--target x86_64-apple-darwin）で作る。
+      # x86_64-darwin は nixpkgs 26.11 で打ち切られており対象外とする。
       systems = [
         "aarch64-darwin"
         "aarch64-linux"

@@ -26,8 +26,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # aarch64-darwin と x86_64-linux を代表として回す。x86_64-darwin と
-        # aarch64-linux は release.yml の Cargo ビルドで検証する。
+        # aarch64-darwin と x86_64-linux を代表として回す。aarch64-linux は
+        # release.yml の Cargo ビルドで検証する。
         include:
           - runner: macos-15
           - runner: ubuntu-24.04
