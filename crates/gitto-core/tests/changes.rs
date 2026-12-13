@@ -355,3 +355,47 @@ fn tree_propagates_marks_and_includes_deleted_paths() {
     assert!(changed_only.file_count < tree.file_count);
     assert!(!list.has_conflicts);
 }
+
+#[test]
+fn refreshing_a_tree_reuses_only_unchanged_roots() {
+    let repo = TestRepo::new();
+    repo.write("src/deep/a", "one");
+    repo.write("docs/b", "two");
+    repo.commit_all("base");
+    let repository = repo.open();
+    let comparison = repository.open_working_tree().unwrap();
+    let mut session = repository.read_session();
+    let mut refresh = || {
+        let changes = repository
+            .changes(&comparison, &ReadOptions::default())
+            .unwrap();
+        let files = repository.all_files(comparison.new).unwrap();
+        let expected =
+            gitto_core::FileTree::from_entries(files.clone(), &changes, TreeOptions::default());
+        let actual = session.refresh_tree(files, &changes);
+        assert_eq!(actual.file_count, expected.file_count);
+        assert!(actual.roots().eq(&expected.roots));
+        actual
+    };
+    let initial = refresh();
+    repo.write("src/deep/a", "changed");
+    let changed = refresh();
+    assert!(std::ptr::eq(
+        initial.roots().next().unwrap(),
+        changed.roots().next().unwrap()
+    ));
+    assert!(!std::ptr::eq(
+        initial.roots().last().unwrap(),
+        changed.roots().last().unwrap()
+    ));
+    repo.write("src/deep/a", "more\nlines");
+    let saved = refresh();
+    assert!(std::ptr::eq(
+        changed.roots().last().unwrap(),
+        saved.roots().last().unwrap()
+    ));
+    repo.remove("docs/b");
+    repo.write("src/new", "new");
+    repo.write("top", "new");
+    refresh();
+}

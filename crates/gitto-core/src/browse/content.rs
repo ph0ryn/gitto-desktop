@@ -161,6 +161,7 @@ impl Repository {
             blobs: blob::BlobBatch::new(self.runner()),
             commits: HashMap::new(),
             text: TextCache::default(),
+            tree: Default::default(),
         }
     }
 
@@ -311,6 +312,7 @@ impl TextCache {
 /// life of the session; the index and the working tree are not, so a session
 /// only shares their listings inside a single call (`docs/architecture.md:57`).
 pub struct ReadSession {
+    pub(super) tree: std::sync::Weak<super::tree::TreeSnapshot>,
     text: TextCache,
     repo: Repository,
     /// Resident `cat-file --batch` child, started on the first blob read.

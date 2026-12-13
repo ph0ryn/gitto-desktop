@@ -2688,13 +2688,7 @@ impl State {
 
     pub fn roots(&self) -> Vec<String> {
         self.active_view()
-            .map(|view| {
-                view.tree
-                    .roots
-                    .iter()
-                    .map(|node| node.name.clone())
-                    .collect()
-            })
+            .map(|view| view.tree.roots().map(|node| node.name.clone()).collect())
             .unwrap_or_default()
     }
 
@@ -3433,7 +3427,7 @@ impl State {
             }
         }
         let mut folders = BTreeSet::new();
-        for root in &view.tree.roots {
+        for root in view.tree.roots() {
             collect(root, &mut folders);
         }
         self.expanded.entry(tab).or_default().extend(folders);
@@ -4286,11 +4280,13 @@ fn mark_status(mark: Option<&ChangeMark>) -> Option<ChangeStatus> {
     }
 }
 
-fn folders_first(nodes: &[TreeNode]) -> impl Iterator<Item = &TreeNode> {
+fn folders_first<'a>(
+    nodes: impl Iterator<Item = &'a TreeNode> + Clone,
+) -> impl Iterator<Item = &'a TreeNode> {
     nodes
-        .iter()
+        .clone()
         .filter(|n| n.kind == NodeKind::Directory)
-        .chain(nodes.iter().filter(|n| n.kind != NodeKind::Directory))
+        .chain(nodes.filter(|n| n.kind != NodeKind::Directory))
 }
 
 /// What one pass over the tree collects for the row builder.
@@ -4363,7 +4359,7 @@ fn push_tree_rows<'a>(
         });
         // A filter opens the folders that lead to a match.
         if expanded.contains(&node.path) || (filtered && matched) {
-            for child in folders_first(&node.children) {
+            for child in folders_first(node.children.iter()) {
                 push_tree_rows(rows, child, depth + 1, expanded, query, walk);
             }
         }
@@ -4396,11 +4392,11 @@ fn build_tree_rows(view: &LoadedView, expanded: &BTreeSet<RepoPath>, query: &str
             walk.unread_paths.insert(path);
         }
     }
-    for node in &view.tree.roots {
+    for node in view.tree.roots() {
         widen_tree(node, query, &mut walk);
     }
     let mut rows = Vec::new();
-    for node in folders_first(&view.tree.roots) {
+    for node in folders_first(view.tree.roots()) {
         push_tree_rows(&mut rows, node, 0, expanded, query, &walk);
     }
     rows

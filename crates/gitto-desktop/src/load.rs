@@ -16,10 +16,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use gitto_core::browse::read_state::RegistrationId;
 use gitto_core::{
     ChangeList, ChangeRow, ChangeStatus, Comparison, ComparisonKey, ContentState, DiffOptions,
-    DiffOutcome, DiffSide, Endpoint, FileChange, FileTree, FileVersions, FileView, HistoryPage,
+    DiffOutcome, DiffSide, Endpoint, FileChange, FileVersions, FileView, HistoryPage,
     HistoryRequest, NonTextReason, ReadKey, ReadLimits, ReadOptions, ReadSession, ReadStamp,
-    RepoPath, Repository, SearchRequest, SearchResults, SideContent, TreeOptions, ViewRequest,
-    line_diff,
+    RepoPath, Repository, SearchRequest, SearchResults, SideContent, ViewRequest, line_diff,
 };
 
 use crate::persist::StoredRead;
@@ -97,7 +96,7 @@ pub struct LoadedView {
     pub branch: Option<String>,
     pub comparison: Comparison,
     pub changes: ChangeList,
-    pub tree: FileTree,
+    pub tree: Arc<gitto_core::browse::tree::TreeSnapshot>,
     pub file: Option<LoadedFile>,
     /// Why the selected file could not be read. Distinguished from no selection
     /// and from an empty file (`docs/spec.md:59`).
@@ -937,7 +936,7 @@ fn read_view(
     if options.is_cancelled() {
         return Err("the read was cancelled".to_owned());
     }
-    let tree = FileTree::from_entries(entries.map_err(describe)?, &changes, TreeOptions::default());
+    let tree = session.refresh_tree(entries.map_err(describe)?, &changes);
     if options.is_cancelled() {
         return Err("the read was cancelled".to_owned());
     }

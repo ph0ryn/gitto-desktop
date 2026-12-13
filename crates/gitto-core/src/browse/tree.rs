@@ -1,7 +1,9 @@
 //! File tree with change marks propagated to parent directories.
 
+use super::changes::{ChangeList, FileChange};
 use std::collections::BTreeMap;
 use std::fs;
+use std::sync::Arc;
 
 use crate::browse::changes::{ChangeStatus, ChangesError};
 use crate::browse::content::FileMode;
@@ -136,9 +138,17 @@ impl FileTree {
         changes: &crate::browse::changes::ChangeList,
         tree_options: TreeOptions,
     ) -> Self {
+        Self::build(base, &changes.changes, tree_options)
+    }
+
+    fn build<'a>(
+        base: Vec<FileEntry>,
+        changes: impl IntoIterator<Item = &'a FileChange>,
+        tree_options: TreeOptions,
+    ) -> Self {
         let mut marks: BTreeMap<RepoPath, ChangeMark> = BTreeMap::new();
         let mut deleted_modes: BTreeMap<RepoPath, FileMode> = BTreeMap::new();
-        for change in &changes.changes {
+        for change in changes {
             let Some(path) = change.new_path.clone().or_else(|| change.old_path.clone()) else {
                 continue;
             };
@@ -370,4 +380,115 @@ fn build_tree(
         }
     }
     nodes
+}
+
+/// Marks propagate to ancestors, never to sibling roots. A weak reference
+/// in the session lets evicting a tab release all its nodes.
+#[derive(Debug)]
+pub struct TreeSnapshot {
+    pub file_count: usize,
+    roots: Vec<Arc<Root>>,
+}
+
+#[derive(Debug)]
+struct Root {
+    fingerprint: blake3::Hash,
+    count: usize,
+    node: TreeNode,
+}
+
+impl TreeSnapshot {
+    pub fn roots(&self) -> impl DoubleEndedIterator<Item = &TreeNode> + Clone {
+        self.roots.iter().map(|root| &root.node)
+    }
+}
+
+#[derive(Default)]
+struct Group<'a> {
+    files: Vec<FileEntry>,
+    changes: Vec<&'a FileChange>,
+}
+
+impl Group<'_> {
+    // Include the inputs FileTree::build uses. Line counts and content
+    // digests change on saves but do not affect the tree.
+    fn fingerprint(&self) -> blake3::Hash {
+        let mut hash = blake3::Hasher::new();
+        hash.update(&self.files.len().to_le_bytes());
+        for file in &self.files {
+            hash.update(file.path.as_bytes())
+                .update(&[0, file.mode as u8]);
+        }
+        for change in &self.changes {
+            let path = change
+                .new_path
+                .as_ref()
+                .or(change.old_path.as_ref())
+                .unwrap();
+            hash.update(path.as_bytes()).update(&[
+                0,
+                change.row as u8,
+                change.status as u8,
+                change.old_mode.map_or(u8::MAX, |mode| mode as u8),
+            ]);
+        }
+        hash.finalize()
+    }
+}
+
+impl super::content::ReadSession {
+    /// Revalidate membership and modes even after missed watcher events,
+    /// but rebuild only roots whose tree inputs changed.
+    pub fn refresh_tree(
+        &mut self,
+        files: Vec<FileEntry>,
+        changes: &ChangeList,
+    ) -> Arc<TreeSnapshot> {
+        fn name(path: &RepoPath) -> &[u8] {
+            path.as_bytes().split(|b| *b == b'/').next().unwrap()
+        }
+        let mut groups = BTreeMap::<Vec<u8>, Group>::new();
+        for file in files {
+            groups
+                .entry(name(&file.path).to_vec())
+                .or_default()
+                .files
+                .push(file);
+        }
+        for change in &changes.changes {
+            if let Some(path) = change.new_path.as_ref().or(change.old_path.as_ref()) {
+                groups
+                    .entry(name(path).to_vec())
+                    .or_default()
+                    .changes
+                    .push(change);
+            }
+        }
+        let previous = self.tree.upgrade();
+        let mut roots = Vec::with_capacity(groups.len());
+        for (name, group) in groups {
+            let fingerprint = group.fingerprint();
+            if let Some(old) = &previous
+                && let Ok(index) = old
+                    .roots
+                    .binary_search_by(|root| root.node.path.as_bytes().cmp(&name))
+                && old.roots[index].fingerprint == fingerprint
+            {
+                roots.push(old.roots[index].clone());
+                continue;
+            }
+            let mut tree = FileTree::build(group.files, group.changes, TreeOptions::default());
+            roots.push(Arc::new(Root {
+                fingerprint,
+                count: tree.file_count,
+                node: tree.roots.pop().expect("nonempty root group"),
+            }));
+        }
+        let snapshot = Arc::new(TreeSnapshot {
+            file_count: roots.iter().map(|root| root.count).sum(),
+            roots,
+        });
+        self.tree = Arc::downgrade(&snapshot);
+        snapshot
+    }
 }
