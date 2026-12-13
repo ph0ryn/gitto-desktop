@@ -53,6 +53,10 @@ pub(in crate::ui) fn changes_pane(state: &State, p: &Palette) -> El {
         })
         .unwrap_or((0, 0, 0));
     let changes = state.change_items();
+    // The selected change, resolved once per frame: the row builder below
+    // runs per visible row, and `selected_change_index` walks the whole
+    // change list for a `Selection::Path` selection.
+    let selected_change = state.selected_change_index();
     pane = pane.child(pane_header(state, p, "Changes", count));
     if count > 0
         && changes
@@ -149,7 +153,9 @@ pub(in crate::ui) fn changes_pane(state: &State, p: &Palette) -> El {
                         Some(ChangeItem::Change { index, depth }) => state
                             .active_view()
                             .and_then(|v| v.changes.changes.get(*index))
-                            .map(|change| change_row(state, &palette, *index, *depth, change))
+                            .map(|change| {
+                                change_row(state, &palette, *index, *depth, change, selected_change)
+                            })
                             .unwrap_or_else(el),
                         None => el(),
                     },
@@ -200,9 +206,10 @@ fn change_row(
     index: usize,
     depth: usize,
     change: &gitto_core::FileChange,
+    selected_change: Option<usize>,
 ) -> El {
     let read = state.is_row_read(index);
-    let selected = state.selected_change_index() == Some(index);
+    let selected = selected_change == Some(index);
     let current = state
         .tabs
         .active()

@@ -1,12 +1,14 @@
 //! Background reads: comparisons, changes, trees, file contents, history and
 //! search.
 //!
-//! Git runs off the UI thread (`docs/architecture.md:45`). Every request carries
-//! the tab and the generation it was made for; the app drops answers that no
-//! longer match (`docs/architecture.md:51`).
+//! Git runs off the UI thread (`docs/architecture.md:45`). Two workers split the
+//! work: the primary lane serves the view and the selected file, so selecting a
+//! file never waits behind a history page or a search on the auxiliary lane.
+//! Every request carries the tab and the generation it was made for; the app
+//! drops answers that no longer match (`docs/architecture.md:51`).
 
-use std::collections::HashSet;
-use std::collections::VecDeque;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Condvar, Mutex};
@@ -14,13 +16,14 @@ use std::sync::{Arc, Condvar, Mutex};
 use gitto_core::browse::read_state::RegistrationId;
 use gitto_core::{
     ChangeList, ChangeRow, ChangeStatus, Comparison, ComparisonKey, ContentState, DiffOptions,
-    DiffOutcome, Endpoint, FileChange, FileTree, FileVersions, FileView, HistoryPage,
-    HistoryRequest, ReadKey, ReadLimits, ReadOptions, ReadStamp, RepoPath, Repository,
-    SearchRequest, SearchResults, SideContent, TreeOptions, ViewRequest, line_diff,
+    DiffOutcome, DiffSide, Endpoint, FileChange, FileTree, FileVersions, FileView, HistoryPage,
+    HistoryRequest, NonTextReason, ReadKey, ReadLimits, ReadOptions, ReadSession, ReadStamp,
+    RepoPath, Repository, SearchRequest, SearchResults, SideContent, TreeOptions, ViewRequest,
+    line_diff,
 };
 
 use crate::persist::StoredRead;
-use crate::session::{ChangeId, ConflictSide, Ticket, worktree_matches_index};
+use crate::session::{ChangeId, ConflictSide, Generation, Ticket, worktree_matches_index};
 
 /// What the user selected in the tree or the change list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,6 +130,12 @@ pub enum Outcome {
         ticket: Ticket,
         result: Result<Box<LoadedView>, String>,
     },
+    /// One file of a view that the app already holds, read on its own.
+    File {
+        ticket: Ticket,
+        selection: Selection,
+        result: Result<Box<LoadedFile>, String>,
+    },
     History {
         ticket: Ticket,
         request: HistoryRequest,
@@ -144,6 +153,28 @@ pub enum Outcome {
     },
 }
 
+/// The two read lanes.
+///
+/// The primary lane serves the view and the selected file; the auxiliary lane
+/// serves history, search and whole-file reads. A long `git log` or `git grep`
+/// therefore never blocks a file selection (`docs/architecture.md:45`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Lane {
+    Primary,
+    Aux,
+}
+
+/// What one request reads, used to tell which waiting or running request a new
+/// one replaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    View,
+    File,
+    FullText,
+    History,
+    Search,
+}
+
 enum Job {
     View {
         ticket: Ticket,
@@ -154,6 +185,21 @@ enum Job {
         stored: Vec<StoredRead>,
         limits: ReadLimits,
         conflict: Option<ConflictSide>,
+        cancel: gitto_core::CancelToken,
+    },
+    /// One file of a comparison the app already read, without relisting the
+    /// view it belongs to.
+    File {
+        ticket: Ticket,
+        registration: u64,
+        worktree: PathBuf,
+        comparison: Comparison,
+        change: Option<FileChange>,
+        has_conflicts: bool,
+        selection: Selection,
+        limits: ReadLimits,
+        conflict: Option<ConflictSide>,
+        compute_diff: bool,
         cancel: gitto_core::CancelToken,
     },
     FullText {
@@ -187,6 +233,7 @@ impl Job {
     fn tab(&self) -> u64 {
         match self {
             Job::View { ticket, .. }
+            | Job::File { ticket, .. }
             | Job::FullText { ticket, .. }
             | Job::History { ticket, .. }
             | Job::Search { ticket, .. } => ticket.tab,
@@ -196,31 +243,125 @@ impl Job {
     fn cancel_token(&self) -> &gitto_core::CancelToken {
         match self {
             Job::View { cancel, .. }
+            | Job::File { cancel, .. }
             | Job::FullText { cancel, .. }
             | Job::History { cancel, .. }
             | Job::Search { cancel, .. } => cancel,
         }
     }
 
-    fn generation(&self) -> crate::session::Generation {
+    fn generation(&self) -> Generation {
         match self {
             Job::View { ticket, .. }
+            | Job::File { ticket, .. }
             | Job::FullText { ticket, .. }
             | Job::History { ticket, .. }
             | Job::Search { ticket, .. } => ticket.generation,
         }
     }
+
+    fn lane(&self) -> Lane {
+        match self {
+            Job::View { .. } | Job::File { .. } => Lane::Primary,
+            Job::FullText { .. } | Job::History { .. } | Job::Search { .. } => Lane::Aux,
+        }
+    }
+
+    fn kind(&self) -> Kind {
+        match self {
+            Job::View { .. } => Kind::View,
+            Job::File { .. } => Kind::File,
+            Job::FullText { .. } => Kind::FullText,
+            Job::History { .. } => Kind::History,
+            Job::Search { .. } => Kind::Search,
+        }
+    }
+
+    /// Whether this request makes the waiting `queued` one unnecessary
+    /// (`docs/architecture.md:51`).
+    ///
+    /// A newer generation always wins. Within one generation only a repeated
+    /// request of the same kind replaces its predecessor: the last of a burst of
+    /// file selections is the only one worth reading, and a new search makes
+    /// the waiting query obsolete.
+    fn supersedes(&self, queued: &Job) -> bool {
+        if queued.tab() != self.tab() {
+            return false;
+        }
+        if queued.generation() < self.generation() {
+            return true;
+        }
+        if queued.generation() > self.generation() {
+            return false;
+        }
+        match (self.kind(), queued.kind()) {
+            (Kind::History, Kind::History) => self.starts_history(),
+            (kind, waiting) => kind == waiting,
+        }
+    }
+
+    /// Whether this request opens a history list at its first page.
+    fn starts_history(&self) -> bool {
+        match self {
+            Job::History { offset, .. } => *offset == 0,
+            _ => false,
+        }
+    }
+
+    /// Whether this request makes the job already running pointless.
+    ///
+    /// Only the primary lane aborts a running read, and only one of its own
+    /// kind: a newer file selection makes the older file read wasted work, while
+    /// a file selection must never discard the view its tab is still waiting
+    /// for.
+    fn cancels(&self, running: &Running) -> bool {
+        self.lane() == Lane::Primary
+            && running.kind == self.kind()
+            && running.generation <= self.generation()
+    }
 }
 
-/// The requests waiting for the one read worker.
+/// The job a lane runs right now.
+struct Running {
+    kind: Kind,
+    generation: Generation,
+    cancel: gitto_core::CancelToken,
+}
+
+/// The requests waiting for the read workers.
 #[derive(Default)]
 struct Queue {
     jobs: VecDeque<Job>,
     /// The tab whose requests run first; every other tab's waiting job is
     /// discarded (`docs/architecture.md:51`).
     active: Option<u64>,
-    /// Cancellation handles of the jobs now running, by tab.
-    running: std::collections::HashMap<u64, gitto_core::CancelToken>,
+    /// Cancellation handles of the jobs now running, by lane and tab. The two
+    /// lanes run at the same time, so a tab can have one job on each.
+    running: HashMap<(Lane, u64), Running>,
+}
+
+impl Queue {
+    /// Takes `job` unless its tab is asleep, dropping everything it replaces.
+    fn accept(&mut self, job: Job) {
+        if self.active.is_some() && self.active != Some(job.tab()) {
+            job.cancel_token().cancel();
+            return;
+        }
+        self.jobs.retain(|queued| {
+            let superseded = job.supersedes(queued);
+            if superseded {
+                queued.cancel_token().cancel();
+            }
+            !superseded
+        });
+        if let Some(running) = self.running.get(&(job.lane(), job.tab()))
+            && job.cancels(running)
+        {
+            // The worker drops the answer of a cancelled read.
+            running.cancel.cancel();
+        }
+        self.jobs.push_back(job);
+    }
 }
 
 #[derive(Default)]
@@ -241,37 +382,18 @@ impl Backend {
         let (out_tx, out_rx) = mpsc::channel::<Outcome>();
         let waker: Arc<Mutex<Option<rune::Waker>>> = Arc::new(Mutex::new(None));
         let queue = Arc::new(SharedQueue::default());
-        let worker_queue = Arc::clone(&queue);
-        let worker_waker = Arc::clone(&waker);
-        std::thread::Builder::new()
-            .name("gitto-reads".to_owned())
-            .spawn(move || {
-                let worker_queue = worker_queue;
-                loop {
-                    let Some(job) = take_next(&worker_queue) else {
-                        continue;
-                    };
-                    if job.cancel_token().is_cancelled() {
-                        continue;
-                    }
-                    let tab = job.tab();
-                    if let Ok(mut state) = worker_queue.state.lock() {
-                        state.running.insert(tab, job.cancel_token().clone());
-                    }
-                    let outcome = run(job);
-                    if let Ok(mut state) = worker_queue.state.lock() {
-                        state.running.remove(&tab);
-                    }
-                    if let Some(outcome) = outcome {
-                        let _ = out_tx.send(outcome);
-                        if let Some(waker) = worker_waker.lock().ok().and_then(|slot| slot.clone())
-                        {
-                            waker();
-                        }
-                    }
-                }
-            })
-            .expect("spawn the read worker");
+        for (name, lane) in [
+            ("gitto-reads-primary", Lane::Primary),
+            ("gitto-reads-aux", Lane::Aux),
+        ] {
+            let worker_queue = Arc::clone(&queue);
+            let worker_waker = Arc::clone(&waker);
+            let worker_out = out_tx.clone();
+            std::thread::Builder::new()
+                .name(name.to_owned())
+                .spawn(move || work(&worker_queue, &worker_waker, &worker_out, lane))
+                .expect("spawn a read worker");
+        }
         Backend {
             queue,
             rx: out_rx,
@@ -304,9 +426,9 @@ impl Backend {
                 keep
             });
             // Every running read belongs to an older generation once the
-            // selection or the point changes.
-            for cancel in state.running.values() {
-                cancel.cancel();
+            // selection or the point changes, on either lane.
+            for running in state.running.values() {
+                running.cancel.cancel();
             }
         }
         self.queue.wake.notify_all();
@@ -314,19 +436,7 @@ impl Backend {
 
     fn enqueue(&self, job: Job) {
         if let Ok(mut state) = self.queue.state.lock() {
-            if state.active.is_some() && state.active != Some(job.tab()) {
-                job.cancel_token().cancel();
-            } else {
-                // Requests of an older generation never need to run.
-                state.jobs.retain(|queued| {
-                    let stale = queued.tab() == job.tab() && queued.generation() < job.generation();
-                    if stale {
-                        queued.cancel_token().cancel();
-                    }
-                    !stale
-                });
-                state.jobs.push_back(job);
-            }
+            state.accept(job);
         }
         self.queue.wake.notify_all();
     }
@@ -368,6 +478,43 @@ impl Backend {
             path,
             limits,
             cancel: gitto_core::CancelToken::new(),
+        });
+    }
+
+    /// Reads one file of a comparison the app already shows, without reloading
+    /// the whole view.
+    ///
+    /// `change` is the row of a change selection; `has_conflicts` comes from the
+    /// change list, so a conflict-free path needs no `git ls-files` lookup.
+    /// `compute_diff` lets a file-only read skip the line alignment it does not
+    /// display.
+    #[allow(clippy::too_many_arguments)]
+    pub fn request_file(
+        &self,
+        ticket: Ticket,
+        registration: u64,
+        worktree: &Path,
+        comparison: Comparison,
+        change: Option<FileChange>,
+        has_conflicts: bool,
+        selection: Selection,
+        limits: ReadLimits,
+        conflict: Option<ConflictSide>,
+        compute_diff: bool,
+        cancel: gitto_core::CancelToken,
+    ) {
+        self.enqueue(Job::File {
+            ticket,
+            registration,
+            worktree: worktree.to_path_buf(),
+            comparison,
+            change,
+            has_conflicts,
+            selection,
+            limits,
+            conflict,
+            compute_diff,
+            cancel,
         });
     }
 
@@ -413,9 +560,9 @@ impl Default for Backend {
     }
 }
 
-/// Removes and returns the next job the active tab asked for, dropping every
-/// waiting job of another tab (`docs/architecture.md:51`).
-fn take_next(shared: &SharedQueue) -> Option<Job> {
+/// Removes and returns the next job of `lane` the active tab asked for,
+/// dropping every waiting job of another tab (`docs/architecture.md:51`).
+fn take_next(shared: &SharedQueue, lane: Lane) -> Option<Job> {
     let Ok(mut state) = shared.state.lock() else {
         return None;
     };
@@ -429,11 +576,9 @@ fn take_next(shared: &SharedQueue) -> Option<Job> {
                 keep
             });
         }
-        if let Some(pos) = state
-            .jobs
-            .iter()
-            .position(|job| state.active.is_none() || state.active == Some(job.tab()))
-        {
+        if let Some(pos) = state.jobs.iter().position(|job| {
+            job.lane() == lane && (state.active.is_none() || state.active == Some(job.tab()))
+        }) {
             return state.jobs.remove(pos);
         }
         state = shared.wake.wait(state).ok()?;
@@ -447,6 +592,42 @@ pub struct ReadContext {
     pub stored: Vec<StoredRead>,
     pub conflict: Option<ConflictSide>,
     pub cancel: gitto_core::CancelToken,
+}
+
+/// Serves one lane until the window is gone.
+fn work(
+    queue: &SharedQueue,
+    waker: &Mutex<Option<rune::Waker>>,
+    out: &mpsc::Sender<Outcome>,
+    lane: Lane,
+) {
+    loop {
+        let Some(job) = take_next(queue, lane) else {
+            continue;
+        };
+        if job.cancel_token().is_cancelled() {
+            continue;
+        }
+        let tab = job.tab();
+        let running = Running {
+            kind: job.kind(),
+            generation: job.generation(),
+            cancel: job.cancel_token().clone(),
+        };
+        if let Ok(mut state) = queue.state.lock() {
+            state.running.insert((lane, tab), running);
+        }
+        let outcome = run(job);
+        if let Ok(mut state) = queue.state.lock() {
+            state.running.remove(&(lane, tab));
+        }
+        if let Some(outcome) = outcome {
+            let _ = out.send(outcome);
+            if let Some(waker) = waker.lock().ok().and_then(|slot| slot.clone()) {
+                waker();
+            }
+        }
+    }
 }
 
 fn run(job: Job) -> Option<Outcome> {
@@ -486,6 +667,39 @@ fn run(job: Job) -> Option<Outcome> {
                 result: result.map(Box::new),
             }
         }
+        Job::File {
+            ticket,
+            registration,
+            worktree,
+            comparison,
+            change,
+            has_conflicts,
+            selection,
+            limits,
+            conflict,
+            compute_diff,
+            cancel,
+        } => {
+            let result = load_file_only(
+                registration,
+                &worktree,
+                &comparison,
+                change,
+                has_conflicts,
+                selection.clone(),
+                &limits,
+                conflict,
+                compute_diff,
+            );
+            if cancel.is_cancelled() {
+                return None;
+            }
+            Outcome::File {
+                ticket,
+                selection,
+                result: result.map(Box::new),
+            }
+        }
         Job::FullText {
             ticket,
             registration,
@@ -516,14 +730,13 @@ fn run(job: Job) -> Option<Outcome> {
                 offset,
                 limit,
             };
-            let result = (|| {
-                let repo = Repository::discover(&worktree).map_err(describe)?;
+            let result = with_repository(&worktree, |repo, _session| {
                 repo.history(
                     &request,
                     &ReadOptions::new(limits).with_cancel(cancel.clone()),
                 )
                 .map_err(describe)
-            })();
+            });
             if cancel.is_cancelled() {
                 return None;
             }
@@ -540,14 +753,13 @@ fn run(job: Job) -> Option<Outcome> {
             limits,
             cancel,
         } => {
-            let result = (|| {
-                let repo = Repository::discover(&worktree).map_err(describe)?;
+            let result = with_repository(&worktree, |repo, _session| {
                 repo.search(
                     &request,
                     &ReadOptions::new(limits).with_cancel(cancel.clone()),
                 )
                 .map_err(describe)
-            })();
+            });
             if cancel.is_cancelled() {
                 return None;
             }
@@ -565,6 +777,89 @@ fn describe(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
+/// Worktrees whose repository one worker keeps open.
+const MAX_CACHED_REPOS: usize = 8;
+
+thread_local! {
+    /// The repositories this worker thread has open. Each lane runs on its own
+    /// thread, so the lanes cache separately and never share a read session.
+    static REPOS: RefCell<WorkerCache> = RefCell::new(WorkerCache::default());
+}
+
+/// A repository and the reader that serves it.
+struct CachedRepo {
+    repo: Repository,
+    session: ReadSession,
+}
+
+impl CachedRepo {
+    /// Whether the cache entry can still serve reads: the worktree still holds
+    /// its `.git` entry and the Git directory it resolved still exists.
+    fn still_present(&self) -> bool {
+        let worktree = self.repo.worktree();
+        worktree.join(".git").exists() && self.repo.git_dir().exists()
+    }
+}
+
+/// The repositories of one worker thread, by worktree.
+#[derive(Default)]
+struct WorkerCache {
+    repos: HashMap<PathBuf, CachedRepo>,
+}
+
+impl WorkerCache {
+    /// The repository of `worktree`, discovered on first use and reused after
+    /// that.
+    fn entry(&mut self, worktree: &Path) -> Result<&mut CachedRepo, String> {
+        // A deleted or re-cloned worktree has no usable entry.
+        if self
+            .repos
+            .get(worktree)
+            .is_some_and(|entry| !entry.still_present())
+        {
+            self.repos.remove(worktree);
+        }
+        if !self.repos.contains_key(worktree) {
+            if self.repos.len() >= MAX_CACHED_REPOS {
+                self.repos.clear();
+            }
+            let repo = Repository::discover(worktree).map_err(describe)?;
+            let session = repo.read_session();
+            self.repos
+                .insert(worktree.to_path_buf(), CachedRepo { repo, session });
+        }
+        Ok(self
+            .repos
+            .get_mut(worktree)
+            .expect("the worktree entry was cached above"))
+    }
+}
+
+/// Runs `read` with the repository and read session of `worktree`.
+///
+/// Reusing both skips the `git rev-parse` group of discovery and keeps the
+/// resident `cat-file --batch` child and the commit tree cache alive between
+/// jobs. A read that failed after its repository went away drops the entry, so
+/// the next job discovers the worktree again instead of failing forever.
+fn with_repository<T>(
+    worktree: &Path,
+    read: impl FnOnce(&Repository, &mut ReadSession) -> Result<T, String>,
+) -> Result<T, String> {
+    REPOS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let (result, gone) = {
+            let entry = cache.entry(worktree)?;
+            let result = read(&entry.repo, &mut entry.session);
+            let gone = result.is_err() && !entry.still_present();
+            (result, gone)
+        };
+        if gone {
+            cache.repos.remove(worktree);
+        }
+        result
+    })
+}
+
 /// Reads a whole view: comparison, changes, tree, and the selected file.
 pub fn load_view(
     registration: u64,
@@ -573,7 +868,29 @@ pub fn load_view(
     selection: Option<Selection>,
     context: ReadContext,
 ) -> Result<LoadedView, String> {
-    let repo = Repository::discover(&worktree).map_err(describe)?;
+    with_repository(&worktree, |repo, session| {
+        read_view(
+            repo,
+            session,
+            registration,
+            &worktree,
+            request,
+            selection,
+            context,
+        )
+    })
+}
+
+/// Reads a whole view through an open repository and its read session.
+fn read_view(
+    repo: &Repository,
+    session: &mut ReadSession,
+    registration: u64,
+    worktree: &Path,
+    request: ViewRequest,
+    selection: Option<Selection>,
+    context: ReadContext,
+) -> Result<LoadedView, String> {
     let options = ReadOptions::new(context.limits.clone()).with_cancel(context.cancel.clone());
     let comparison = repo.open_view(&request).map_err(describe)?;
     // Listing the target files does not depend on status or diff statistics.
@@ -595,29 +912,34 @@ pub fn load_view(
     }
 
     let snapshot = ReadSnapshot {
-        repo: &repo,
+        repo,
         registration,
-        worktree: &worktree,
+        worktree,
         comparison: &comparison,
         changes: &changes,
     };
     let (file, file_error, files, file_failures) = match selection {
         Some(selection) => {
-            match load_file(&snapshot, &selection, &context.limits, context.conflict) {
+            match load_file(
+                &snapshot,
+                session,
+                &selection,
+                &context.limits,
+                context.conflict,
+            ) {
                 Ok(file) => (Some(file), None, Vec::new(), Vec::new()),
                 Err(error) => (None, Some(error), Vec::new(), Vec::new()),
             }
         }
         None => {
-            let (files, failures) = load_all_files(&snapshot, &options);
+            let (files, failures) = load_all_files(&snapshot, session, &options);
             (None, None, files, failures)
         }
     };
 
     // Files just read for display already carry their stamps, so confirming
     // the stored records costs no second read of those sides.
-    let mut loaded_stamps: std::collections::HashMap<ReadKey, ReadStamp> =
-        std::collections::HashMap::new();
+    let mut loaded_stamps: HashMap<ReadKey, ReadStamp> = HashMap::new();
     if let Some(file) = &file {
         loaded_stamps.insert(file.key.clone(), file.stamp.clone());
     }
@@ -626,6 +948,7 @@ pub fn load_view(
     }
     let records = confirmed_records(
         &snapshot,
+        session,
         &context.stored,
         &context.limits,
         &options,
@@ -657,6 +980,7 @@ pub fn load_view(
 /// the pane can tell a failure from an empty file (`docs/spec.md:59`).
 fn load_all_files(
     snapshot: &ReadSnapshot<'_>,
+    session: &mut ReadSession,
     options: &ReadOptions,
 ) -> (LoadedFiles, FileFailures) {
     let mut failures = Vec::new();
@@ -681,10 +1005,10 @@ fn load_all_files(
             .iter()
             .map(|(_, versions, _)| versions.pair.clone())
             .collect();
-        let views = snapshot.repo.file_views(&pairs, &options.limits);
+        let views = session.file_views(&pairs, &options.limits);
         for ((index, versions, key), view) in resolved.into_iter().zip(views) {
             match view {
-                Ok(view) => match finish_loaded_file(snapshot.repo, versions, key, view) {
+                Ok(view) => match finish_loaded_file(snapshot.repo, versions, key, view, true) {
                     Ok(file) => files.push((index, file)),
                     Err(error) => failures.push((index, error)),
                 },
@@ -728,13 +1052,13 @@ pub fn change_read_key(
 /// index listings instead of re-reading both sides of every row.
 fn confirmed_records(
     snapshot: &ReadSnapshot<'_>,
+    session: &mut ReadSession,
     stored: &[StoredRead],
     limits: &ReadLimits,
     options: &ReadOptions,
-    loaded_stamps: &std::collections::HashMap<ReadKey, ReadStamp>,
+    loaded_stamps: &HashMap<ReadKey, ReadStamp>,
 ) -> Vec<(ReadKey, ReadStamp)> {
-    let mut stored_by_key: std::collections::HashMap<ReadKey, &StoredRead> =
-        std::collections::HashMap::new();
+    let mut stored_by_key: HashMap<ReadKey, &StoredRead> = HashMap::new();
     for record in stored {
         if let Some(key) = record.key() {
             stored_by_key.entry(key).or_insert(record);
@@ -767,7 +1091,7 @@ fn confirmed_records(
     if !options.is_cancelled() && !pending.is_empty() {
         let pairs: Vec<gitto_core::VersionPair> =
             pending.iter().map(|(_, _, pair)| pair.clone()).collect();
-        let stamps = snapshot.repo.read_stamps(&pairs, limits);
+        let stamps = session.read_stamps(&pairs, limits);
         for ((index, key, _), stamp) in pending.iter().zip(stamps) {
             let Ok(stamp) = stamp else {
                 continue;
@@ -783,55 +1107,159 @@ fn confirmed_records(
     outcomes.into_iter().flatten().collect()
 }
 
-/// Reads one file of a comparison into content, diff and stamp.
+/// Reads the selected file of a view from the change list the view already
+/// read.
 fn load_file(
     snapshot: &ReadSnapshot<'_>,
+    session: &mut ReadSession,
     selection: &Selection,
     limits: &ReadLimits,
     conflict: Option<ConflictSide>,
 ) -> Result<LoadedFile, String> {
-    let (mut versions, key) = match selection {
+    let change = match selection {
         Selection::Change(id) => {
             let index = change_index(snapshot.comparison, snapshot.changes, id)
                 .ok_or_else(|| "the change no longer exists".to_owned())?;
-            let change = &snapshot.changes.changes[index];
+            snapshot.changes.changes.get(index).cloned()
+        }
+        Selection::Path(path) => snapshot
+            .changes
+            .changes
+            .iter()
+            .find(|change| {
+                change.new_path.as_ref() == Some(path) || change.old_path.as_ref() == Some(path)
+            })
+            .cloned(),
+    };
+    read_file(
+        snapshot.repo,
+        session,
+        FileTarget {
+            registration: snapshot.registration,
+            worktree: snapshot.worktree,
+            comparison: snapshot.comparison,
+            change,
+            has_conflicts: snapshot.changes.has_conflicts,
+            selection,
+            limits,
+            conflict,
+            compute_diff: true,
+        },
+    )
+}
+
+/// What one file read resolves: the selection, the change row that identifies
+/// it and the limits to read it under.
+struct FileTarget<'a> {
+    registration: u64,
+    worktree: &'a Path,
+    comparison: &'a Comparison,
+    /// The change row of the selection, when the caller already knows it.
+    change: Option<FileChange>,
+    /// Whether the change list has a conflict at all, so a conflict-free path
+    /// needs no `git ls-files` lookup.
+    has_conflicts: bool,
+    selection: &'a Selection,
+    limits: &'a ReadLimits,
+    conflict: Option<ConflictSide>,
+    compute_diff: bool,
+}
+
+/// Reads one file of a comparison into content, diff and stamp.
+fn read_file(
+    repo: &Repository,
+    session: &mut ReadSession,
+    target: FileTarget<'_>,
+) -> Result<LoadedFile, String> {
+    let (mut versions, key) = match target.selection {
+        Selection::Change(_) => {
+            let change = target
+                .change
+                .as_ref()
+                .ok_or_else(|| "the change no longer exists".to_owned())?;
             (
-                snapshot
-                    .repo
-                    .change_versions(snapshot.comparison, change)
+                repo.change_versions(target.comparison, change)
                     .map_err(describe)?,
-                snapshot.row_key(change),
+                row_key(
+                    target.registration,
+                    target.worktree,
+                    target.comparison,
+                    change,
+                ),
             )
         }
         Selection::Path(path) => {
-            let key = snapshot
-                .changes
-                .changes
-                .iter()
-                .find(|change| {
-                    change.new_path.as_ref() == Some(path) || change.old_path.as_ref() == Some(path)
+            let versions = repo
+                .path_versions_with_conflicts(target.comparison, path, target.has_conflicts)
+                .map_err(describe)?;
+            let key = target
+                .change
+                .as_ref()
+                .map(|change| {
+                    row_key(
+                        target.registration,
+                        target.worktree,
+                        target.comparison,
+                        change,
+                    )
                 })
-                .map(|change| snapshot.row_key(change))
                 .unwrap_or_else(|| {
                     ReadKey::new(
-                        RegistrationId(snapshot.registration),
-                        snapshot.worktree.to_path_buf(),
-                        snapshot.comparison.key(),
+                        RegistrationId(target.registration),
+                        target.worktree.to_path_buf(),
+                        target.comparison.key(),
                         Some(path.clone()),
                         Some(path.clone()),
                     )
                 });
-            (
-                snapshot
-                    .repo
-                    .path_versions(snapshot.comparison, path)
-                    .map_err(describe)?,
-                key,
-            )
+            (versions, key)
         }
     };
-    choose_conflict_version(&mut versions, conflict);
-    load_versions(snapshot.repo, versions, key, limits)
+    choose_conflict_version(&mut versions, target.conflict);
+    load_versions(
+        repo,
+        session,
+        versions,
+        key,
+        target.limits,
+        target.compute_diff,
+    )
+}
+
+/// Reads one file of a comparison without reloading the whole view.
+///
+/// The caller already holds the view that carries the comparison, so this reads
+/// one file instead of listing every change and file of the view again
+/// (`docs/architecture.md:45`).
+#[allow(clippy::too_many_arguments)]
+pub fn load_file_only(
+    registration: u64,
+    worktree: &Path,
+    comparison: &Comparison,
+    change: Option<FileChange>,
+    has_conflicts: bool,
+    selection: Selection,
+    limits: &ReadLimits,
+    conflict: Option<ConflictSide>,
+    compute_diff: bool,
+) -> Result<LoadedFile, String> {
+    with_repository(worktree, |repo, session| {
+        read_file(
+            repo,
+            session,
+            FileTarget {
+                registration,
+                worktree,
+                comparison,
+                change,
+                has_conflicts,
+                selection: &selection,
+                limits,
+                conflict,
+                compute_diff,
+            },
+        )
+    })
 }
 
 /// Points the old side of a conflicted pair at the version the user chose
@@ -854,22 +1282,36 @@ fn choose_conflict_version(versions: &mut FileVersions, conflict: Option<Conflic
 /// Reads the content, diff and read identity of one resolved pair of versions.
 fn load_versions(
     repo: &Repository,
+    session: &mut ReadSession,
     versions: FileVersions,
     key: ReadKey,
     limits: &ReadLimits,
+    compute_diff: bool,
 ) -> Result<LoadedFile, String> {
-    let view = repo.file_view(&versions.pair, limits).map_err(describe)?;
-    finish_loaded_file(repo, versions, key, view)
+    let view = session
+        .file_view(&versions.pair, limits)
+        .map_err(describe)?;
+    finish_loaded_file(repo, versions, key, view, compute_diff)
 }
 
 /// Builds the diff and read identity of an already-read pair of versions.
+///
+/// The stamp comes from the bytes just read, so it costs no second read of
+/// either side. A read that only needs the contents skips the line alignment;
+/// the sides' states still answer binary, oversized and unreadable in constant
+/// time (`docs/spec.md:63`).
 fn finish_loaded_file(
     repo: &Repository,
     versions: FileVersions,
     key: ReadKey,
     view: FileView,
+    compute_diff: bool,
 ) -> Result<LoadedFile, String> {
-    let diff = line_diff(&view.old, &view.new, DiffOptions::default());
+    let diff = if compute_diff {
+        line_diff(&view.old, &view.new, DiffOptions::default())
+    } else {
+        fast_diff_outcome(&view)
+    };
     let stamp = ReadStamp {
         old: repo.side_stamp(&view.old),
         new: repo.side_stamp(&view.new),
@@ -883,6 +1325,57 @@ fn finish_loaded_file(
     })
 }
 
+/// The diff of a read that was not asked to align any lines.
+fn fast_diff_outcome(view: &FileView) -> DiffOutcome {
+    if let Some(outcome) = side_outcome(&view.old, DiffSide::Old) {
+        return outcome;
+    }
+    if let Some(outcome) = side_outcome(&view.new, DiffSide::New) {
+        return outcome;
+    }
+    empty_diff(view)
+}
+
+/// The outcome for a side that cannot be shown as lines, without diffing.
+fn side_outcome(side: &SideContent, which: DiffSide) -> Option<DiffOutcome> {
+    match &side.state {
+        ContentState::Unreadable { failure } => Some(DiffOutcome::Unavailable {
+            side: which,
+            failure: failure.clone(),
+        }),
+        ContentState::Binary { .. } => Some(DiffOutcome::NotText {
+            reason: NonTextReason::Binary { side: which },
+        }),
+        ContentState::TooLarge { size, .. } => Some(DiffOutcome::NotText {
+            reason: NonTextReason::TooLarge {
+                side: which,
+                size: *size,
+            },
+        }),
+        _ => None,
+    }
+}
+
+/// An empty diff that keeps the paths of both versions.
+///
+/// A [`gitto_core::LineDiff`] can only be built inside the core crate, so the
+/// empty diff is the diff of two absent sides carrying the real versions'
+/// paths: no lines, no hunks and no counts to align. A pane showing a read that
+/// skipped the diff has to render the content, or ask for a read that computes
+/// it.
+fn empty_diff(view: &FileView) -> DiffOutcome {
+    let absent = |side: &SideContent| SideContent {
+        version: side.version.clone(),
+        mode: side.mode,
+        state: ContentState::Absent,
+    };
+    line_diff(
+        &absent(&view.old),
+        &absent(&view.new),
+        DiffOptions::default(),
+    )
+}
+
 /// Marks produced by showing a whole working file: the unstaged comparison, and
 /// the staged one when the index matches the file on disk (`docs/spec.md:68`).
 pub fn full_text_reads(
@@ -891,45 +1384,50 @@ pub fn full_text_reads(
     path: &RepoPath,
     limits: &ReadLimits,
 ) -> Result<Vec<(ReadKey, ReadStamp)>, String> {
-    let repo = Repository::discover(worktree).map_err(describe)?;
-    let mut marks = Vec::new();
-    let unstaged = repo.open_unstaged().map_err(describe)?;
-    let versions = repo.path_versions(&unstaged, path).map_err(describe)?;
-    let view = repo.file_view(&versions.pair, limits).map_err(describe)?;
-    let stamp = ReadStamp {
-        old: repo.side_stamp(&view.old),
-        new: repo.side_stamp(&view.new),
-    };
-    let index_matches_file = worktree_matches_index(&stamp);
-    marks.push((
-        ReadKey::new(
-            RegistrationId(registration),
-            worktree.to_path_buf(),
-            unstaged.key(),
-            versions.old_path.clone(),
-            versions.new_path.clone(),
-        ),
-        stamp,
-    ));
-    if index_matches_file {
-        let staged = repo.open_staged().map_err(describe)?;
-        let versions = repo.path_versions(&staged, path).map_err(describe)?;
-        let view = repo.file_view(&versions.pair, limits).map_err(describe)?;
+    with_repository(worktree, |repo, session| {
+        let mut marks = Vec::new();
+        let unstaged = repo.open_unstaged().map_err(describe)?;
+        let versions = repo.path_versions(&unstaged, path).map_err(describe)?;
+        let view = session
+            .file_view(&versions.pair, limits)
+            .map_err(describe)?;
+        let stamp = ReadStamp {
+            old: repo.side_stamp(&view.old),
+            new: repo.side_stamp(&view.new),
+        };
+        let index_matches_file = worktree_matches_index(&stamp);
         marks.push((
             ReadKey::new(
                 RegistrationId(registration),
                 worktree.to_path_buf(),
-                staged.key(),
+                unstaged.key(),
                 versions.old_path.clone(),
                 versions.new_path.clone(),
             ),
-            ReadStamp {
-                old: repo.side_stamp(&view.old),
-                new: repo.side_stamp(&view.new),
-            },
+            stamp,
         ));
-    }
-    Ok(marks)
+        if index_matches_file {
+            let staged = repo.open_staged().map_err(describe)?;
+            let versions = repo.path_versions(&staged, path).map_err(describe)?;
+            let view = session
+                .file_view(&versions.pair, limits)
+                .map_err(describe)?;
+            marks.push((
+                ReadKey::new(
+                    RegistrationId(registration),
+                    worktree.to_path_buf(),
+                    staged.key(),
+                    versions.old_path.clone(),
+                    versions.new_path.clone(),
+                ),
+                ReadStamp {
+                    old: repo.side_stamp(&view.old),
+                    new: repo.side_stamp(&view.new),
+                },
+            ));
+        }
+        Ok(marks)
+    })
 }
 
 /// Text of one side, for display.
@@ -1058,6 +1556,7 @@ mod tests {
     fn stored_reads_are_confirmed_only_while_the_content_is_unchanged() {
         let dir = repo_with_changes();
         let repo = Repository::discover(dir.path()).unwrap();
+        let mut session = repo.read_session();
         let comparison = repo.open_working_tree().unwrap();
         let changes = repo.changes(&comparison, &ReadOptions::default()).unwrap();
         let change = &changes.changes[0];
@@ -1076,19 +1575,21 @@ mod tests {
         };
         let confirmed = confirmed_records(
             &snapshot,
+            &mut session,
             std::slice::from_ref(&record),
             &ReadLimits::default(),
             &ReadOptions::default(),
-            &std::collections::HashMap::new(),
+            &HashMap::new(),
         );
         assert_eq!(confirmed.len(), 1);
         std::fs::write(dir.path().join("a.txt"), "changed again\n").unwrap();
         let confirmed = confirmed_records(
             &snapshot,
+            &mut session,
             &[record],
             &ReadLimits::default(),
             &ReadOptions::default(),
-            &std::collections::HashMap::new(),
+            &HashMap::new(),
         );
         assert!(confirmed.is_empty(), "new content is unread again");
     }
@@ -1173,38 +1674,180 @@ mod tests {
         );
     }
 
-    fn test_job(tab: u64) -> Job {
+    fn ticket(tab: u64, generation: u64) -> Ticket {
+        Ticket {
+            tab,
+            generation: Generation(generation),
+        }
+    }
+
+    fn history_job(tab: u64, generation: u64, offset: usize) -> Job {
         Job::History {
-            ticket: Ticket {
-                tab,
-                generation: crate::session::Generation::default(),
-            },
+            ticket: ticket(tab, generation),
             worktree: PathBuf::from("/nonexistent"),
             from: Endpoint::Head,
             path: None,
-            offset: 0,
+            offset,
             limit: 1,
             limits: ReadLimits::default(),
             cancel: gitto_core::CancelToken::new(),
         }
     }
 
+    fn search_job(tab: u64, generation: u64) -> Job {
+        Job::Search {
+            ticket: ticket(tab, generation),
+            worktree: PathBuf::from("/nonexistent"),
+            request: SearchRequest {
+                scope: gitto_core::SearchScope::Worktree,
+                pattern: gitto_core::SearchPattern::Literal("needle".to_owned()),
+                case_sensitive: true,
+                limit: 1,
+            },
+            limits: ReadLimits::default(),
+            cancel: gitto_core::CancelToken::new(),
+        }
+    }
+
+    fn file_job(tab: u64, generation: u64) -> Job {
+        Job::File {
+            ticket: ticket(tab, generation),
+            registration: 1,
+            worktree: PathBuf::from("/nonexistent"),
+            comparison: Comparison {
+                kind: gitto_core::ComparisonKind::WorkingTree,
+                old: gitto_core::ResolvedEnd::Index,
+                new: gitto_core::ResolvedEnd::Worktree,
+                merge_base: None,
+            },
+            change: None,
+            has_conflicts: false,
+            selection: Selection::Path(RepoPath::parse(b"a.txt").unwrap()),
+            limits: ReadLimits::default(),
+            conflict: None,
+            compute_diff: false,
+            cancel: gitto_core::CancelToken::new(),
+        }
+    }
+
+    /// Records `kind` as the job the lane is running, and returns its token.
+    fn start_running(
+        shared: &SharedQueue,
+        lane: Lane,
+        tab: u64,
+        kind: Kind,
+        generation: u64,
+    ) -> gitto_core::CancelToken {
+        let cancel = gitto_core::CancelToken::new();
+        shared.state.lock().unwrap().running.insert(
+            (lane, tab),
+            Running {
+                kind,
+                generation: Generation(generation),
+                cancel: cancel.clone(),
+            },
+        );
+        cancel
+    }
+
     #[test]
     fn the_active_tabs_request_runs_first_and_sleeping_ones_are_dropped() {
         let shared = SharedQueue::default();
+        let sleeping_file = file_job(1, 0);
+        let sleeping_file_cancel = sleeping_file.cancel_token().clone();
+        let sleeping_search = search_job(1, 0);
+        let sleeping_search_cancel = sleeping_search.cancel_token().clone();
         {
             let mut state = shared.state.lock().unwrap();
             state.active = Some(2);
-            state.jobs.push_back(test_job(1));
-            state.jobs.push_back(test_job(2));
+            state.jobs.push_back(sleeping_file);
+            state.jobs.push_back(sleeping_search);
+            state.jobs.push_back(file_job(2, 0));
+            state.jobs.push_back(search_job(2, 0));
         }
-        let next = take_next(&shared).expect("the active tab's request");
-        assert_eq!(next.tab(), 2);
-        let state = shared.state.lock().unwrap();
+        let file = take_next(&shared, Lane::Primary).expect("the active tab's file");
+        assert_eq!(file.tab(), 2);
+        let search = take_next(&shared, Lane::Aux).expect("the active tab's search");
+        assert_eq!(search.tab(), 2);
         assert!(
-            state.jobs.is_empty(),
-            "the sleeping tab's waiting request was discarded"
+            sleeping_file_cancel.is_cancelled(),
+            "the sleeping tab's file read was discarded"
         );
+        assert!(
+            sleeping_search_cancel.is_cancelled(),
+            "the sleeping tab's search was discarded"
+        );
+        let state = shared.state.lock().unwrap();
+        assert!(state.jobs.is_empty());
+    }
+
+    #[test]
+    fn a_burst_of_file_selections_keeps_only_the_last() {
+        let shared = SharedQueue::default();
+        let first = file_job(1, 3);
+        let first_cancel = first.cancel_token().clone();
+        {
+            let mut state = shared.state.lock().unwrap();
+            state.accept(first);
+            state.accept(file_job(1, 3));
+            state.accept(file_job(1, 4));
+        }
+        let state = shared.state.lock().unwrap();
+        assert_eq!(state.jobs.len(), 1, "only the newest selection waits");
+        assert_eq!(state.jobs[0].generation(), Generation(4));
+        assert!(first_cancel.is_cancelled());
+    }
+
+    #[test]
+    fn a_repeated_file_selection_cancels_the_running_one() {
+        let shared = SharedQueue::default();
+        let running = start_running(&shared, Lane::Primary, 1, Kind::File, 3);
+        shared.state.lock().unwrap().accept(file_job(1, 3));
+        assert!(running.is_cancelled(), "the older file read is wasted work");
+    }
+
+    #[test]
+    fn a_file_selection_leaves_the_running_view_alone() {
+        let shared = SharedQueue::default();
+        let running = start_running(&shared, Lane::Primary, 1, Kind::View, 3);
+        shared.state.lock().unwrap().accept(file_job(1, 3));
+        assert!(
+            !running.is_cancelled(),
+            "the tab still waits for the view it asked for"
+        );
+    }
+
+    #[test]
+    fn a_new_search_replaces_the_waiting_one() {
+        let shared = SharedQueue::default();
+        let first = search_job(1, 3);
+        let first_cancel = first.cancel_token().clone();
+        shared.state.lock().unwrap().accept(first);
+        shared.state.lock().unwrap().accept(search_job(1, 3));
+        let state = shared.state.lock().unwrap();
+        assert_eq!(state.jobs.len(), 1);
+        assert!(first_cancel.is_cancelled());
+    }
+
+    #[test]
+    fn a_first_history_page_replaces_the_waiting_pages() {
+        let shared = SharedQueue::default();
+        let page = history_job(1, 3, 100);
+        let page_cancel = page.cancel_token().clone();
+        shared.state.lock().unwrap().accept(page);
+        shared.state.lock().unwrap().accept(history_job(1, 3, 0));
+        let state = shared.state.lock().unwrap();
+        assert_eq!(state.jobs.len(), 1);
+        assert!(state.jobs[0].starts_history());
+        assert!(page_cancel.is_cancelled());
+    }
+
+    #[test]
+    fn a_later_history_page_leaves_the_waiting_pages_alone() {
+        let shared = SharedQueue::default();
+        shared.state.lock().unwrap().accept(history_job(1, 3, 0));
+        shared.state.lock().unwrap().accept(history_job(1, 3, 100));
+        assert_eq!(shared.state.lock().unwrap().jobs.len(), 2);
     }
 
     #[test]
@@ -1223,5 +1866,171 @@ mod tests {
             },
         );
         assert!(result.is_err(), "a cancelled read has no view");
+    }
+
+    #[test]
+    fn a_file_only_read_matches_the_view_it_was_taken_from() {
+        let dir = repo_with_changes();
+        let whole = load(dir.path(), ViewRequest::WorkingTree, None, Vec::new());
+        let path = RepoPath::parse(b"a.txt").unwrap();
+        let change = whole
+            .changes
+            .changes
+            .iter()
+            .find(|change| change.new_path.as_ref() == Some(&path))
+            .cloned();
+        let file = load_file_only(
+            1,
+            dir.path(),
+            &whole.comparison,
+            change,
+            whole.changes.has_conflicts,
+            Selection::Path(path.clone()),
+            &ReadLimits::default(),
+            None,
+            true,
+        )
+        .unwrap();
+        let from_view = load(
+            dir.path(),
+            ViewRequest::WorkingTree,
+            Some(Selection::Path(path)),
+            Vec::new(),
+        )
+        .file
+        .expect("the selected file");
+        assert_eq!(file.key, from_view.key, "both reads name the same row");
+        assert_eq!(file.stamp, from_view.stamp, "the stamps agree");
+        assert_eq!(file.versions, from_view.versions);
+        assert_eq!(side_text(&file.view.old), side_text(&from_view.view.old));
+        assert_eq!(side_text(&file.view.new), side_text(&from_view.view.new));
+    }
+
+    #[test]
+    fn a_file_only_read_of_a_change_matches_the_view() {
+        let dir = repo_with_changes();
+        let whole = load(dir.path(), ViewRequest::WorkingTree, None, Vec::new());
+        let change = whole.changes.changes[0].clone();
+        let id = change_id(&whole.comparison, &change);
+        let file = load_file_only(
+            1,
+            dir.path(),
+            &whole.comparison,
+            Some(change),
+            whole.changes.has_conflicts,
+            Selection::Change(id.clone()),
+            &ReadLimits::default(),
+            None,
+            true,
+        )
+        .unwrap();
+        let from_view = load(
+            dir.path(),
+            ViewRequest::WorkingTree,
+            Some(Selection::Change(id)),
+            Vec::new(),
+        )
+        .file
+        .expect("the selected change");
+        assert_eq!(file.key, from_view.key);
+        assert_eq!(file.stamp, from_view.stamp);
+        assert_eq!(side_text(&file.view.new), side_text(&from_view.view.new));
+    }
+
+    #[test]
+    fn a_file_only_read_of_a_vanished_change_is_reported() {
+        let dir = repo_with_changes();
+        let whole = load(dir.path(), ViewRequest::WorkingTree, None, Vec::new());
+        let error = load_file_only(
+            1,
+            dir.path(),
+            &whole.comparison,
+            None,
+            false,
+            Selection::Change(ChangeId {
+                comparison: ComparisonKey::Unstaged,
+                old_path: None,
+                new_path: Some(RepoPath::parse(b"gone.txt").unwrap()),
+            }),
+            &ReadLimits::default(),
+            None,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(error, "the change no longer exists");
+    }
+
+    /// A path whose working version is binary, so its diff cannot be text.
+    fn repo_with_binary_change() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("data.bin"), b"before\n").unwrap();
+        git(root, &["init", "-q"]);
+        git(root, &["add", "data.bin"]);
+        git(root, &["commit", "-qm", "first"]);
+        std::fs::write(root.join("data.bin"), b"after\0bytes\n").unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_file_only_read_without_a_diff_still_tells_text_from_binary() {
+        let dir = repo_with_changes();
+        let whole = load(dir.path(), ViewRequest::WorkingTree, None, Vec::new());
+        let path = RepoPath::parse(b"a.txt").unwrap();
+        let text = load_file_only(
+            1,
+            dir.path(),
+            &whole.comparison,
+            None,
+            false,
+            Selection::Path(path.clone()),
+            &ReadLimits::default(),
+            None,
+            false,
+        )
+        .unwrap();
+        match &text.diff {
+            DiffOutcome::Text(diff) => {
+                assert!(diff.hunks.is_empty(), "no lines were aligned");
+                assert_eq!(diff.additions, 0);
+            }
+            other => panic!("a text file reads as text: {other:?}"),
+        }
+        let from_view = load(
+            dir.path(),
+            ViewRequest::WorkingTree,
+            Some(Selection::Path(path)),
+            Vec::new(),
+        )
+        .file
+        .expect("the selected file");
+        assert_eq!(
+            text.stamp, from_view.stamp,
+            "skipping the diff keeps the stamp"
+        );
+
+        let dir = repo_with_binary_change();
+        let whole = load(dir.path(), ViewRequest::WorkingTree, None, Vec::new());
+        let binary = load_file_only(
+            1,
+            dir.path(),
+            &whole.comparison,
+            None,
+            false,
+            Selection::Path(RepoPath::parse(b"data.bin").unwrap()),
+            &ReadLimits::default(),
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            binary.diff,
+            DiffOutcome::NotText {
+                reason: NonTextReason::Binary {
+                    side: DiffSide::New
+                }
+            }
+        );
+        assert!(matches!(binary.view.new.state, ContentState::Binary { .. }));
     }
 }

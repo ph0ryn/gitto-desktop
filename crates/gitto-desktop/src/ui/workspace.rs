@@ -6,7 +6,15 @@ use super::panes::content::content_pane;
 use super::panes::files::files_pane;
 use super::theme::{Palette, neutral_kit};
 use crate::app::State;
-use rune::{AnimExt, El, Transition, el, row};
+use rune::{AnimExt, Color, El, Transition, el, row};
+
+/// A hidden pane's lightweight stand-in: the pane's own key and background
+/// across the full slot, so the fold slide keeps its geometry and the dock's
+/// fade, but no rows, filters, fonts or lists are built while the pane is
+/// not shown (`shown.files/changes/commits == false`, Focus Mode included).
+fn hidden_pane(key: &'static str, fill: Color) -> El {
+    el().key(key).w_full().h_full().fill(fill)
+}
 
 pub(super) fn workspace(state: &State, p: &Palette) -> El {
     let (widths, stacked) = state.viewer_layout();
@@ -89,7 +97,14 @@ fn viewer(state: &State, p: &Palette, widths: crate::settings::PaneWidths, stack
     let kit = neutral_kit(p);
     let shown = state.layout.shown();
     let files = dock(
-        surface(files_pane(state, p), p),
+        surface(
+            if shown.files {
+                files_pane(state, p)
+            } else {
+                hidden_pane("files-pane", p.side)
+            },
+            p,
+        ),
         "files-dock",
         "files-body",
         if shown.files {
@@ -104,7 +119,14 @@ fn viewer(state: &State, p: &Palette, widths: crate::settings::PaneWidths, stack
         rune_kit::shell::SplitPane::vertical(
             state.stack_ratio,
             dock(
-                surface(changes_pane(state, p), p),
+                surface(
+                    if shown.changes {
+                        changes_pane(state, p)
+                    } else {
+                        hidden_pane("changes-pane", p.changes)
+                    },
+                    p,
+                ),
                 "changes-dock",
                 "changes-body",
                 widths.changes,
@@ -112,7 +134,14 @@ fn viewer(state: &State, p: &Palette, widths: crate::settings::PaneWidths, stack
                 false,
             ),
             dock(
-                surface(commits_pane(state, p), p),
+                surface(
+                    if shown.commits {
+                        commits_pane(state, p)
+                    } else {
+                        hidden_pane("commits-pane", p.side)
+                    },
+                    p,
+                ),
                 "commits-dock",
                 "commits-body",
                 widths.changes,
@@ -132,7 +161,14 @@ fn viewer(state: &State, p: &Palette, widths: crate::settings::PaneWidths, stack
         rune_kit::shell::SplitPane::horizontal(
             widths.changes / (widths.changes + widths.commits).max(1.0),
             dock(
-                surface(changes_pane(state, p), p),
+                surface(
+                    if shown.changes {
+                        changes_pane(state, p)
+                    } else {
+                        hidden_pane("changes-pane", p.changes)
+                    },
+                    p,
+                ),
                 "changes-dock",
                 "changes-body",
                 if shown.changes {
@@ -144,7 +180,14 @@ fn viewer(state: &State, p: &Palette, widths: crate::settings::PaneWidths, stack
                 false,
             ),
             dock(
-                surface(commits_pane(state, p), p),
+                surface(
+                    if shown.commits {
+                        commits_pane(state, p)
+                    } else {
+                        hidden_pane("commits-pane", p.side)
+                    },
+                    p,
+                ),
                 "commits-dock",
                 "commits-body",
                 if shown.commits {

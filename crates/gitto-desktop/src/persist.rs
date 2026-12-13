@@ -359,12 +359,12 @@ fn digest_matches(stored: &str, digest: &[u8; 32]) -> bool {
     if text.len() != digest.len() * 2 {
         return false;
     }
-    text.chunks(2)
-        .zip(digest)
-        .all(|(pair, byte)| match (hex_nibble(pair[0]), hex_nibble(pair[1])) {
+    text.chunks(2).zip(digest).all(|(pair, byte)| {
+        match (hex_nibble(pair[0]), hex_nibble(pair[1])) {
             (Some(high), Some(low)) => (high << 4 | low) == *byte,
             _ => false,
-        })
+        }
+    })
 }
 
 /// A lower-case hex digit, matching what `hex` writes.
@@ -592,11 +592,7 @@ mod tests {
             Some(FileMode::Regular),
             None,
         ));
-        let executable = side_stamp(
-            Presence::Present,
-            Some(FileMode::Executable),
-            None,
-        );
+        let executable = side_stamp(Presence::Present, Some(FileMode::Executable), None);
         assert!(!side_matches(&stored, &executable));
     }
 
@@ -620,7 +616,10 @@ mod tests {
             mode: None,
             digest: Some(hex_text[..hex_text.len() - 2].to_owned()),
         };
-        assert!(!side_matches(&stored, &side_stamp(Presence::Present, None, Some(digest))));
+        assert!(!side_matches(
+            &stored,
+            &side_stamp(Presence::Present, None, Some(digest))
+        ));
     }
 
     #[test]
@@ -632,12 +631,18 @@ mod tests {
             mode: None,
             digest: Some(hex_text.to_uppercase()),
         };
-        assert!(!side_matches(&upper, &side_stamp(Presence::Present, None, Some(digest))));
+        assert!(!side_matches(
+            &upper,
+            &side_stamp(Presence::Present, None, Some(digest))
+        ));
         let non_hex = StoredSide {
             present: true,
             mode: None,
             digest: Some("zz".repeat(32)),
         };
-        assert!(!side_matches(&non_hex, &side_stamp(Presence::Present, None, Some(digest))));
+        assert!(!side_matches(
+            &non_hex,
+            &side_stamp(Presence::Present, None, Some(digest))
+        ));
     }
 }

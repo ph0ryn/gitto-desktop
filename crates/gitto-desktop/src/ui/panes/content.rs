@@ -483,8 +483,14 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
     let active_line = state
         .find_current_line()
         .map(|line| line.saturating_sub(1) as usize);
+    // One line-start scan per frame feeds every consumer: the gutter width's
+    // line count below, the kit code view and the standalone gutter each
+    // otherwise re-scan `content` for the same table.
+    let line_starts = rune_kit::code_editor::source_line_starts(content);
+    let line_count = line_starts.len();
     let view = rune_kit::CodeView::new(content)
         .plain()
+        .line_starts(&line_starts)
         .language_opt(language)
         .wrap(wrap)
         .wrap_anywhere(wrap)
@@ -506,7 +512,6 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
     // is told the same minimum (`gutter_digits` above), and the standalone
     // gutter below it is built to this width when unwrapped. A file whose
     // numbers reach six digits widens both by the same measure.
-    let line_count = content.bytes().filter(|b| *b == b'\n').count() + 1;
     let gutter_w = file_gutter_w(line_count, style);
     let code = if wrap {
         view.build(&kit)
@@ -514,6 +519,7 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
         let code = view.line_numbers(false).internal_scroll(false).build(&kit);
         let gutter = rune_kit::LineNumberGutter::new(content)
             .style(style)
+            .line_starts(&line_starts)
             .width(gutter_w)
             .pad_y(14.)
             .active_line(active_line)

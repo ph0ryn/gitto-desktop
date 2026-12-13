@@ -75,14 +75,13 @@ pub(super) fn diff_panel(state: &State, p: &Palette) -> El {
         let mut shift = 0.0;
         let w = files
             .map(|f| {
-                let extra = if single {
-                    let extra = diff_gutter_extra(&diff.files()[f], adv, lanes);
-                    shift = extra;
-                    extra
+                let digits = decimal_digits(diff.files()[f].last_line() as usize).max(3);
+                if single {
+                    shift = diff_gutter_extra_for_digits(digits, adv, lanes);
+                    diff_gutter_w(digits.max(MIN_GUTTER_DIGITS), adv, lanes)
                 } else {
-                    0.0
-                };
-                diff_view.annotation_gutter_w(diff, f) + extra
+                    diff_gutter_w(digits, adv, lanes)
+                }
             })
             .fold(0.0_f32, f32::max);
         (w, shift)
@@ -167,9 +166,17 @@ fn diff_gutter_extra_for_digits(natural: usize, adv: f32, lanes: usize) -> f32 {
     lanes as f32 * extra.max(0.0)
 }
 
-fn diff_gutter_extra(file: &rune_kit::diff::FileDiff, adv: f32, lanes: usize) -> f32 {
-    let natural = decimal_digits(file.last_line() as usize).max(3);
-    diff_gutter_extra_for_digits(natural, adv, lanes)
+/// The kit's annotation gutter width for one file's digits, replicated
+/// alongside [`diff_number_lane`] (`BAR + lanes * number_w`, the kit's
+/// private `BAR` 3.0 at the pinned kit revision): the loop in `diff_panel`
+/// measures the font's digit advance once (`diff_mono_advance`) and shares
+/// it, instead of `annotation_gutter_w` re-running the ASCII metrics per
+/// file on every frame. The kit derives a file's digits the same way
+/// (`digits(f, None)` in the kit), so the widths agree exactly; the headless
+/// diff gutter tests pin that alignment.
+fn diff_gutter_w(digits: usize, adv: f32, lanes: usize) -> f32 {
+    const BAR: f32 = 3.0;
+    BAR + lanes as f32 * diff_number_lane(digits, adv)
 }
 
 /// The advance of one monospace digit in the diff's code font, measured
@@ -493,10 +500,10 @@ fn diff_header(state: &State, p: &Palette) -> Option<El> {
     let (title, meta) = match &view.comparison.kind {
         gitto_core::ComparisonKind::Commit { commit } => {
             let oid = *commit;
-            let info = state.commits().into_iter().find(|info| info.id == oid);
+            let info = state.commits().iter().find(|info| info.id == oid);
             match info {
                 Some(info) => (
-                    info.summary,
+                    info.summary.clone(),
                     format!(
                         "{} · {} · +{} −{}",
                         info.author_name,

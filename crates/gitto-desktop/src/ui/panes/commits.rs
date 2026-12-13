@@ -78,6 +78,10 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
         state.tabs.active_tab().map(|tab| &tab.point().request),
         Some(ViewRequest::WorkingTree)
     );
+    // One wall-clock sample per frame: the relative times below are all
+    // computed against it instead of one `SystemTime::now()` per visible
+    // row.
+    let now = now_secs();
     pane = pane.child(
         row()
             .key("back-to-work")
@@ -102,18 +106,21 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
             .child(icon(&g::FOLDER_OPEN, 16.).color(if working { p.accent } else { p.muted }))
             .child(text("Working Tree").font(strong(state)).color(p.text)),
     );
+    // Filter before building: the query match runs on the history's own
+    // `CommitInfo` refs, and only matching commits pay for the `to_hex`
+    // and the summary/author clones below (`CommitRow`).
     let filtered: Vec<CommitRow> = commits
         .iter()
+        .filter(|commit| {
+            query.is_empty()
+                || commit.summary.to_lowercase().contains(&query)
+                || commit.author_name.to_lowercase().contains(&query)
+        })
         .map(|commit| CommitRow {
             oid: commit.id.to_hex(),
             summary: commit.summary.clone(),
             author: commit.author_name.clone(),
             time: commit.authored_at,
-        })
-        .filter(|row| {
-            query.is_empty()
-                || row.summary.to_lowercase().contains(&query)
-                || row.author.to_lowercase().contains(&query)
         })
         .collect();
     let p2 = *p;
@@ -202,7 +209,7 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
                     // in `commits_pane`), never the truncated display form.
                     let menu_oid = oid.clone();
                     let short_id = oid[..8].to_owned();
-                    let meta = format!("{}  ·  {}", author, relative_time(time));
+                    let meta = format!("{}  ·  {}", author, relative_time_at(time, now));
                     let marker = el()
                         .size(7., 7.)
                         .radius(4.)
@@ -330,11 +337,24 @@ pub(in crate::ui) fn commit_context_menu(state: &State, p: &Palette, layer: &mut
     }
 }
 
+/// The one-argument form the unit test drives (`ui/tests.rs`); the pane
+/// computes against its frame's own sample (`relative_time_at`).
+#[cfg(test)]
 pub(in crate::ui) fn relative_time(at: i64) -> String {
-    let now = std::time::SystemTime::now()
+    relative_time_at(at, now_secs())
+}
+
+/// The wall-clock seconds relative times are computed against, sampled once
+/// per frame (`now_secs` in `commits_pane`).
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
-        .unwrap_or(0);
+        .unwrap_or(0)
+}
+
+/// The relative age of `at`, as of the frame's own `now` sample.
+fn relative_time_at(at: i64, now: i64) -> String {
     let delta = (now - at).max(0);
     if delta < 60 {
         format!("{delta}s")

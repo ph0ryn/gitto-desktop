@@ -18,6 +18,10 @@ use super::super::widgets::{
 
 pub(in crate::ui) fn files_pane(state: &State, p: &Palette) -> El {
     let count = state.active_view().map_or(0, |v| v.tree.file_count);
+    // The selected change, resolved once per frame: the row builder below
+    // runs per visible row, and `selected_change_index` walks the whole
+    // change list for a `Selection::Path` selection.
+    let selected_change = state.selected_change_index();
     let filter = filter_toolbar(
         "files-toolbar",
         p,
@@ -48,10 +52,10 @@ pub(in crate::ui) fn files_pane(state: &State, p: &Palette) -> El {
         .child(pane_header(state, p, "Files", count))
         .child(filter)
         .gap(3.)
-        .child(tree_list(p, state.tree_rows()))
+        .child(tree_list(p, state.tree_rows(), selected_change))
 }
 
-fn tree_list(p: &Palette, rows: Vec<TreeRow>) -> El {
+fn tree_list(p: &Palette, rows: Vec<TreeRow>, selected_change: Option<usize>) -> El {
     let p2 = *p;
     let row_count = rows.len();
     let rows_for_key = std::sync::Arc::new(rows);
@@ -88,16 +92,17 @@ fn tree_list(p: &Palette, rows: Vec<TreeRow>) -> El {
                         let Some(row) = rows_for_row.get(i) else {
                             return el();
                         };
-                        tree_row_el(state, &p2, row)
+                        tree_row_el(state, &p2, row, selected_change)
                     },
                 ),
         )
 }
 
-fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow) -> El {
+fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow, selected_change: Option<usize>) -> El {
     let path = entry.path.clone();
     let is_dir = entry.is_dir;
     let unread = entry.unread;
+    let path_display = entry.path.display();
     // A secondary press opens the row's context menu without selecting it,
     // the same rule the tab strip's menu follows (`chrome::tab_strip`).
     let menu_path = path.clone();
@@ -113,11 +118,11 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow) -> El {
             target == &path && menu_worktree.as_ref() == Some(worktree)
         });
     let mut item = row()
-        .key(format!("tree-row-{}", entry.path.display()))
+        .key(format!("tree-row-{path_display}"))
         .w_full()
         .h(TREE_ROW)
         .pl(10.0 + entry.depth as f32 * TREE_INDENT)
-        .help(entry.path.display())
+        .help(path_display.clone())
         .hover(p.hover)
         .pr(8.0)
         .gap(7.0)
@@ -136,7 +141,7 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow) -> El {
         .radius(10.)
         .cursor(rune::Cursor::Pointer)
         .role("treeitem")
-        .label(entry.path.display())
+        .label(path_display)
         .on_secondary_press(move |s: &mut State, press, _| {
             if let Some(worktree) = &menu_worktree {
                 s.tab_context = None;
@@ -163,7 +168,7 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow) -> El {
         .map(|selection| match selection {
             Selection::Path(path) => *path == entry.path,
             Selection::Change(_) => {
-                state.selected_change_index().and_then(|index| {
+                selected_change.and_then(|index| {
                     state
                         .active_view()
                         .and_then(|v| v.changes.changes.get(index))

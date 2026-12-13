@@ -5,16 +5,18 @@
 //! view runs again; Git and file reading happen on the worker
 //! (`docs/architecture.md:34-53`).
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gitto_core::browse::search::{SearchRequest, SearchResults, SearchScope};
 use gitto_core::browse::tree::{NodeKind, TreeNode};
 use gitto_core::{
-    ChangeMark, ChangeStatus, CompareMode, CompareSpec, Endpoint, FileChange, HistoryPage,
-    ReadLimits, RepoPath, Repository, ViewRequest, WatchEvent, WatchOptions, Watcher,
+    ChangeMark, ChangeStatus, CompareMode, CompareSpec, ComparisonKind, Endpoint, FileChange,
+    HistoryPage, ReadKey, ReadLimits, ReadStamp, RepoPath, Repository, ViewRequest, WatchEvent,
+    WatchOptions, Watcher,
 };
 use rune::prefs::Prefs;
 use rune::{KeyEvent, TextEdit, Tx, Waker};
@@ -423,8 +425,8 @@ pub enum ImageState {
 
 /// Both sides of the image shown in Content.
 pub struct ImagePair {
-    /// The content this pair was decoded from.
-    pub key: String,
+    /// The stamp of the content this pair was decoded from.
+    pub stamp: ReadStamp,
     pub old: ImageState,
     pub new: ImageState,
     pub old_image: Option<rune::Image>,
@@ -499,7 +501,9 @@ pub struct State {
     /// Decoded before/after images of the selected file.
     pub images: HashMap<u64, ImagePair>,
     pub image_cache: Option<rune::ImageCache>,
-    /// A settings change (wrap, diff layout) rebuilds the diff with the new mode.
+    /// The Content pane must be laid out again on the next poll: a settings
+    /// change (wrap, diff layout) or a mode switch rebuilds it with the new
+    /// mode and puts the reading position back.
     pending_restore: bool,
     /// The File view's anchor captured before a wrap toggle, restored once the
     /// new layout settles (`docs/spec.md:84`).
@@ -543,6 +547,15 @@ pub struct State {
     prefs: Prefs,
     limits: ReadLimits,
     dropped_frames: u64,
+    /// When the session was first marked as needing a save. Positions move
+    /// every frame while the user reads, so the write is deferred.
+    session_dirty: Option<Instant>,
+    /// When the read records were first marked as needing a save.
+    reads_dirty: Option<Instant>,
+    /// The pane rows the last frame built, with the state they came from.
+    derived: RefCell<DerivedRows>,
+    /// The window's one toast timer, started by the first toast.
+    toast_timer: Option<std::sync::mpsc::Sender<Instant>>,
 }
 
 impl State {
@@ -614,6 +627,10 @@ impl State {
             prefs,
             limits: ReadLimits::default(),
             dropped_frames: 0,
+            session_dirty: None,
+            reads_dirty: None,
+            derived: RefCell::new(DerivedRows::default()),
+            toast_timer: None,
         };
         state.closed_points = snapshot
             .closed
@@ -676,6 +693,8 @@ impl State {
     /// Removes one toast (its close button); expiry is handled by `poll`.
     pub fn dismiss_toast(&mut self, id: u64) {
         self.toasts.retain(|toast| toast.id != id);
+        // The timer fired for the earliest notice: the rest need it again.
+        self.schedule_toast_wake();
     }
 
     /// Drops every toast whose deadline the frame clock has passed.
@@ -688,7 +707,10 @@ impl State {
 
     /// Wakes the window when the earliest toast expires, so an idle window
     /// still dismisses it on time; `poll` then removes it.
-    fn schedule_toast_wake(&self) {
+    ///
+    /// One timer thread serves the window and is re-armed by every notice, so
+    /// a burst of toasts no longer spawns a sleeping thread each.
+    fn schedule_toast_wake(&mut self) {
         let Some(waker) = self.waker.clone() else {
             return;
         };
@@ -700,27 +722,39 @@ impl State {
         else {
             return;
         };
-        let wait = Duration::from_secs_f64(wait.max(0.0));
-        std::thread::spawn(move || {
-            std::thread::sleep(wait);
-            waker();
-        });
+        let deadline = Instant::now() + Duration::from_secs_f64(wait.max(0.0));
+        if let Some(timer) = self.toast_timer.take()
+            && timer.send(deadline).is_ok()
+        {
+            self.toast_timer = Some(timer);
+            return;
+        }
+        // No timer yet (or its thread is gone): start one.
+        let timer = start_toast_timer(waker);
+        let _ = timer.send(deadline);
+        self.toast_timer = Some(timer);
     }
 
     /// Applies background answers and queued requests before input routes.
     pub fn poll(&mut self, seconds: f64, tx: &mut Tx) -> bool {
         self.clock = seconds;
+        self.flush_persistence();
         let mut changed = false;
         if self.expire_toasts() {
             changed = true;
+            // The timer fired for the notice that just went; the rest need it
+            // armed again.
+            self.schedule_toast_wake();
         }
         for request in self.shared.drain() {
             match request {
                 // A fresh activation clears stale info notices, as the
                 // footer message slot was cleared; errors stay until expiry.
-                Request::Activate => self
-                    .toasts
-                    .retain(|toast| toast.severity != ToastSeverity::Info),
+                Request::Activate => {
+                    self.toasts
+                        .retain(|toast| toast.severity != ToastSeverity::Info);
+                    self.schedule_toast_wake();
+                }
                 Request::Open(path) => {
                     self.open_path(&path);
                     changed = true;
@@ -771,9 +805,13 @@ impl State {
         if let Some((_, rx)) = &self.watcher {
             let events: Vec<WatchEvent> = rx.try_iter().collect();
             if !events.is_empty()
-                && let Some(tab) = self.tabs.active()
+                && let Some(tab) = self.tabs.active_tab()
+                && events
+                    .iter()
+                    .any(|event| watch_matters(event, &tab.point().request))
             {
-                self.reload(tab);
+                let id = tab.id;
+                self.reload(id);
                 changed = true;
             }
         }
@@ -785,7 +823,7 @@ impl State {
         if self.pending_restore {
             self.pending_restore = false;
             if let Some(tab) = self.tabs.active() {
-                self.rebuild_diff(tab, Some(tx));
+                self.rebuild_content(tab, Some(tx));
             }
         }
         if self.mark_visible_now {
@@ -903,13 +941,90 @@ impl State {
                         if mode == SourceMode::File && self.mark_reads {
                             self.request_full_text_reads(ticket.tab);
                         }
-                        self.rebuild_diff(ticket.tab, Some(tx));
+                        self.rebuild_content(ticket.tab, Some(tx));
                         self.load_images(ticket.tab);
-                        self.persist_reads();
+                        self.mark_reads_dirty();
                     }
                     Err(error) => {
                         if let Some(tab) = self.tabs.get_mut(ticket.tab) {
                             tab.failure = Some(error.clone());
+                        }
+                        // A failed read never marks what it could not show
+                        // (`docs/spec.md:67-70`).
+                        self.mark_reads = false;
+                        self.mark_on_load = false;
+                        self.notify_error(error);
+                    }
+                }
+                true
+            }
+            Outcome::File {
+                ticket,
+                selection,
+                result,
+            } => {
+                let Some(tab) = self.tabs.get(ticket.tab) else {
+                    return false;
+                };
+                if tab.generation != ticket.generation || self.tabs.active() != Some(ticket.tab) {
+                    // An answer for an older selection or a sleeping tab
+                    // (`docs/architecture.md:51`).
+                    self.dropped_frames += 1;
+                    return false;
+                }
+                let mode = tab.point().mode;
+                // Only a selection the user made may turn rows read
+                // (`docs/spec.md:67-70`).
+                let explicit = self.mark_reads;
+                match result {
+                    Ok(file) => {
+                        let file = *file;
+                        let key = file.key.clone();
+                        let stamp = file.stamp.clone();
+                        let index = self.change_index_of(ticket.tab, &selection);
+                        let Some(view) = self
+                            .views
+                            .get_mut(&ticket.tab)
+                            .and_then(|data| data.view.as_mut())
+                        else {
+                            return false;
+                        };
+                        view.file = Some(file);
+                        view.file_error = None;
+                        // The view now shows one file: the whole comparison's
+                        // copies belong to the previous selection.
+                        view.files.clear();
+                        view.file_failures.clear();
+                        if explicit
+                            && mode == SourceMode::Diff
+                            && let Some(read) =
+                                index.and_then(|index| view.read_rows.get_mut(index))
+                        {
+                            *read = true;
+                        }
+                        if explicit && mode == SourceMode::Diff {
+                            if let Some(tab) = self.tabs.get_mut(ticket.tab) {
+                                tab.reads.mark(key, stamp);
+                            }
+                            self.persist_reads();
+                        } else if explicit && mode == SourceMode::File {
+                            // Showing a working file whole marks the version on
+                            // disk read (`docs/spec.md:68`).
+                            self.request_full_text_reads(ticket.tab);
+                        }
+                        self.rebuild_content(ticket.tab, Some(tx));
+                        self.load_images(ticket.tab);
+                    }
+                    Err(error) => {
+                        if let Some(view) = self
+                            .views
+                            .get_mut(&ticket.tab)
+                            .and_then(|data| data.view.as_mut())
+                        {
+                            view.file = None;
+                            view.file_error = Some(error.clone());
+                            view.files.clear();
+                            view.file_failures.clear();
                         }
                         // A failed read never marks what it could not show
                         // (`docs/spec.md:67-70`).
@@ -987,7 +1102,7 @@ impl State {
                         }
                     }
                 }
-                self.persist_reads();
+                self.mark_reads_dirty();
                 true
             }
         }
@@ -1088,16 +1203,22 @@ impl State {
             self.images.remove(&tab_id);
             return;
         };
+        // The stamp decides a cache hit before anything is cloned out of the
+        // loaded file: a frame that shows the same sides does no work at all.
+        let stamp = file.stamp.clone();
+        if self
+            .images
+            .get(&tab_id)
+            .is_some_and(|pair| pair.stamp == stamp)
+        {
+            return;
+        }
         let old_path = file.view.old.version.path().display();
         let new_path = file.view.new.version.path().display();
         let old = image_state(&old_path, &file.view.old.state);
         let new = image_state(&new_path, &file.view.new.state);
-        let key = format!("{:?}", file.stamp);
-        if self.images.get(&tab_id).is_some_and(|pair| pair.key == key) {
-            return;
-        }
         let mut pair = ImagePair {
-            key,
+            stamp,
             old,
             new,
             old_image: None,
@@ -1339,6 +1460,94 @@ impl State {
         self.request_history(tab_id);
     }
 
+    /// Reads only the selected file of the view a tab already shows.
+    ///
+    /// Selecting a file used to list every change, rebuild the file tree,
+    /// re-walk the read records and re-request the history, although none of
+    /// that depends on which file is selected. When the tab already holds the
+    /// comparison it is on, a selection reads its own file and leaves the rest
+    /// of the view alone (`docs/architecture.md:45`).
+    ///
+    /// Returns false when there is nothing to keep, so the caller falls back to
+    /// a whole-view read.
+    fn reload_file_only(&mut self, tab_id: u64, explicit: bool) -> bool {
+        if self.tabs.active() != Some(tab_id) {
+            return false;
+        }
+        let Some(selection) = self.selection.get(&tab_id).cloned() else {
+            // No selection is the whole comparison: that view must be read.
+            return false;
+        };
+        let Some(tab) = self.tabs.get(tab_id) else {
+            return false;
+        };
+        let point = tab.point().clone();
+        let registration = tab.registration;
+        let worktree = tab.worktree.clone();
+        let Some(data) = self.views.get(&tab_id) else {
+            return false;
+        };
+        let Some(view) = data.view.as_ref() else {
+            return false;
+        };
+        if !comparison_matches(view, &point.request) {
+            // The shown view belongs to another comparison: read that one.
+            return false;
+        }
+        let comparison = view.comparison.clone();
+        let has_conflicts = view.changes.has_conflicts;
+        let change = match &selection {
+            Selection::Change(id) => match change_index(&comparison, &view.changes, id) {
+                Some(index) => view.changes.changes.get(index).cloned(),
+                // The change the selection names is gone; the whole view has
+                // to say so.
+                None => return false,
+            },
+            Selection::Path(path) => view
+                .changes
+                .changes
+                .iter()
+                .find(|change| {
+                    change.new_path.as_ref() == Some(path) || change.old_path.as_ref() == Some(path)
+                })
+                .cloned(),
+        };
+        let conflict = data.conflict;
+        self.mark_reads = explicit;
+        self.mark_on_load = explicit;
+        let Some(tab) = self.tabs.get_mut(tab_id) else {
+            return false;
+        };
+        let generation = tab.begin_read();
+        self.backend.set_active_tab(Some(tab_id));
+        self.backend.request_file(
+            Ticket {
+                tab: tab_id,
+                generation,
+            },
+            registration,
+            &worktree,
+            comparison,
+            change,
+            has_conflicts,
+            selection,
+            self.limits.clone(),
+            conflict,
+            // The Content pane builds its diff from the contents
+            // (`rune_kit::diff::FileDiff::between_with`), so aligning the lines
+            // here would be work nobody reads.
+            false,
+            gitto_core::CancelToken::new(),
+        );
+        // A per-file history is the only list a file selection changes; the
+        // whole-version list and a running search stay as they are
+        // (`docs/spec.md:74`).
+        if self.commit_for_file {
+            self.request_history(tab_id);
+        }
+        true
+    }
+
     fn request_history(&mut self, tab_id: u64) {
         self.request_history_page(tab_id, 0);
     }
@@ -1431,7 +1640,9 @@ impl State {
                 tab.navigation.record(next);
             }
         }
-        self.reload_explicit(tab);
+        if !self.reload_file_only(tab, true) {
+            self.reload_explicit(tab);
+        }
         self.persist_session();
     }
 
@@ -1454,21 +1665,24 @@ impl State {
                 point.navigation.record(next);
             }
         }
-        self.reload_explicit(tab);
+        if !self.reload_file_only(tab, true) {
+            self.reload_explicit(tab);
+        }
         self.persist_session();
     }
 
     /// Switches the Content pane between Diff and File.
     pub fn set_mode(&mut self, mode: SourceMode) {
-        let Some(tab) = self.tabs.active() else {
+        let Some(id) = self.tabs.active() else {
             return;
         };
+        if self.tabs.get(id).map(|tab| tab.point().mode) == Some(mode) {
+            return;
+        }
         // A deleted line keeps the version it came from (`docs/spec.md:57`).
         let cursor = self.active_diff().cursor();
         let from_old_side = cursor.is_some_and(|cursor| cursor.at.side == Side::Old);
-        if let Some(tab) = self.tabs.get_mut(tab)
-            && tab.point().mode != mode
-        {
+        if let Some(tab) = self.tabs.get_mut(id) {
             let mut next = tab.point().clone();
             next.mode = mode;
             if mode == SourceMode::File {
@@ -1485,9 +1699,10 @@ impl State {
             tab.navigation.record(next);
         }
         let tab = self.tabs.active().unwrap();
+        // Whether the File view now has a file to show.
+        let mut selected = false;
         if mode == SourceMode::File {
-            let target = self.file_target(tab, from_old_side);
-            match target {
+            match self.file_target(tab, from_old_side) {
                 Some((selection, path, side)) => {
                     self.selection.insert(tab, selection);
                     if let Some(tab_state) = self.tabs.get_mut(tab) {
@@ -1499,19 +1714,8 @@ impl State {
                             next.line_file = None;
                         }
                         tab_state.navigation.update_current(next.clone());
-                        let generation = tab_state.generation;
-                        let worktree = tab_state.worktree.clone();
-                        let registration = tab_state.registration;
-                        if side == VersionSide::New {
-                            self.backend.request_full_text_reads(
-                                Ticket { tab, generation },
-                                registration,
-                                &worktree,
-                                path,
-                                self.limits.clone(),
-                            );
-                        }
                     }
+                    selected = true;
                 }
                 None => {
                     if !self.selection.contains_key(&tab) {
@@ -1521,8 +1725,72 @@ impl State {
                 }
             }
         }
-        self.reload_explicit(tab);
+        if self.file_is_loaded(tab) {
+            // Everything the pane needs is already read, so the switch is
+            // local and waits on no Git call (`docs/architecture.md:45`).
+            match mode {
+                SourceMode::Diff => {
+                    // The retained model still matches its signature, so the
+                    // rebuild has to be asked for: the pane scrolls back to the
+                    // line it was reading (`docs/spec.md:57`).
+                    if let Some(data) = self.views.get_mut(&tab) {
+                        data.diff_signature = None;
+                    }
+                    self.pending_restore = true;
+                }
+                SourceMode::File => {
+                    // Showing a working file whole marks the version on disk
+                    // read (`docs/spec.md:68`).
+                    if selected {
+                        self.request_full_text_reads(tab);
+                    }
+                    // The model is built when the pane shows it; only where the
+                    // File view reads from is restored (`docs/spec.md:57`).
+                    self.pending_restore = true;
+                }
+            }
+        } else if !self.reload_file_only(tab, true) {
+            self.reload_explicit(tab);
+        }
         self.persist_session();
+    }
+
+    /// Whether the shown view already holds the file the tab's selection names.
+    fn file_is_loaded(&self, tab_id: u64) -> bool {
+        let Some(tab) = self.tabs.get(tab_id) else {
+            return false;
+        };
+        let Some(selection) = self.selection.get(&tab_id) else {
+            return false;
+        };
+        let Some(view) = self.views.get(&tab_id).and_then(|data| data.view.as_ref()) else {
+            return false;
+        };
+        if !comparison_matches(view, &tab.point().request) {
+            return false;
+        }
+        let Some(file) = view.file.as_ref() else {
+            return false;
+        };
+        let (old_path, new_path) = match selection {
+            Selection::Change(id) => {
+                let Some(index) = change_index(&view.comparison, &view.changes, id) else {
+                    return false;
+                };
+                let Some(change) = view.changes.changes.get(index) else {
+                    return false;
+                };
+                (change.old_path.as_ref(), change.new_path.as_ref())
+            }
+            Selection::Path(path) => match view.changes.changes.iter().find(|change| {
+                change.new_path.as_ref() == Some(path) || change.old_path.as_ref() == Some(path)
+            }) {
+                Some(change) => (change.old_path.as_ref(), change.new_path.as_ref()),
+                // A path the comparison does not change is read as both sides.
+                None => (Some(path), Some(path)),
+            },
+        };
+        file.key.old_path.as_ref() == old_path && file.key.new_path.as_ref() == new_path
     }
 
     /// The file and version the File view should show: the diff cursor's line
@@ -1671,14 +1939,17 @@ impl State {
         let Some(id) = self.tabs.active() else {
             return;
         };
-        if let Some(tab) = self.tabs.get_mut(id)
-            && tab.point().line != line
-        {
-            let mut next = tab.point().clone();
-            next.line = line;
-            tab.navigation.update_current(next);
+        let Some(tab) = self.tabs.get_mut(id) else {
+            return;
+        };
+        if tab.point().line == line {
+            // A frame that did not move the position writes nothing.
+            return;
         }
-        self.persist_session();
+        let mut next = tab.point().clone();
+        next.line = line;
+        tab.navigation.update_current(next);
+        self.mark_session_dirty();
     }
 
     /// Closes a tab. The registration stays (`docs/spec.md:19`).
@@ -1711,17 +1982,23 @@ impl State {
                 self.start_watch(registration);
             }
             self.backend.set_active_tab(Some(active));
-            self.rebuild_diff(active, None);
+            self.rebuild_content(active, None);
             self.reload(active);
         } else {
-            self.watcher = None;
-            self.watch_registration = None;
-            self.watch_worktree = None;
+            self.stop_watch();
             self.backend.set_active_tab(None);
         }
     }
 
     pub fn activate_tab(&mut self, id: u64) {
+        if self.tabs.active() == Some(id) {
+            // Already on screen: no watcher to restart and no read to redo. A
+            // tab that is picked again still marks no row read until the user
+            // selects (`docs/spec.md:69`).
+            self.mark_reads = false;
+            self.mark_on_load = false;
+            return;
+        }
         if !self.tabs.activate(id) {
             return;
         }
@@ -1732,7 +2009,7 @@ impl State {
         }
         // Show the retained model before the background recheck answers
         // (`docs/architecture.md:53`).
-        self.rebuild_diff(id, None);
+        self.rebuild_content(id, None);
         if self.tabs.active() == Some(id) {
             self.reload(id);
         }
@@ -1801,9 +2078,7 @@ impl State {
             tab.reads.forget_registration(registration);
         }
         if self.watch_registration == Some(registration) {
-            self.watcher = None;
-            self.watch_registration = None;
-            self.watch_worktree = None;
+            self.stop_watch();
         }
         self.closed_points.remove(&registration);
         self.backend.set_active_tab(self.tabs.active());
@@ -1813,14 +2088,10 @@ impl State {
                     if let Some(registration) = self.tabs.get(active).map(|tab| tab.registration) {
                         self.start_watch(registration);
                     }
-                    self.rebuild_diff(active, None);
+                    self.rebuild_content(active, None);
                     self.reload(active);
                 }
-                None => {
-                    self.watcher = None;
-                    self.watch_registration = None;
-                    self.watch_worktree = None;
-                }
+                None => self.stop_watch(),
             }
         }
         self.persist_all();
@@ -1894,13 +2165,19 @@ impl State {
         {
             return;
         }
-        self.watcher = None;
-        self.watch_registration = None;
-        self.watch_worktree = None;
+        // Stopping the old watcher joins its debounce thread, which may be
+        // waiting out a window: a tab switch must not wait for it.
+        self.stop_watch();
         let Ok(repo) = Repository::discover(&worktree) else {
             return;
         };
-        match repo.watch(WatchOptions::default()) {
+        // The watcher wakes the window itself, so a change lands on the frame
+        // it is reported instead of on the next poll.
+        let waker = self.waker.clone().map(|waker| {
+            let wake = move || waker();
+            Box::new(wake) as Box<dyn Fn() + Send + 'static>
+        });
+        match repo.watch_with_waker(WatchOptions::default(), waker) {
             Ok((watcher, rx)) => {
                 self.watcher = Some((watcher, rx));
                 self.watch_registration = Some(registration);
@@ -1910,6 +2187,15 @@ impl State {
                 self.notify_error(error.to_string());
             }
         }
+    }
+
+    /// Stops the running watcher without waiting for its debounce thread.
+    fn stop_watch(&mut self) {
+        if let Some((watcher, _)) = self.watcher.take() {
+            discard_watcher(watcher);
+        }
+        self.watch_registration = None;
+        self.watch_worktree = None;
     }
 
     /// Asks the worker for the read marks a whole working file produces.
@@ -1957,49 +2243,59 @@ impl State {
 
     /// The read records of one registration, memory first, then the saved ones.
     fn stored_records(&self, registration: u64) -> Vec<StoredRead> {
-        let mut records: Vec<StoredRead> = self
-            .tabs
-            .entries()
-            .iter()
-            .filter(|tab| tab.registration == registration)
-            .flat_map(|tab| {
-                tab.reads
-                    .records()
-                    .map(|(key, stamp)| stored_read(key, stamp))
-            })
-            .collect();
+        // A read is identified by its key, so the saved list is filtered
+        // against the tabs' own records in one pass instead of comparing every
+        // pair of records.
+        let mut keys: HashSet<ReadKey> = HashSet::new();
+        let mut records: Vec<StoredRead> = Vec::new();
+        for tab in self.tabs.entries() {
+            if tab.registration != registration {
+                continue;
+            }
+            for (key, stamp) in tab.reads.records() {
+                if keys.insert(key.clone()) {
+                    records.push(stored_read(key, stamp));
+                }
+            }
+        }
         for record in &self.reads.records {
-            if record.registration == registration
-                && !records.iter().any(|existing| existing == record)
-            {
-                records.push(record.clone());
+            if record.registration != registration {
+                continue;
+            }
+            match record.key() {
+                Some(key) => {
+                    if keys.insert(key) {
+                        records.push(record.clone());
+                    }
+                }
+                None => records.push(record.clone()),
             }
         }
         records
     }
 
     fn persist_reads(&mut self) {
+        self.reads_dirty = None;
         let mut records: Vec<StoredRead> = Vec::new();
-        let mut seen = BTreeSet::new();
+        // Identity includes both paths: a deletion has only its old path, and
+        // two reads of the same new path from different old paths are
+        // different records.
+        let mut seen: HashSet<ReadKey> = HashSet::new();
         for tab in self.tabs.entries() {
             for (key, stamp) in tab.reads.records() {
-                let record = stored_read(key, stamp);
-                let id = format!(
-                    "{:?}|{:?}|{:?}",
-                    record.registration, record.comparison, record.new_path
-                );
-                if seen.insert(id) {
-                    records.push(record);
+                if seen.insert(key.clone()) {
+                    records.push(stored_read(key, stamp));
                 }
             }
         }
         for record in self.reads.records.drain(..) {
-            let id = format!(
-                "{:?}|{:?}|{:?}",
-                record.registration, record.comparison, record.new_path
-            );
-            if seen.insert(id) {
-                records.push(record);
+            match record.key() {
+                Some(key) => {
+                    if seen.insert(key) {
+                        records.push(record);
+                    }
+                }
+                None => records.push(record),
             }
         }
         self.reads.records = records;
@@ -2009,6 +2305,7 @@ impl State {
     // ----- persistence ----------------------------------------------------------
 
     pub fn persist_session(&mut self) {
+        self.session_dirty = None;
         let snapshot = SessionSnapshot {
             tabs: self
                 .tabs
@@ -2038,6 +2335,32 @@ impl State {
         };
         if let Err(error) = snapshot.save(&mut self.prefs) {
             self.notify_error(error.to_string());
+        }
+    }
+
+    /// Notes that the session changed; `poll` writes it once the debounce
+    /// passes.
+    ///
+    /// The reading position moves every frame while the user reads, and a
+    /// session snapshot costs more than the move itself, so a steady scroll
+    /// must not write one per frame.
+    fn mark_session_dirty(&mut self) {
+        self.session_dirty.get_or_insert_with(Instant::now);
+    }
+
+    /// Notes that the read records changed; `poll` writes them once the
+    /// debounce passes.
+    fn mark_reads_dirty(&mut self) {
+        self.reads_dirty.get_or_insert_with(Instant::now);
+    }
+
+    /// Writes the saves the debounce deferred and that are now due.
+    fn flush_persistence(&mut self) {
+        if self.session_dirty.is_some_and(persist_due) {
+            self.persist_session();
+        }
+        if self.reads_dirty.is_some_and(persist_due) {
+            self.persist_reads();
         }
     }
 
@@ -2200,6 +2523,17 @@ impl State {
         }
     }
 
+    /// The index of the change a selection names in one tab's view.
+    fn change_index_of(&self, tab_id: u64, selection: &Selection) -> Option<usize> {
+        let view = self.views.get(&tab_id)?.view.as_ref()?;
+        match selection {
+            Selection::Change(id) => change_index(&view.comparison, &view.changes, id),
+            Selection::Path(path) => view.changes.changes.iter().position(|change| {
+                change.new_path.as_ref() == Some(path) || change.old_path.as_ref() == Some(path)
+            }),
+        }
+    }
+
     pub fn active_view(&self) -> Option<&LoadedView> {
         self.tabs
             .active()
@@ -2252,12 +2586,32 @@ impl State {
             return Vec::new();
         };
         let query = self.tree_filter.text.trim().to_lowercase();
-        let expanded = self.expanded.get(&tab).cloned().unwrap_or_default();
-        let mut rows = Vec::new();
-        for node in folders_first(&view.tree.roots) {
-            push_tree(&mut rows, node, 0, &expanded, &query, self);
+        let generation = self.tabs.get(tab).map_or(0, |tab| tab.generation.0);
+        let empty = BTreeSet::new();
+        let expanded = self.expanded.get(&tab).unwrap_or(&empty);
+        {
+            let cache = self.derived.borrow();
+            if let Some((inputs, rows)) = &cache.tree
+                && inputs.matches(tab, generation, &query, expanded, &view.read_rows)
+            {
+                return rows.clone();
+            }
         }
-        rows
+        let rows = build_tree_rows(view, expanded, &query);
+        let inputs = TreeInputs {
+            tab,
+            generation,
+            query,
+            expanded: expanded.clone(),
+            read_rows: view.read_rows.clone(),
+        };
+        let mut cache = self.derived.borrow_mut();
+        cache.tree = Some((inputs, rows));
+        cache
+            .tree
+            .as_ref()
+            .map(|(_, rows)| rows.clone())
+            .unwrap_or_default()
     }
 
     /// Expands the folders above a path so the File Tree shows it.
@@ -2302,11 +2656,12 @@ impl State {
             .unwrap_or_default()
     }
 
-    pub fn commits(&self) -> Vec<gitto_core::CommitInfo> {
+    /// The selected tab's loaded history, newest first.
+    pub fn commits(&self) -> &[gitto_core::CommitInfo] {
         self.tabs
             .active()
             .and_then(|id| self.history.get(&id))
-            .map(|page| page.commits.clone())
+            .map(|page| page.commits.as_slice())
             .unwrap_or_default()
     }
 
@@ -2327,90 +2682,44 @@ impl State {
         let Some(view) = self.active_view() else {
             return Vec::new();
         };
-        let commit_view = matches!(
-            self.tabs.active_tab().map(|tab| &tab.point().request),
-            Some(ViewRequest::Commit(_))
-        );
-        let compare_view = matches!(
-            self.tabs.active_tab().map(|tab| &tab.point().request),
-            Some(ViewRequest::Compare(_))
-        );
         let Some(tab) = self.tabs.active() else {
             return Vec::new();
         };
-        let mut items: Vec<ChangeItem> = Vec::new();
-        let group_of = |change: &FileChange, has_conflicts: bool| -> &'static str {
-            if has_conflicts && change.status == gitto_core::ChangeStatus::Conflicted {
-                return "Conflicts";
+        let request = self.tabs.active_tab().map(|tab| &tab.point().request);
+        let commit_view = matches!(request, Some(ViewRequest::Commit(_)));
+        let compare_view = matches!(request, Some(ViewRequest::Compare(_)));
+        let generation = self.tabs.get(tab).map_or(0, |tab| tab.generation.0);
+        {
+            let cache = self.derived.borrow();
+            if let Some((inputs, items)) = &cache.changes
+                && inputs.matches(
+                    tab,
+                    generation,
+                    commit_view,
+                    compare_view,
+                    &view.read_rows,
+                    &self.folded_changes,
+                )
+            {
+                return items.clone();
             }
-            match change.row {
-                gitto_core::ChangeRow::Staged | gitto_core::ChangeRow::Unstaged => "Tracked",
-                gitto_core::ChangeRow::Single => {
-                    if change.status == gitto_core::ChangeStatus::Untracked {
-                        "Untracked"
-                    } else if commit_view {
-                        "Commit"
-                    } else if compare_view {
-                        "Compare"
-                    } else {
-                        "Tracked"
-                    }
-                }
-            }
-        };
-        for (label, _) in [
-            ("Conflicts", 0),
-            ("Tracked", 1),
-            ("Untracked", 2),
-            ("Commit", 3),
-            ("Compare", 4),
-        ] {
-            let group: Vec<usize> = view
-                .changes
-                .changes
-                .iter()
-                .enumerate()
-                .filter(|(_, change)| group_of(change, view.changes.has_conflicts) == label)
-                .map(|(index, _)| index)
-                .collect();
-            if group.is_empty() {
-                continue;
-            }
-            let additions = group
-                .iter()
-                .filter_map(|index| view.changes.changes.get(*index))
-                .map(|change| change.additions)
-                .sum();
-            let deletions = group
-                .iter()
-                .filter_map(|index| view.changes.changes.get(*index))
-                .map(|change| change.deletions)
-                .sum();
-            items.push(ChangeItem::Group {
-                label,
-                additions,
-                deletions,
-            });
-            let mut folders = BTreeMap::<RepoPath, ChangeFolder>::new();
-            let mut root_files = Vec::new();
-            for index in group {
-                let change = &view.changes.changes[index];
-                let unread = !self.is_row_read(index);
-                match change.new_path.as_ref().or(change.old_path.as_ref()) {
-                    Some(path) => insert_change(&mut folders, &mut root_files, path, index, unread),
-                    None => root_files.push(index),
-                }
-            }
-            for folder in folders.values() {
-                push_change_folder(&mut items, folder, 0, tab, label, &self.folded_changes);
-            }
-            items.extend(
-                root_files
-                    .into_iter()
-                    .map(|index| ChangeItem::Change { index, depth: 0 }),
-            );
         }
-        items
+        let items = build_change_items(view, tab, commit_view, compare_view, &self.folded_changes);
+        let inputs = ChangeInputs {
+            tab,
+            generation,
+            commit_view,
+            compare_view,
+            read_rows: view.read_rows.clone(),
+            folded: self.folded_changes.clone(),
+        };
+        let mut cache = self.derived.borrow_mut();
+        cache.changes = Some((inputs, items));
+        cache
+            .changes
+            .as_ref()
+            .map(|(_, items)| items.clone())
+            .unwrap_or_default()
     }
 
     pub fn set_commit_for_file(&mut self, on: bool) {
@@ -3099,7 +3408,7 @@ impl State {
             return;
         }
         self.layout.files = (ratio * self.window_width).clamp(crate::settings::FILES_MIN, 520.0);
-        self.persist_session();
+        self.mark_session_dirty();
     }
 
     pub fn reset_files_width(&mut self) {
@@ -3117,7 +3426,7 @@ impl State {
             total - crate::settings::COMMITS_MIN,
         );
         self.layout.commits = (total - self.layout.changes).max(crate::settings::COMMITS_MIN);
-        self.persist_session();
+        self.mark_session_dirty();
     }
 
     pub fn reset_changes_width(&mut self) {
@@ -3142,7 +3451,7 @@ impl State {
             };
             *self.layout.width_mut(pane) =
                 right.clamp(PaneLayout::min_width(pane), PaneLayout::max_width(pane));
-            self.persist_session();
+            self.mark_session_dirty();
             return;
         }
         let right = right.max(crate::settings::CHANGES_MIN + crate::settings::COMMITS_MIN);
@@ -3150,7 +3459,7 @@ impl State {
         self.layout.changes =
             (right * self.layout.changes / weight).clamp(crate::settings::CHANGES_MIN, 560.0);
         self.layout.commits = (right - self.layout.changes).max(crate::settings::COMMITS_MIN);
-        self.persist_session();
+        self.mark_session_dirty();
     }
 
     pub fn reset_content_width(&mut self) {
@@ -3160,6 +3469,26 @@ impl State {
     }
 
     // ----- diff model -----------------------------------------------------------
+
+    /// Settles the Content pane after a read.
+    ///
+    /// A pane showing a file never draws the diff model, so building it would
+    /// be work nobody reads: only the File view's reading position is settled
+    /// here, and the model is built when the pane switches to Diff.
+    fn rebuild_content(&mut self, tab_id: u64, tx: Option<&mut Tx>) {
+        let mode = self.tabs.get(tab_id).map(|tab| tab.point().mode);
+        if mode == Some(SourceMode::File) && self.selection.contains_key(&tab_id) {
+            // A File pane's read marks come from opening the whole file
+            // (`docs/spec.md:68`), never from the rows a rebuild would show.
+            self.mark_on_load = false;
+            let point = self.tabs.get(tab_id).map(|tab| tab.point().clone());
+            if let Some(point) = point {
+                self.restore_position(true, None, point.line, SourceMode::File, tx);
+            }
+            return;
+        }
+        self.rebuild_diff(tab_id, tx);
+    }
 
     /// Builds the Content pane's diff from the loaded view: every file of the
     /// whole comparison in one scroll, or the selected file alone
@@ -3333,7 +3662,7 @@ impl State {
             false
         };
         if changed {
-            self.persist_session();
+            self.mark_session_dirty();
         }
         changed
     }
@@ -3524,6 +3853,19 @@ impl State {
     }
 }
 
+impl Drop for State {
+    fn drop(&mut self) {
+        // The window is going away: write what the debounce still holds, so a
+        // position moved just before closing is not lost.
+        if self.session_dirty.is_some() {
+            self.persist_session();
+        }
+        if self.reads_dirty.is_some() {
+            self.persist_reads();
+        }
+    }
+}
+
 /// What a diff was built from; the model is rebuilt only when one of these changes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct DiffSignature {
@@ -3710,6 +4052,7 @@ pub fn endpoint_label(endpoint: &Endpoint) -> String {
 }
 
 /// One row of the Changes pane.
+#[derive(Clone)]
 pub enum ChangeItem {
     Folder {
         key: (u64, &'static str, RepoPath),
@@ -3848,37 +4191,82 @@ fn folders_first(nodes: &[TreeNode]) -> impl Iterator<Item = &TreeNode> {
         .chain(nodes.iter().filter(|n| n.kind != NodeKind::Directory))
 }
 
-fn push_tree(
+/// What one pass over the tree collects for the row builder.
+///
+/// The rows used to walk every subtree for every folder row and scan the whole
+/// change list for every file row; these sets are filled by one visit per node
+/// and one visit per changed path instead.
+#[derive(Default)]
+struct TreeWalk<'a> {
+    /// Changed paths whose change row is not read.
+    unread_paths: HashSet<&'a RepoPath>,
+    /// Folders with an unread descendant.
+    unread_folders: HashSet<&'a RepoPath>,
+    /// Folders whose own path or a descendant matches the filter.
+    matched_folders: HashSet<&'a RepoPath>,
+    /// Files whose path matches the filter.
+    matched_files: HashSet<&'a RepoPath>,
+}
+
+/// Fills `walk` bottom-up: every node is visited once.
+///
+/// Returns whether the subtree holds an unread change and whether the filter
+/// matches the node or one of its descendants.
+fn widen_tree<'a>(node: &'a TreeNode, query: &str, walk: &mut TreeWalk<'a>) -> (bool, bool) {
+    let is_dir = node.kind == NodeKind::Directory;
+    // Only a filter needs the lowercase paths; an empty one matches everything.
+    let mut matches = !query.is_empty() && node.path.display().to_lowercase().contains(query);
+    let mut unread = !is_dir && walk.unread_paths.contains(&node.path);
+    if is_dir {
+        for child in &node.children {
+            let (child_unread, child_matches) = widen_tree(child, query, walk);
+            unread |= child_unread;
+            matches |= child_matches;
+        }
+        if unread {
+            walk.unread_folders.insert(&node.path);
+        }
+        if matches {
+            walk.matched_folders.insert(&node.path);
+        }
+    } else if matches {
+        walk.matched_files.insert(&node.path);
+    }
+    (unread, matches)
+}
+
+/// Pushes the rows of one node and, when it is open, of its children.
+fn push_tree_rows<'a>(
     rows: &mut Vec<TreeRow>,
-    node: &TreeNode,
+    node: &'a TreeNode,
     depth: usize,
     expanded: &BTreeSet<RepoPath>,
     query: &str,
-    state: &State,
+    walk: &TreeWalk<'a>,
 ) {
     let is_dir = node.kind == NodeKind::Directory;
-    let matches = query.is_empty() || node.path.display().to_lowercase().contains(query);
+    let filtered = !query.is_empty();
     if is_dir {
-        let children_match = subtree_matches(node, query);
-        if !matches && !children_match && !query.is_empty() {
+        let matched = walk.matched_folders.contains(&node.path);
+        if filtered && !matched {
             return;
         }
-        let open = expanded.contains(&node.path) || (!query.is_empty() && children_match);
         rows.push(TreeRow {
             path: node.path.clone(),
             name: node.name.clone(),
             depth,
             is_dir,
             status: mark_status(node.mark.as_ref()),
-            unread: subtree_unread(node, state),
+            unread: walk.unread_folders.contains(&node.path),
         });
-        if open {
+        // A filter opens the folders that lead to a match.
+        if expanded.contains(&node.path) || (filtered && matched) {
             for child in folders_first(&node.children) {
-                push_tree(rows, child, depth + 1, expanded, query, state);
+                push_tree_rows(rows, child, depth + 1, expanded, query, walk);
             }
         }
     } else {
-        if !matches {
+        if filtered && !walk.matched_files.contains(&node.path) {
             return;
         }
         rows.push(TreeRow {
@@ -3887,30 +4275,179 @@ fn push_tree(
             depth,
             is_dir,
             status: mark_status(node.mark.as_ref()),
-            unread: state.tree_unread(&node.path),
+            unread: walk.unread_paths.contains(&node.path),
         });
     }
 }
 
-fn subtree_matches(node: &TreeNode, query: &str) -> bool {
-    if query.is_empty() {
-        return true;
+/// The flattened rows of a loaded view, respecting expansion.
+fn build_tree_rows(view: &LoadedView, expanded: &BTreeSet<RepoPath>, query: &str) -> Vec<TreeRow> {
+    let mut walk = TreeWalk::default();
+    for (index, change) in view.changes.changes.iter().enumerate() {
+        if view.read_rows.get(index).copied().unwrap_or(false) {
+            continue;
+        }
+        if let Some(path) = &change.new_path {
+            walk.unread_paths.insert(path);
+        }
+        if let Some(path) = &change.old_path {
+            walk.unread_paths.insert(path);
+        }
     }
-    if node.path.display().to_lowercase().contains(query) {
-        return true;
+    for node in &view.tree.roots {
+        widen_tree(node, query, &mut walk);
     }
-    node.children
-        .iter()
-        .any(|child| subtree_matches(child, query))
+    let mut rows = Vec::new();
+    for node in folders_first(&view.tree.roots) {
+        push_tree_rows(&mut rows, node, 0, expanded, query, &walk);
+    }
+    rows
 }
 
-fn subtree_unread(node: &TreeNode, state: &State) -> bool {
-    if node.kind != NodeKind::Directory {
-        return state.tree_unread(&node.path);
+/// The Changes list of a loaded view with its group headers
+/// (`docs/spec.md:63`).
+fn build_change_items(
+    view: &LoadedView,
+    tab: u64,
+    commit_view: bool,
+    compare_view: bool,
+    folded_changes: &BTreeSet<(u64, &'static str, RepoPath)>,
+) -> Vec<ChangeItem> {
+    let mut items: Vec<ChangeItem> = Vec::new();
+    let group_of = |change: &FileChange, has_conflicts: bool| -> &'static str {
+        if has_conflicts && change.status == gitto_core::ChangeStatus::Conflicted {
+            return "Conflicts";
+        }
+        match change.row {
+            gitto_core::ChangeRow::Staged | gitto_core::ChangeRow::Unstaged => "Tracked",
+            gitto_core::ChangeRow::Single => {
+                if change.status == gitto_core::ChangeStatus::Untracked {
+                    "Untracked"
+                } else if commit_view {
+                    "Commit"
+                } else if compare_view {
+                    "Compare"
+                } else {
+                    "Tracked"
+                }
+            }
+        }
+    };
+    for (label, _) in [
+        ("Conflicts", 0),
+        ("Tracked", 1),
+        ("Untracked", 2),
+        ("Commit", 3),
+        ("Compare", 4),
+    ] {
+        let group: Vec<usize> = view
+            .changes
+            .changes
+            .iter()
+            .enumerate()
+            .filter(|(_, change)| group_of(change, view.changes.has_conflicts) == label)
+            .map(|(index, _)| index)
+            .collect();
+        if group.is_empty() {
+            continue;
+        }
+        let additions = group
+            .iter()
+            .filter_map(|index| view.changes.changes.get(*index))
+            .map(|change| change.additions)
+            .sum();
+        let deletions = group
+            .iter()
+            .filter_map(|index| view.changes.changes.get(*index))
+            .map(|change| change.deletions)
+            .sum();
+        items.push(ChangeItem::Group {
+            label,
+            additions,
+            deletions,
+        });
+        let mut folders = BTreeMap::<RepoPath, ChangeFolder>::new();
+        let mut root_files = Vec::new();
+        for index in group {
+            let change = &view.changes.changes[index];
+            let unread = !view.read_rows.get(index).copied().unwrap_or(false);
+            match change.new_path.as_ref().or(change.old_path.as_ref()) {
+                Some(path) => insert_change(&mut folders, &mut root_files, path, index, unread),
+                None => root_files.push(index),
+            }
+        }
+        for folder in folders.values() {
+            push_change_folder(&mut items, folder, 0, tab, label, folded_changes);
+        }
+        items.extend(
+            root_files
+                .into_iter()
+                .map(|index| ChangeItem::Change { index, depth: 0 }),
+        );
     }
-    node.children
-        .iter()
-        .any(|child| subtree_unread(child, state))
+    items
+}
+
+/// What a tree row list was built from; an unchanged frame reuses the rows.
+struct TreeInputs {
+    tab: u64,
+    generation: u64,
+    query: String,
+    expanded: BTreeSet<RepoPath>,
+    read_rows: Vec<bool>,
+}
+
+impl TreeInputs {
+    fn matches(
+        &self,
+        tab: u64,
+        generation: u64,
+        query: &str,
+        expanded: &BTreeSet<RepoPath>,
+        read_rows: &[bool],
+    ) -> bool {
+        self.tab == tab
+            && self.generation == generation
+            && self.query == query
+            && self.expanded == *expanded
+            && self.read_rows.as_slice() == read_rows
+    }
+}
+
+/// What a Changes list was built from; an unchanged frame reuses the rows.
+struct ChangeInputs {
+    tab: u64,
+    generation: u64,
+    commit_view: bool,
+    compare_view: bool,
+    read_rows: Vec<bool>,
+    folded: BTreeSet<(u64, &'static str, RepoPath)>,
+}
+
+impl ChangeInputs {
+    fn matches(
+        &self,
+        tab: u64,
+        generation: u64,
+        commit_view: bool,
+        compare_view: bool,
+        read_rows: &[bool],
+        folded: &BTreeSet<(u64, &'static str, RepoPath)>,
+    ) -> bool {
+        self.tab == tab
+            && self.generation == generation
+            && self.commit_view == commit_view
+            && self.compare_view == compare_view
+            && self.read_rows.as_slice() == read_rows
+            && self.folded == *folded
+    }
+}
+
+/// The pane rows the last frame built, with the state they were built from.
+#[derive(Default)]
+struct DerivedRows {
+    tree: Option<(TreeInputs, Vec<TreeRow>)>,
+    changes: Option<(ChangeInputs, Vec<ChangeItem>)>,
 }
 
 fn now_seconds() -> u64 {
@@ -3918,6 +4455,92 @@ fn now_seconds() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0)
+}
+
+/// How long a high-frequency change (a reading position, a pane divider) waits
+/// before the session is written.
+const PERSIST_DEBOUNCE: Duration = Duration::from_millis(500);
+
+/// Whether a save requested at `at` has waited out [`PERSIST_DEBOUNCE`].
+fn persist_due(at: Instant) -> bool {
+    at.elapsed() >= PERSIST_DEBOUNCE
+}
+
+/// Whether a watched change can alter what the tab shows.
+///
+/// A fixed commit is read from the object database, so a file changing under
+/// the working directory leaves it exactly as it was; only HEAD, the index and
+/// the refs around it can change what it resolves to (`docs/spec.md:45`).
+fn watch_matters(event: &WatchEvent, request: &ViewRequest) -> bool {
+    !(matches!(request, ViewRequest::Commit(_))
+        && event.signal.worktree
+        && !event.signal.git_metadata)
+}
+
+/// Whether a loaded view was read for the comparison the tab is on.
+///
+/// A revision is resolved into a comparison of its endpoint with itself, so it
+/// is the same comparison a direct Compare of that endpoint with itself reads.
+fn comparison_matches(view: &LoadedView, request: &ViewRequest) -> bool {
+    match request {
+        ViewRequest::WorkingTree => view.comparison.kind == ComparisonKind::WorkingTree,
+        ViewRequest::Staged => view.comparison.kind == ComparisonKind::Staged,
+        ViewRequest::Unstaged => view.comparison.kind == ComparisonKind::Unstaged,
+        ViewRequest::Untracked => view.comparison.kind == ComparisonKind::Untracked,
+        ViewRequest::Commit(oid) => {
+            matches!(&view.comparison.kind, ComparisonKind::Commit { commit } if commit == oid)
+        }
+        ViewRequest::Compare(spec) => matches!(
+            &view.comparison.kind,
+            ComparisonKind::Compare { from, to, mode }
+                if from == &spec.from && to == &spec.to && mode == &spec.mode
+        ),
+        ViewRequest::Revision(endpoint) => matches!(
+            &view.comparison.kind,
+            ComparisonKind::Compare { from, to, mode }
+                if from == endpoint && to == endpoint && *mode == CompareMode::Direct
+        ),
+    }
+}
+
+/// Drops a watcher off the UI thread: its `Drop` stops the file events and
+/// joins the debounce thread, which may be waiting out a window.
+fn discard_watcher(watcher: Watcher) {
+    let _ = std::thread::Builder::new()
+        .name("gitto-watch-stop".to_owned())
+        .spawn(move || drop(watcher));
+}
+
+/// Starts the window's one toast timer and returns the handle that re-arms it.
+///
+/// The thread waits for the next deadline, wakes the window once it passes and
+/// waits again; it ends when the window drops the handle.
+fn start_toast_timer(waker: Waker) -> std::sync::mpsc::Sender<Instant> {
+    use std::sync::mpsc::RecvTimeoutError;
+    let (deadline_tx, deadline_rx) = std::sync::mpsc::channel::<Instant>();
+    let _ = std::thread::Builder::new()
+        .name("gitto-toast-timer".to_owned())
+        .spawn(move || {
+            while let Ok(mut deadline) = deadline_rx.recv() {
+                loop {
+                    // A newer notice pushes the deadline; the latest one wins.
+                    while let Ok(next) = deadline_rx.try_recv() {
+                        deadline = next;
+                    }
+                    let now = Instant::now();
+                    if deadline <= now {
+                        waker();
+                        break;
+                    }
+                    match deadline_rx.recv_timeout(deadline - now) {
+                        Ok(next) => deadline = next,
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+            }
+        });
+    deadline_tx
 }
 
 /// Links `bin/gitto` to this app's launcher without ever replacing a file the
@@ -5925,5 +6548,143 @@ mod tests {
             Some(ConflictSide::Theirs)
         );
         assert_eq!(state.tabs.get(id).unwrap().point().side, VersionSide::Old);
+    }
+
+    /// Applies background answers until `done` holds, as `poll` would.
+    fn settle_reads(state: &mut State, done: impl Fn(&State) -> bool) -> bool {
+        let mut tx = rune::Tx::default();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            for outcome in state.backend.take() {
+                state.apply(outcome, &mut tx);
+            }
+            if done(state) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    #[test]
+    fn selecting_a_change_reads_only_its_file() {
+        let dir = diff_fixture();
+        let mut state = state();
+        state.open_path(dir.path());
+        let id = state.tabs.active().unwrap();
+        assert!(
+            settle_reads(&mut state, |s| s.active_view().is_some()),
+            "the whole comparison lands"
+        );
+        let whole = state.active_view().unwrap();
+        assert!(whole.file.is_none() && !whole.files.is_empty());
+        let files = whole.files.len();
+        let generation = state.tabs.get(id).unwrap().generation;
+        state.select_change(change_index_on(&state, "a.txt"));
+        assert_eq!(
+            state.tabs.get(id).unwrap().generation,
+            generation.next(),
+            "the file read is its own generation"
+        );
+        assert_eq!(state.tabs.get(id).unwrap().point().mode, SourceMode::Diff);
+        assert_eq!(
+            state.active_view().unwrap().files.len(),
+            files,
+            "the whole comparison stays until the file lands"
+        );
+        assert!(
+            settle_reads(&mut state, |s| s
+                .active_view()
+                .is_some_and(|view| view.file.is_some())),
+            "the single file lands"
+        );
+        assert!(
+            state.active_view().unwrap().files.is_empty(),
+            "the whole comparison's copies go"
+        );
+        assert_eq!(state.active_diff().files().len(), 1);
+        let index = state.selected_change_index().unwrap();
+        assert!(
+            state.active_view().unwrap().read_rows[index],
+            "an explicit selection marks its change row read"
+        );
+        // The mode switch needs no read: the file is already held.
+        let generation = state.tabs.get(id).unwrap().generation;
+        state.set_mode(SourceMode::File);
+        assert_eq!(state.tabs.get(id).unwrap().point().mode, SourceMode::File);
+        assert_eq!(
+            state.tabs.get(id).unwrap().generation,
+            generation,
+            "a mode switch reads nothing"
+        );
+        assert!(
+            state.file_is_loaded(id),
+            "the File view shows the file it holds"
+        );
+        state.set_mode(SourceMode::Diff);
+        assert_eq!(state.tabs.get(id).unwrap().point().mode, SourceMode::Diff);
+        assert!(
+            state.pending_restore,
+            "the diff is rebuilt on the next poll"
+        );
+    }
+
+    #[test]
+    fn a_fixed_commit_ignores_worktree_only_changes() {
+        let signal = |worktree: bool, git_metadata: bool| WatchEvent {
+            signal: gitto_core::ChangeSignal {
+                worktree,
+                git_metadata,
+            },
+        };
+        let oid = gitto_core::Oid::from_hex("0123456789abcdef0123456789abcdef01234567").unwrap();
+        let commit = ViewRequest::Commit(oid);
+        assert!(
+            !watch_matters(&signal(true, false), &commit),
+            "a fixed commit does not read the working directory"
+        );
+        assert!(watch_matters(&signal(false, true), &commit));
+        assert!(watch_matters(&signal(true, true), &commit));
+        assert!(
+            watch_matters(&signal(true, false), &ViewRequest::WorkingTree),
+            "the working tree does read the working directory"
+        );
+    }
+
+    #[test]
+    fn a_reading_position_is_written_once_its_debounce_passes() {
+        let dir = diff_fixture();
+        let mut state = state();
+        state.open_path(dir.path());
+        let id = state.tabs.active().unwrap();
+        assert!(settle_reads(&mut state, |s| s.active_view().is_some()));
+        state
+            .tabs
+            .get_mut(id)
+            .unwrap()
+            .navigation
+            .update_current(ViewPoint::file(ViewRequest::WorkingTree));
+        state.note_line(1);
+        assert!(
+            state.session_dirty.is_none(),
+            "an unchanged line writes nothing"
+        );
+        state.note_line(9);
+        assert!(
+            state.session_dirty.is_some(),
+            "a moved line is deferred, not written per frame"
+        );
+        assert_eq!(
+            SessionSnapshot::load(&state.prefs).tabs[0].line,
+            1,
+            "nothing is written yet"
+        );
+        // Before the debounce elapses the save is still deferred.
+        state.flush_persistence();
+        assert!(state.session_dirty.is_some());
+        std::thread::sleep(PERSIST_DEBOUNCE + Duration::from_millis(100));
+        state.flush_persistence();
+        assert!(state.session_dirty.is_none(), "the debounce wrote it");
+        assert_eq!(SessionSnapshot::load(&state.prefs).tabs[0].line, 9);
     }
 }
