@@ -160,6 +160,7 @@ impl Repository {
             repo: self.clone(),
             blobs: blob::BlobBatch::new(self.runner()),
             commits: HashMap::new(),
+            text: TextCache::default(),
         }
     }
 
@@ -278,6 +279,31 @@ impl Repository {
     }
 }
 
+// Shared across paths, index stages and commit versions in one session.
+// Bound both the payload and the overhead of many tiny objects.
+const TEXT_CACHE_BYTES: usize = 2 * 1024 * 1024;
+const TEXT_CACHE_ENTRIES: usize = 1024;
+
+#[derive(Default)]
+struct TextCache {
+    entries: HashMap<Oid, Vec<u8>>,
+    bytes: usize,
+}
+
+impl TextCache {
+    fn insert(&mut self, id: Oid, bytes: &[u8]) {
+        if bytes.len() > TEXT_CACHE_BYTES || self.entries.contains_key(&id) {
+            return;
+        }
+        if self.bytes + bytes.len() > TEXT_CACHE_BYTES || self.entries.len() >= TEXT_CACHE_ENTRIES {
+            self.entries.clear();
+            self.bytes = 0;
+        }
+        self.entries.insert(id, bytes.to_vec());
+        self.bytes += bytes.len();
+    }
+}
+
 /// A reusable reader over one repository.
 ///
 /// The session keeps one `cat-file --batch` child and the trees of the commits
@@ -285,6 +311,7 @@ impl Repository {
 /// life of the session; the index and the working tree are not, so a session
 /// only shares their listings inside a single call (`docs/architecture.md:57`).
 pub struct ReadSession {
+    text: TextCache,
     repo: Repository,
     /// Resident `cat-file --batch` child, started on the first blob read.
     blobs: blob::BlobBatch,
@@ -363,6 +390,7 @@ impl ReadSession {
             commits: &mut self.commits,
             index: None,
             blobs: &mut self.blobs,
+            text: &mut self.text,
         }
     }
 }
@@ -378,6 +406,7 @@ enum Lookup {
 
 /// The trees, the index listing and the blob child behind one read call.
 struct SideBatch<'a> {
+    text: &'a mut TextCache,
     repo: &'a Repository,
     commits: &'a mut HashMap<Oid, HashMap<RepoPath, (FileMode, Oid)>>,
     index: Option<HashMap<(RepoPath, u8), (FileMode, Oid)>>,
@@ -397,12 +426,12 @@ impl SideBatch<'_> {
             VersionRef::Commit { commit, path } => {
                 match self.commit_entry(*commit, path, lookup)? {
                     None => (FileMode::Regular, ContentState::Absent),
-                    Some((mode, oid)) => git_entry_state(&mut *self.blobs, mode, oid, limits)?,
+                    Some((mode, oid)) => self.entry_state(mode, oid, limits)?,
                 }
             }
             VersionRef::Index { stage, path } => match self.index_entry(*stage, path, lookup)? {
                 None => (FileMode::Regular, ContentState::Absent),
-                Some((mode, oid)) => git_entry_state(&mut *self.blobs, mode, oid, limits)?,
+                Some((mode, oid)) => self.entry_state(mode, oid, limits)?,
             },
         };
         Ok(SideContent {
@@ -410,6 +439,34 @@ impl SideBatch<'_> {
             mode,
             state,
         })
+    }
+
+    fn entry_state(
+        &mut self,
+        mode: FileMode,
+        oid: Oid,
+        limits: &ReadLimits,
+    ) -> Result<(FileMode, ContentState), ContentError> {
+        if !blob::BlobBatch::can_query_info()
+            || !matches!(mode, FileMode::Regular | FileMode::Executable)
+        {
+            return git_entry_state(self.blobs, mode, oid, limits);
+        }
+        // Never supply a deleted object from memory. Reclassify under the
+        // current binary probe and byte limits, even on a hit.
+        if let Some(bytes) = self.text.entries.get(&oid)
+            && bytes.len() as u64 <= limits.max_text_bytes
+            && self.blobs.blob_size(oid)? == Some(bytes.len() as u64)
+        {
+            let state = classify_bytes(bytes.clone(), bytes.len() as u64, limits);
+            super::read_state::remember_blob_digest(oid, limits, &state);
+            return Ok((mode, state));
+        }
+        let result = git_entry_state(self.blobs, mode, oid, limits)?;
+        if let ContentState::Text { bytes } = &result.1 {
+            self.text.insert(oid, bytes);
+        }
+        Ok(result)
     }
 
     fn commit_entry(
@@ -694,5 +751,27 @@ fn path_bytes(path: &Path) -> Vec<u8> {
     #[cfg(not(unix))]
     {
         path.to_string_lossy().as_bytes().to_vec()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_cache_bounds_payload_and_entry_count() {
+        let mut cache = TextCache::default();
+        let bytes = vec![1; 64 * 1024];
+        for i in 0..1000 {
+            let id = Oid::from_hex(&format!("{i:040x}")).unwrap();
+            cache.insert(id, &bytes);
+            assert_eq!(cache.entries[&id], bytes);
+            assert!(cache.bytes <= TEXT_CACHE_BYTES);
+        }
+        for i in 0..5000 {
+            let id = Oid::from_hex(&format!("{i:040x}")).unwrap();
+            cache.insert(id, &[]);
+            assert!(cache.entries.len() <= TEXT_CACHE_ENTRIES);
+        }
     }
 }

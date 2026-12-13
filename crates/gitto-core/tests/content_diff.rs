@@ -703,3 +703,45 @@ fn default_limits_are_published() {
     assert_eq!(limits.max_raw_bytes, DEFAULT_MAX_RAW_BYTES);
     assert_eq!(limits.binary_probe, DEFAULT_BINARY_PROBE);
 }
+
+#[test]
+fn repeated_blob_reads_respect_limits_and_local_availability() {
+    let repo = TestRepo::new();
+    repo.write("a", "some text");
+    repo.commit_all("original");
+    let first = repo.oid("HEAD");
+    repo.run(&["mv", "a", "b"]);
+    repo.commit_all("rename");
+    let mut session = repo.open().read_session();
+    let version = |commit, path| VersionRef::Commit {
+        commit,
+        path: gitto_core::RepoPath::parse(path).unwrap(),
+    };
+    let before = version(first, b"a");
+    let after = version(repo.oid("HEAD"), b"b");
+    let limits = ReadLimits::default();
+    let old = session.read_side(&before, &limits).unwrap();
+    assert_eq!(session.read_side(&after, &limits).unwrap().state, old.state);
+    let small = ReadLimits {
+        max_text_bytes: 2,
+        ..limits.clone()
+    };
+    assert!(matches!(
+        session.read_side(&after, &small).unwrap().state,
+        ContentState::TooLarge { .. }
+    ));
+    let blob = repo.oid("HEAD:b").to_hex();
+    std::fs::remove_file(
+        repo.path()
+            .join(".git/objects")
+            .join(&blob[..2])
+            .join(&blob[2..]),
+    )
+    .unwrap();
+    assert!(matches!(
+        session.read_side(&before, &limits).unwrap().state,
+        ContentState::Unreadable {
+            failure: ReadFailure::ObjectMissing
+        }
+    ));
+}

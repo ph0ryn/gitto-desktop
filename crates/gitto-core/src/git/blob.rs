@@ -85,7 +85,7 @@ pub(crate) fn object_check(runner: &GitRunner, id: Oid) -> Result<Option<(String
 ///
 /// Reading N blobs through one process replaces N `cat-file` invocations.
 /// The child starts lazily on the first query and is killed on drop. After
-/// [`BlobBatch::begin`] or [`BlobBatch::begin_spec`] reports an object, exactly
+/// [`BlobBatch::begin`] reports an object, exactly
 /// its bytes plus the trailing newline must be consumed ([`BlobBatch::take`],
 /// [`BlobBatch::end`]) before the next query; the next query resynchronises by
 /// draining any unconsumed rest, or by restarting the child when the rest is
@@ -128,7 +128,11 @@ impl BlobBatch {
             .runner
             .build_command(&[
                 std::ffi::OsStr::new("cat-file"),
-                std::ffi::OsStr::new("--batch"),
+                std::ffi::OsStr::new(if Self::can_query_info() {
+                    "--batch-command"
+                } else {
+                    "--batch"
+                }),
             ])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -154,10 +158,24 @@ impl BlobBatch {
         self.in_object = false;
     }
 
+    // The existing Git 2.46+ capability probe also guarantees --batch-command.
+    // Keep the original --batch protocol on older Git.
+    pub(crate) fn can_query_info() -> bool {
+        super::supports_no_lazy_fetch()
+    }
+
+    pub(crate) fn blob_size(&mut self, id: Oid) -> Result<Option<u64>, GitError> {
+        self.query(id, true)
+    }
+
     /// Starts reading one object: `Ok(Some(size))` for a blob whose bytes
     /// follow, `Ok(None)` when the object is missing locally.
     pub(crate) fn begin(&mut self, id: Oid) -> Result<Option<u64>, GitError> {
-        match self.begin_spec(&id.to_hex()) {
+        self.query(id, false)
+    }
+
+    fn query(&mut self, id: Oid, info: bool) -> Result<Option<u64>, GitError> {
+        match self.query_inner(&id.to_hex(), info) {
             Ok(None) => Ok(None),
             Ok(Some((_, kind, size))) if kind == "blob" => Ok(Some(size)),
             Ok(Some((_, kind, _))) => {
@@ -167,19 +185,6 @@ impl BlobBatch {
                     id.to_hex()
                 )))
             }
-            Err(error) => Err(error),
-        }
-    }
-
-    /// Starts reading any revision `cat-file --batch` understands, such as a
-    /// bare object name or `<commit>:<path>`: the object name, type and size
-    /// header, or `Ok(None)` when it is missing locally.
-    pub(crate) fn begin_spec(
-        &mut self,
-        spec: &str,
-    ) -> Result<Option<(Oid, String, u64)>, GitError> {
-        match self.begin_spec_inner(spec) {
-            Ok(began) => Ok(began),
             Err(error) => {
                 self.kill_child();
                 Err(error)
@@ -187,7 +192,11 @@ impl BlobBatch {
         }
     }
 
-    fn begin_spec_inner(&mut self, spec: &str) -> Result<Option<(Oid, String, u64)>, GitError> {
+    fn query_inner(
+        &mut self,
+        spec: &str,
+        info: bool,
+    ) -> Result<Option<(Oid, String, u64)>, GitError> {
         // Finish the previous object before touching the child: draining a
         // large rest kills it, so the restart below has to come afterwards.
         if self.in_object {
@@ -195,8 +204,15 @@ impl BlobBatch {
         }
         self.ensure_child()?;
         let stdin = self.stdin.as_mut().expect("child just ensured");
+        let prefix = if !Self::can_query_info() {
+            ""
+        } else if info {
+            "info "
+        } else {
+            "contents "
+        };
         stdin
-            .write_all(spec.as_bytes())
+            .write_all(format!("{prefix}{spec}").as_bytes())
             .and_then(|()| stdin.write_all(b"\n"))
             .and_then(|()| stdin.flush())
             .map_err(|error| GitError::Unavailable(error.to_string()))?;
@@ -235,8 +251,8 @@ impl BlobBatch {
         let size: u64 = size
             .parse()
             .map_err(|_| GitError::parse("invalid object size from cat-file --batch"))?;
-        self.in_object = true;
-        self.remaining = size;
+        self.in_object = !info;
+        self.remaining = if info { 0 } else { size };
         Ok(Some((oid, kind.to_owned(), size)))
     }
 
