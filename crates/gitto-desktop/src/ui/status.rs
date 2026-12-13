@@ -1,6 +1,6 @@
 //! The bottom status bar.
 
-use rune::{Color, El, Icon, col, icon, row, text};
+use rune::{Color, El, GridTrack, Icon, col, icon, row, text};
 use rune_kit::glyphs as g;
 
 use crate::app::{State, ToastSeverity};
@@ -46,16 +46,13 @@ fn pane_button(p: &Palette, pane: Pane, title: &str, shown: bool, glyph: &'stati
 }
 
 pub(super) fn status_bar(state: &State, p: &Palette) -> El {
-    let mut bar = row()
-        .key("statusbar")
-        .w_full()
-        .h(STATUS)
-        .px(14.0)
-        .gap(10.0)
-        .center_y();
     let shown = state.layout.shown();
-    if state.tabs.active_tab().is_some() {
-        bar = bar.child(pane_button(
+    let has_tab = state.tabs.active_tab().is_some();
+    // The left cell: the Files toggle and the worktree path, which grows
+    // and truncates into whatever the cell is given.
+    let mut left = row().gap(10.0).center_y().min_w(0.0);
+    if has_tab {
+        left = left.child(pane_button(
             p,
             Pane::Files,
             "Files",
@@ -68,7 +65,7 @@ pub(super) fn status_bar(state: &State, p: &Palette) -> El {
         .active_tab()
         .map(|tab| tab.worktree.display().to_string())
         .unwrap_or_else(|| "gitto".to_owned());
-    bar = bar.child(
+    left = left.child(
         text(name.clone())
             .help_when_truncated(name)
             .font(small(state))
@@ -78,36 +75,63 @@ pub(super) fn status_bar(state: &State, p: &Palette) -> El {
             .shrink()
             .grow(1.),
     );
-    if state.tabs.active_tab().is_none() {
-        return bar;
+    // The right cell: the file size and UTF-8 marks with the Changes and
+    // Commits toggles at the far end. The diff layout and wrap switches
+    // float in the Content pane while a diff is showing
+    // (`ui/panes/content.rs`); the bar keeps only the size.
+    let mut right = row().gap(10.0).center_y().justify_end().min_w(0.0);
+    if has_tab {
+        if let Some(size) = state.active_file_size() {
+            right = right.child(
+                text(format_file_size(size))
+                    .key("status-file-size")
+                    .font(small(state))
+                    .color(p.muted),
+            );
+        }
+        right = right
+            .child(text("UTF-8").font(small(state)).color(p.muted))
+            .child(pane_button(
+                p,
+                Pane::Changes,
+                "Changes",
+                shown.changes,
+                &PANEL_RIGHT,
+            ))
+            .child(pane_button(
+                p,
+                Pane::Commits,
+                "Commits",
+                shown.commits,
+                &g::CLOCK,
+            ));
     }
-    // The diff layout and wrap switches float in the Content pane while a
-    // diff is showing (`ui/panes/content.rs`); the bar keeps only the size.
-    if let Some(size) = state.active_file_size() {
-        bar = bar.child(
-            text(format_file_size(size))
-                .key("status-file-size")
+    // Three columns, `1fr auto 1fr`: the flexible sides share the leftover
+    // width equally (minimum 0 so the left cell can shrink into truncation),
+    // so the auto centre column — the version label — sits at the footer's
+    // centre however wide either side's contents are. A plain centred flex
+    // child would drift with the asymmetric sides. The symmetric padding
+    // keeps the content box's centre on the footer's.
+    row()
+        .key("statusbar")
+        .w_full()
+        .h(STATUS)
+        .px(14.0)
+        .gap(10.0)
+        .center_y()
+        .grid_columns(&[
+            GridTrack::new(0.0, 1.0),
+            GridTrack::auto(),
+            GridTrack::new(0.0, 1.0),
+        ])
+        .child(left)
+        .child(
+            text(version_label())
+                .key("status-version")
                 .font(small(state))
                 .color(p.muted),
-        );
-    }
-    bar = bar.child(text("UTF-8").font(small(state)).color(p.muted));
-    bar = bar
-        .child(pane_button(
-            p,
-            Pane::Changes,
-            "Changes",
-            shown.changes,
-            &PANEL_RIGHT,
-        ))
-        .child(pane_button(
-            p,
-            Pane::Commits,
-            "Commits",
-            shown.commits,
-            &g::CLOCK,
-        ));
-    bar
+        )
+        .child(right)
 }
 
 /// The toasts floating above the footer's right end, newest nearest the
@@ -198,6 +222,14 @@ fn toast_shell(key: &str, p: &Palette) -> El {
 
 const STATUS: f32 = 36.0;
 
+/// The version label centred in the footer. The version is the one Cargo
+/// stamps at build time: this crate inherits the workspace version
+/// (`version.workspace = true`), so the label tracks the root
+/// `Cargo.toml` version with no second string to keep in sync.
+pub(super) fn version_label() -> String {
+    format!("gitto-desktop v{}", env!("CARGO_PKG_VERSION"))
+}
+
 /// Human-readable byte size for the footer: plain bytes below 1 KiB, then
 /// one-decimal binary units (`12.3 KiB`, `1.5 MiB`). No formatter existed in
 /// the codebase before this (only the integer-MiB limit message in
@@ -219,7 +251,15 @@ pub(super) fn format_file_size(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::format_file_size;
+    use super::{format_file_size, version_label};
+
+    #[test]
+    fn version_label_names_the_app_and_its_version() {
+        assert_eq!(
+            version_label(),
+            format!("gitto-desktop v{}", env!("CARGO_PKG_VERSION"))
+        );
+    }
 
     #[test]
     fn formats_byte_sizes() {

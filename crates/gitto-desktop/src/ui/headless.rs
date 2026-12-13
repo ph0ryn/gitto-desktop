@@ -1702,6 +1702,66 @@ fn the_footer_shows_the_displayed_files_size() {
 }
 
 #[test]
+fn the_footer_centres_the_version_label_on_the_window() {
+    // The harness exposes element boxes, not glyphs (see the file-size test
+    // above), so the label's centre is pinned through its keyed element's
+    // box: it must sit at the window's centre however wide the footer's
+    // left and right contents are. The string itself is pinned by the
+    // `version_label` unit test in `status.rs`.
+    let (state, _id, _dir) = loaded_state(false, false);
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200.0, 800.0),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.0);
+    let (rect, _) = rt
+        .presented("status-version")
+        .expect("the version label draws in the footer");
+    let centre_x = rect[0] + rect[2] / 2.0;
+    assert!(rect[2] > 0.0, "the version label has width: {rect:?}");
+    assert!(
+        (centre_x - 600.0).abs() < 1.0,
+        "the version label centres on the window despite the long left path: {rect:?}"
+    );
+    assert!(
+        rect[1] > 700.0,
+        "the version label sits in the footer: {rect:?}"
+    );
+    let centre_y = rect[1] + rect[3] / 2.0;
+    assert!(
+        (centre_y - 782.0).abs() < 2.0,
+        "the version label centres vertically in the 36pt footer: {rect:?}"
+    );
+
+    // No tab open: the right side is empty and the left shows only the
+    // fallback name, yet the centre must not move.
+    let state = State::new(Prefs::memory(), Arc::new(Shared::default()), None);
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (800.0, 600.0),
+        Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    rt.frame(0.0);
+    let (rect, _) = rt
+        .presented("status-version")
+        .expect("the version label draws without a tab too");
+    let centre_x = rect[0] + rect[2] / 2.0;
+    assert!(
+        (centre_x - 400.0).abs() < 1.0,
+        "the version label centres on the window with an empty right side: {rect:?}"
+    );
+}
+
+#[test]
 fn the_file_view_has_a_vertical_scroll_bar_like_the_diff() {
     // A file far taller than the pane, opened in File mode (the default
     // the Diff button switches away from).
