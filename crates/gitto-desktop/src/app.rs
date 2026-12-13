@@ -3548,50 +3548,71 @@ impl State {
             layout: self.settings.diff_layout,
             wrap: self.settings.wrap,
         };
-        if self
-            .views
-            .get(&tab_id)
-            .and_then(|data| data.diff_signature.as_ref())
-            == Some(&signature)
-        {
+        let prev_signature = self.views.get(&tab_id).and_then(|data| data.diff_signature);
+        if prev_signature == Some(signature) {
             return;
         }
         let point = tab.point().clone();
-        let (files, changes, line_file) = {
-            let Some(view) = self.views.get(&tab_id).and_then(|data| data.view.as_ref()) else {
-                return;
-            };
-            let mut files = Vec::new();
-            let mut changes = Vec::new();
-            if let Some(file) = view.file.as_ref() {
-                let change = change_for_selection(view, self.selection.get(&tab_id));
-                files.push(diff_file(change, file));
-            } else {
-                for (index, file) in &view.files {
-                    files.push(diff_file(view.changes.changes.get(*index), file));
-                    changes.push(*index);
-                }
-            }
-            let line_file = point.line_file.as_ref().and_then(|path| {
-                view.files.iter().position(|(index, _)| {
-                    view.changes.changes.get(*index).is_some_and(|change| {
-                        change.new_path.as_ref() == Some(path)
-                            || change.old_path.as_ref() == Some(path)
+        let line_file = self
+            .views
+            .get(&tab_id)
+            .and_then(|data| data.view.as_ref())
+            .and_then(|view| {
+                point.line_file.as_ref().and_then(|path| {
+                    view.files.iter().position(|(index, _)| {
+                        view.changes.changes.get(*index).is_some_and(|change| {
+                            change.new_path.as_ref() == Some(path)
+                                || change.old_path.as_ref() == Some(path)
+                        })
                     })
                 })
             });
-            (files, changes, line_file)
-        };
-        let data = self.views.entry(tab_id).or_default();
-        data.diff.set_files(files);
-        data.diff.set_mode(match self.settings.diff_layout {
-            DiffLayout::Unified => DiffMode::Unified,
-            DiffLayout::Split => DiffMode::Split,
-        });
-        data.diff.set_wrap(self.settings.wrap);
-        data.diff.show_only(if single { Some(0) } else { None });
-        data.diff_changes = changes;
-        data.diff_signature = Some(signature);
+        let same_source = prev_signature.is_some_and(|prev| prev.same_source(&signature));
+        if same_source {
+            let data = self.views.entry(tab_id).or_default();
+            data.diff.set_mode(match self.settings.diff_layout {
+                DiffLayout::Unified => DiffMode::Unified,
+                DiffLayout::Split => DiffMode::Split,
+            });
+            data.diff.set_wrap(self.settings.wrap);
+            data.diff_signature = Some(signature);
+        } else {
+            let (files, changes, release_whole) = {
+                let Some(view) = self.views.get(&tab_id).and_then(|data| data.view.as_ref()) else {
+                    return;
+                };
+                let mut files = Vec::new();
+                let mut changes = Vec::new();
+                if let Some(file) = view.file.as_ref() {
+                    let change = change_for_selection(view, self.selection.get(&tab_id));
+                    files.push(diff_file(change, file));
+                } else {
+                    for (index, file) in &view.files {
+                        files.push(diff_file(view.changes.changes.get(*index), file));
+                        changes.push(*index);
+                    }
+                }
+                (files, changes, view.file.is_none())
+            };
+            let data = self.views.entry(tab_id).or_default();
+            data.diff.set_files(files);
+            data.diff.set_mode(match self.settings.diff_layout {
+                DiffLayout::Unified => DiffMode::Unified,
+                DiffLayout::Split => DiffMode::Split,
+            });
+            data.diff.set_wrap(self.settings.wrap);
+            data.diff.show_only(if single { Some(0) } else { None });
+            data.diff_changes = changes;
+            data.diff_signature = Some(signature);
+            if release_whole && let Some(view) = data.view.as_mut() {
+                // The UI diff now owns the whole-comparison text; drop the raw
+                // bytes from `view.files` while keeping metadata (`key`, `stamp`,
+                // indices) for read tracking and navigation.
+                for (_, file) in &mut view.files {
+                    release_loaded_bytes(file);
+                }
+            }
+        }
         // Only a load the user asked for may turn the rows it shows read; a
         // watcher refresh leaves them unread until the next selection
         // (`docs/spec.md:69`).
@@ -3917,6 +3938,45 @@ pub struct DiffSignature {
     single: bool,
     layout: DiffLayout,
     wrap: bool,
+}
+
+impl DiffSignature {
+    /// Whether two signatures describe the same underlying diff files, differing
+    /// only in display options (`layout`, `wrap`).
+    fn same_source(&self, other: &DiffSignature) -> bool {
+        self.tab == other.tab
+            && self.generation == other.generation
+            && self.mode == other.mode
+            && self.single == other.single
+    }
+}
+
+/// Drops the raw file bytes stored inside a whole-comparison [`LoadedFile`]
+/// after its [`FileDiff`] has been built for the UI, keeping read keys, stamps,
+/// versions and non-text classification intact.
+fn release_loaded_bytes(loaded: &mut LoadedFile) {
+    release_side_bytes(&mut loaded.view.old.state);
+    release_side_bytes(&mut loaded.view.new.state);
+}
+
+fn release_side_bytes(state: &mut gitto_core::ContentState) {
+    use gitto_core::ContentState;
+    match state {
+        ContentState::Text { bytes } => {
+            *bytes = Vec::new();
+        }
+        ContentState::Binary { head, full, .. } => {
+            *head = Vec::new();
+            *full = None;
+        }
+        ContentState::Symlink { target } => {
+            *target = Vec::new();
+        }
+        ContentState::Submodule { .. }
+        | ContentState::Absent
+        | ContentState::TooLarge { .. }
+        | ContentState::Unreadable { .. } => {}
+    }
 }
 
 /// Where a rebuilt Content pane should scroll to.
@@ -6274,6 +6334,45 @@ mod tests {
             state.active_diff().files()[0].new_path.as_deref(),
             Some("only-a.txt")
         );
+    }
+
+    #[test]
+    fn whole_comparison_releases_raw_bytes_and_keeps_layout_toggles_working() {
+        let dir = repo_named("whole.txt");
+        let mut state = state();
+        state.open_path(dir.path());
+        let id = state.tabs.active().unwrap();
+        load_into_state(&mut state, id);
+
+        let view = state.active_view().expect("whole comparison loaded");
+        assert!(view.file.is_none());
+        assert!(!view.files.is_empty());
+        for (_, loaded) in &view.files {
+            if let gitto_core::ContentState::Text { bytes } = &loaded.view.old.state {
+                assert!(bytes.is_empty(), "old raw bytes should be released");
+            }
+            if let gitto_core::ContentState::Text { bytes } = &loaded.view.new.state {
+                assert!(bytes.is_empty(), "new raw bytes should be released");
+            }
+        }
+        assert_eq!(
+            state.active_diff().files()[0].new_path.as_deref(),
+            Some("whole.txt")
+        );
+        assert!(!state.active_diff().files()[0].hunks.is_empty());
+
+        // Toggling diff layout and wrap reuses the built DiffState without
+        // needing raw bytes back in `view.files`.
+        state.settings.diff_layout = DiffLayout::Split;
+        state.rebuild_diff(id, None);
+        assert_eq!(state.active_diff().mode(), DiffMode::Split);
+        assert!(!state.active_diff().files()[0].hunks.is_empty());
+
+        state.settings.wrap = !state.settings.wrap;
+        let expected_wrap = state.settings.wrap;
+        state.rebuild_diff(id, None);
+        assert_eq!(state.active_diff().wrap(), expected_wrap);
+        assert!(!state.active_diff().files()[0].hunks.is_empty());
     }
 
     #[test]
