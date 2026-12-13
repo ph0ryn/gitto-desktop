@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
+use crate::git::blob;
 use crate::git::repo::{Oid, Repository};
-use crate::git::tree;
 use crate::path::RepoPath;
 
 use super::content::{ContentError, ContentState, FileMode, ReadLimits, SideContent};
@@ -115,21 +115,24 @@ pub struct SideStamp {
 }
 
 impl SideStamp {
-    fn from_side(side: &SideContent) -> Self {
-        let presence = match &side.state {
+    fn from_state(mode: FileMode, state: &ContentState) -> Self {
+        let presence = match state {
             ContentState::Absent => Presence::Absent,
             _ => Presence::Present,
         };
         let mode = match presence {
             Presence::Absent => None,
-            Presence::Present => Some(side.mode),
+            Presence::Present => Some(mode),
         };
-        let digest = digest_of(&side.state);
         Self {
             presence,
             mode,
-            digest,
+            digest: digest_of(state),
         }
+    }
+
+    fn from_side(side: &SideContent) -> Self {
+        Self::from_state(side.mode, &side.state)
     }
 }
 
@@ -161,12 +164,10 @@ impl Repository {
         pair: &VersionPair,
         limits: &ReadLimits,
     ) -> Result<ReadStamp, ReadStateError> {
-        let old = self.read_side(&pair.old, limits)?;
-        let new = self.read_side(&pair.new, limits)?;
-        Ok(ReadStamp {
-            old: SideStamp::from_side(&old),
-            new: SideStamp::from_side(&new),
-        })
+        let mut stamps = self
+            .read_session()
+            .read_stamps(std::slice::from_ref(pair), limits);
+        stamps.pop().expect("one pair yields one stamp")
     }
 
     /// Stamp for an already read side, for callers that displayed it.
@@ -179,81 +180,95 @@ impl Repository {
     ///
     /// A commit or index side is content-addressed: once its blob has been
     /// read, later stamps need only the listing entry, never the blob again.
-    /// Sides without a cached digest fall back to a full read, so the stamps
-    /// are exactly what [`Self::read_stamp`] would produce. One pair's
-    /// failure does not discard the others.
+    /// A blob without a cached digest is read once through the batch child, so
+    /// the stamps are exactly what [`Self::read_stamp`] would produce. One
+    /// pair's failure does not discard the others.
     pub fn read_stamps(
         &self,
         pairs: &[VersionPair],
         limits: &ReadLimits,
     ) -> Vec<Result<ReadStamp, ReadStateError>> {
-        let mut batch = StampBatch {
-            commits: HashMap::new(),
-            index: None,
-        };
-        pairs
-            .iter()
-            .map(|pair| {
-                let old = batch.side_stamp(self, &pair.old, limits)?;
-                let new = batch.side_stamp(self, &pair.new, limits)?;
-                Ok(ReadStamp { old, new })
-            })
-            .collect()
+        self.read_session().read_stamps(pairs, limits)
     }
 }
 
 /// Digests of blobs already read, keyed by object id and the limits the
 /// classification ran under (limits decide text, binary and oversized
 /// digests). Object ids are content addresses, so a hit stays valid for the
-/// life of the process without touching the repository.
+/// life of the process without touching the repository. An oversized blob
+/// records the absence of a digest, so a second stamp skips the read too.
 type BlobDigestKey = (Oid, u64, u64, usize);
 
-static BLOB_DIGESTS: OnceLock<Mutex<HashMap<BlobDigestKey, ContentDigest>>> = OnceLock::new();
+static BLOB_DIGESTS: OnceLock<Mutex<HashMap<BlobDigestKey, Option<ContentDigest>>>> =
+    OnceLock::new();
 
-fn blob_digests() -> &'static Mutex<HashMap<BlobDigestKey, ContentDigest>> {
+fn blob_digests() -> &'static Mutex<HashMap<BlobDigestKey, Option<ContentDigest>>> {
     BLOB_DIGESTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn blob_digest_key(oid: Oid, limits: &ReadLimits) -> BlobDigestKey {
+    (
+        oid,
+        limits.max_text_bytes,
+        limits.max_raw_bytes,
+        limits.binary_probe,
+    )
+}
+
 /// Records the digest a blob produced under `limits` for later stamp checks.
+///
+/// The content is hashed only when this process has not seen the blob under
+/// these limits yet, so reading a file twice costs one hash.
 pub(crate) fn remember_blob_digest(oid: Oid, limits: &ReadLimits, state: &ContentState) {
-    let Some(digest) = digest_of(state) else {
+    if recorded_blob_digest(oid, limits).is_some() {
         return;
-    };
+    }
+    let digest = digest_of(state);
     if let Ok(mut cache) = blob_digests().lock() {
         if cache.len() >= 8192 {
             cache.clear();
         }
-        cache.insert(
-            (
-                oid,
-                limits.max_text_bytes,
-                limits.max_raw_bytes,
-                limits.binary_probe,
-            ),
-            digest,
-        );
+        cache.insert(blob_digest_key(oid, limits), digest);
     }
 }
 
-fn cached_blob_digest(oid: Oid, limits: &ReadLimits) -> Option<ContentDigest> {
+/// What this process recorded for a blob, including the absence of a digest.
+pub(crate) fn recorded_blob_digest(oid: Oid, limits: &ReadLimits) -> Option<Option<ContentDigest>> {
     let cache = blob_digests().lock().ok()?;
-    cache
-        .get(&(
-            oid,
-            limits.max_text_bytes,
-            limits.max_raw_bytes,
-            limits.binary_probe,
-        ))
-        .copied()
+    cache.get(&blob_digest_key(oid, limits)).copied()
 }
 
-/// Tree and index listings shared by one [`Repository::read_stamps`] call.
-struct StampBatch {
-    commits: HashMap<Oid, HashMap<RepoPath, (FileMode, Oid)>>,
+/// Stamps for many pairs, sharing the session's tree listings and blob child.
+pub(crate) fn stamps(
+    repository: &Repository,
+    commits: &mut HashMap<Oid, HashMap<RepoPath, (FileMode, Oid)>>,
+    blobs: &mut blob::BlobBatch,
+    pairs: &[VersionPair],
+    limits: &ReadLimits,
+) -> Vec<Result<ReadStamp, ReadStateError>> {
+    let mut batch = StampBatch {
+        commits,
+        index: None,
+        blobs,
+    };
+    pairs
+        .iter()
+        .map(|pair| {
+            let old = batch.side_stamp(repository, &pair.old, limits)?;
+            let new = batch.side_stamp(repository, &pair.new, limits)?;
+            Ok(ReadStamp { old, new })
+        })
+        .collect()
+}
+
+/// The tree listings, one index listing and the blob child of one stamp pass.
+struct StampBatch<'a> {
+    commits: &'a mut HashMap<Oid, HashMap<RepoPath, (FileMode, Oid)>>,
     index: Option<HashMap<(RepoPath, u8), (FileMode, Oid)>>,
+    blobs: &'a mut blob::BlobBatch,
 }
 
-impl StampBatch {
+impl StampBatch<'_> {
     fn side_stamp(
         &mut self,
         repository: &Repository,
@@ -268,67 +283,43 @@ impl StampBatch {
         let (mode, oid) = match version {
             VersionRef::Empty { .. } => return Ok(absent()),
             // Working files have no object id: reading them is the stamp.
-            VersionRef::Worktree { .. } => {
-                return Ok(SideStamp::from_side(
-                    &repository.read_side(version, limits)?,
-                ));
+            VersionRef::Worktree { path } => {
+                let (mode, state) = repository.read_worktree(path, limits)?;
+                return Ok(SideStamp::from_state(mode, &state));
             }
             VersionRef::Commit { commit, path } => {
-                let entries = match self.commits.get(commit) {
-                    Some(entries) => entries,
-                    None => {
-                        let listed = tree::ls_tree(&repository.runner(), *commit)
-                            .map_err(ContentError::from)?;
-                        let entries: HashMap<RepoPath, (FileMode, Oid)> = listed
-                            .into_iter()
-                            .map(|entry| (entry.path, (entry.mode, entry.oid)))
-                            .collect();
-                        self.commits.insert(*commit, entries);
-                        self.commits.get(commit).expect("just inserted")
-                    }
-                };
-                match entries.get(path) {
-                    Some(entry) => *entry,
+                match super::content::commit_tree_entry(self.commits, repository, *commit, path)? {
+                    Some(entry) => entry,
                     None => return Ok(absent()),
                 }
             }
             VersionRef::Index { stage, path } => {
-                let entries = match &self.index {
-                    Some(entries) => entries,
-                    None => {
-                        let listed =
-                            tree::ls_index(&repository.runner()).map_err(ContentError::from)?;
-                        let entries: HashMap<(RepoPath, u8), (FileMode, Oid)> = listed
-                            .into_iter()
-                            .map(|entry| ((entry.path, entry.stage), (entry.mode, entry.oid)))
-                            .collect();
-                        self.index = Some(entries);
-                        self.index.as_ref().expect("just inserted")
-                    }
-                };
-                match entries.get(&(path.clone(), stage.number())) {
-                    Some(entry) => *entry,
+                match super::content::index_entry_from_listing(
+                    &mut self.index,
+                    repository,
+                    *stage,
+                    path,
+                )? {
+                    Some(entry) => entry,
                     None => return Ok(absent()),
                 }
             }
         };
-        if mode == FileMode::Submodule {
+        if let Some(digest) = recorded_blob_digest(oid, limits) {
             return Ok(SideStamp {
                 presence: Presence::Present,
                 mode: Some(mode),
-                digest: Some(ContentDigest::of(oid.to_hex().as_bytes())),
+                digest,
             });
         }
-        if let Some(digest) = cached_blob_digest(oid, limits) {
-            return Ok(SideStamp {
-                presence: Presence::Present,
-                mode: Some(mode),
-                digest: Some(digest),
-            });
-        }
-        Ok(SideStamp::from_side(
-            &repository.read_side(version, limits)?,
-        ))
+        // Read the blob once through the batch child; the read records the
+        // digest, so it is fetched back instead of hashed again.
+        let (mode, _) = super::content::git_entry_state(&mut *self.blobs, mode, oid, limits)?;
+        Ok(SideStamp {
+            presence: Presence::Present,
+            mode: Some(mode),
+            digest: recorded_blob_digest(oid, limits).flatten(),
+        })
     }
 }
 

@@ -85,10 +85,11 @@ pub(crate) fn object_check(runner: &GitRunner, id: Oid) -> Result<Option<(String
 ///
 /// Reading N blobs through one process replaces N `cat-file` invocations.
 /// The child starts lazily on the first query and is killed on drop. After
-/// [`BlobBatch::begin`] reports a blob, exactly its bytes plus the trailing
-/// newline must be consumed ([`BlobBatch::take`], [`BlobBatch::skip_rest`],
-/// [`BlobBatch::end`]) before the next query; `begin` resynchronises by
-/// discarding any unconsumed rest.
+/// [`BlobBatch::begin`] or [`BlobBatch::begin_spec`] reports an object, exactly
+/// its bytes plus the trailing newline must be consumed ([`BlobBatch::take`],
+/// [`BlobBatch::end`]) before the next query; the next query resynchronises by
+/// draining any unconsumed rest, or by restarting the child when the rest is
+/// larger than [`MAX_DRAIN_BYTES`].
 pub(crate) struct BlobBatch {
     runner: GitRunner,
     child: Option<std::process::Child>,
@@ -99,6 +100,13 @@ pub(crate) struct BlobBatch {
     /// A blob header was read and its trailing newline is still owed.
     in_object: bool,
 }
+
+/// Unconsumed bytes above which the child is killed instead of drained.
+///
+/// Draining exists only to keep the pipe in step for a cheap next query; for a
+/// huge blob the restart is far cheaper than reading and discarding hundreds
+/// of megabytes.
+const MAX_DRAIN_BYTES: u64 = 256 * 1024;
 
 impl BlobBatch {
     pub(crate) fn new(runner: GitRunner) -> Self {
@@ -149,8 +157,29 @@ impl BlobBatch {
     /// Starts reading one object: `Ok(Some(size))` for a blob whose bytes
     /// follow, `Ok(None)` when the object is missing locally.
     pub(crate) fn begin(&mut self, id: Oid) -> Result<Option<u64>, GitError> {
-        match self.begin_inner(id) {
-            Ok(size) => Ok(size),
+        match self.begin_spec(&id.to_hex()) {
+            Ok(None) => Ok(None),
+            Ok(Some((_, kind, size))) if kind == "blob" => Ok(Some(size)),
+            Ok(Some((_, kind, _))) => {
+                self.kill_child();
+                Err(GitError::parse(format!(
+                    "cat-file --batch answered a {kind} for {}",
+                    id.to_hex()
+                )))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Starts reading any revision `cat-file --batch` understands, such as a
+    /// bare object name or `<commit>:<path>`: the object name, type and size
+    /// header, or `Ok(None)` when it is missing locally.
+    pub(crate) fn begin_spec(
+        &mut self,
+        spec: &str,
+    ) -> Result<Option<(Oid, String, u64)>, GitError> {
+        match self.begin_spec_inner(spec) {
+            Ok(began) => Ok(began),
             Err(error) => {
                 self.kill_child();
                 Err(error)
@@ -158,14 +187,16 @@ impl BlobBatch {
         }
     }
 
-    fn begin_inner(&mut self, id: Oid) -> Result<Option<u64>, GitError> {
-        self.ensure_child()?;
+    fn begin_spec_inner(&mut self, spec: &str) -> Result<Option<(Oid, String, u64)>, GitError> {
+        // Finish the previous object before touching the child: draining a
+        // large rest kills it, so the restart below has to come afterwards.
         if self.in_object {
             self.end_inner()?;
         }
+        self.ensure_child()?;
         let stdin = self.stdin.as_mut().expect("child just ensured");
         stdin
-            .write_all(id.to_hex().as_bytes())
+            .write_all(spec.as_bytes())
             .and_then(|()| stdin.write_all(b"\n"))
             .and_then(|()| stdin.flush())
             .map_err(|error| GitError::Unavailable(error.to_string()))?;
@@ -192,10 +223,13 @@ impl BlobBatch {
         let (Some(echoed), Some(kind), Some(size)) = (echoed, kind, size) else {
             return Err(GitError::parse("cat-file --batch header without fields"));
         };
-        if echoed != id.to_hex() || kind != "blob" {
+        let oid = Oid::from_hex(echoed)
+            .map_err(|error| GitError::parse(format!("invalid object name: {error}")))?;
+        if let Ok(requested) = Oid::from_hex(spec)
+            && oid != requested
+        {
             return Err(GitError::parse(format!(
-                "cat-file --batch answered {line:?} for {}",
-                id.to_hex()
+                "cat-file --batch answered {line:?} for {spec}"
             )));
         }
         let size: u64 = size
@@ -203,7 +237,7 @@ impl BlobBatch {
             .map_err(|_| GitError::parse("invalid object size from cat-file --batch"))?;
         self.in_object = true;
         self.remaining = size;
-        Ok(Some(size))
+        Ok(Some((oid, kind.to_owned(), size)))
     }
 
     /// Reads exactly `count` bytes of the current object.
@@ -245,6 +279,12 @@ impl BlobBatch {
         if !self.in_object {
             return Ok(());
         }
+        // Draining a huge rest would read and discard it only to keep the pipe
+        // in step; restarting the child at the next query is far cheaper.
+        if self.remaining > MAX_DRAIN_BYTES {
+            self.kill_child();
+            return Ok(());
+        }
         let mut left = self.remaining;
         let mut buffer = [0u8; 8192];
         while left > 0 {
@@ -280,18 +320,4 @@ impl Drop for BlobBatch {
     fn drop(&mut self) {
         self.kill_child();
     }
-}
-
-/// Reads a blob's raw bytes.
-pub(crate) fn read_blob(runner: &GitRunner, id: Oid) -> Result<Vec<u8>, GitError> {
-    runner.run_ok(&["cat-file", "blob", &id.to_hex()])
-}
-
-/// Reads at most `limit` bytes of a blob and stops the child process.
-pub(crate) fn read_blob_limited(
-    runner: &GitRunner,
-    id: Oid,
-    limit: usize,
-) -> Result<Vec<u8>, GitError> {
-    runner.run_limited(&["cat-file", "blob", &id.to_hex()], limit)
 }

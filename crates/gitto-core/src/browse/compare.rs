@@ -169,9 +169,17 @@ impl Repository {
 
     /// First parent to the selected commit; a root commit compares from empty.
     pub fn open_commit(&self, commit: Oid) -> Result<Comparison, ResolveError> {
-        self.ensure_commit(commit)?;
         let runner = self.runner();
-        let parents = rev::commit_parents(&runner, commit)?;
+        // One `cat-file commit` proves the object is a readable commit and
+        // yields its parents at the same time. Only a failure needs the object
+        // lookup that tells a missing object from a non-commit.
+        let parents = match rev::commit_parents(&runner, commit) {
+            Ok(parents) => parents,
+            Err(error) => {
+                self.ensure_commit(commit)?;
+                return Err(error.into());
+            }
+        };
         let old = match parents.first() {
             None => ResolvedEnd::Empty,
             Some(parent) => {
@@ -195,7 +203,13 @@ impl Repository {
     /// Direct comparison or common-ancestor comparison between two endpoints.
     pub fn open_compare(&self, spec: &CompareSpec) -> Result<Comparison, ResolveError> {
         let from = self.resolve_endpoint(&spec.from)?;
-        let to = self.resolve_endpoint(&spec.to)?;
+        // Comparing an endpoint with itself resolves it once, so a moving
+        // branch cannot land on two different commits within one comparison.
+        let to = if spec.to == spec.from {
+            from
+        } else {
+            self.resolve_endpoint(&spec.to)?
+        };
         let kind = ComparisonKind::Compare {
             from: spec.from.clone(),
             to: spec.to.clone(),

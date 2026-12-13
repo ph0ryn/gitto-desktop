@@ -85,9 +85,12 @@ impl RepoPath {
     }
 
     /// Parent directory path, or `None` for a path at the root.
+    ///
+    /// The prefix before the last `/` satisfies the same invariants as the
+    /// full path, so it is returned without re-validating.
     pub fn parent(&self) -> Option<RepoPath> {
         let slash = self.0.iter().rposition(|byte| *byte == b'/')?;
-        RepoPath::parse(&self.0[..slash]).ok()
+        Some(RepoPath(self.0[..slash].to_vec()))
     }
 
     /// Last path component.

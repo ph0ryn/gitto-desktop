@@ -110,8 +110,15 @@ impl Repository {
     pub fn history(
         &self,
         request: &HistoryRequest,
-        _options: &ReadOptions,
+        options: &ReadOptions,
     ) -> Result<HistoryPage, HistoryError> {
+        if options.is_cancelled() {
+            return Ok(HistoryPage {
+                commits: Vec::new(),
+                next_offset: None,
+                total: 0,
+            });
+        }
         let end = match &request.from {
             Endpoint::Head => rev::resolve_head(&self.runner())?.map(ResolvedEnd::Commit),
             Endpoint::Branch(name) => {
@@ -133,8 +140,8 @@ impl Repository {
                 total: 0,
             });
         };
-        let total = log::count(&self.runner(), &commit.to_hex(), request.path.as_ref())?;
         if request.limit == 0 {
+            let total = log::count(&self.runner(), &commit.to_hex(), request.path.as_ref())?;
             return Ok(HistoryPage {
                 commits: Vec::new(),
                 next_offset: None,
@@ -150,6 +157,13 @@ impl Repository {
         )?;
         let has_more = commits.len() > request.limit;
         commits.truncate(request.limit);
+        // A first page that ended before the limit already contains every
+        // commit, so counting them again would only repeat `git log`'s answer.
+        let total = if request.offset == 0 && !has_more {
+            commits.len()
+        } else {
+            log::count(&self.runner(), &commit.to_hex(), request.path.as_ref())?
+        };
         Ok(HistoryPage {
             commits,
             next_offset: has_more.then_some(request.offset + request.limit),

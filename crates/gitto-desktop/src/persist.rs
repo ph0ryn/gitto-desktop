@@ -263,9 +263,11 @@ fn stored_side(stamp: &SideStamp) -> StoredSide {
 }
 
 fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut text = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
-        text.push_str(&format!("{byte:02x}"));
+        text.push(DIGITS[(byte >> 4) as usize] as char);
+        text.push(DIGITS[(byte & 0xf) as usize] as char);
     }
     text
 }
@@ -338,9 +340,40 @@ impl StoredRead {
 
 fn side_matches(stored: &StoredSide, stamp: &SideStamp) -> bool {
     let present = stamp.presence == Presence::Present;
-    let mode = stamp.mode.map(|mode| mode.to_octal().to_owned());
-    let digest = stamp.digest.map(|digest| hex(digest.as_bytes()));
-    stored.present == present && stored.mode == mode && stored.digest == digest
+    let mode_matches = match (stored.mode.as_deref(), stamp.mode) {
+        (None, None) => true,
+        (Some(text), Some(mode)) => text == mode.to_octal(),
+        _ => false,
+    };
+    let digest_matches = match (stored.digest.as_deref(), stamp.digest) {
+        (None, None) => true,
+        (Some(text), Some(digest)) => digest_matches(text, digest.as_bytes()),
+        _ => false,
+    };
+    stored.present == present && mode_matches && digest_matches
+}
+
+/// Compares lower-case hex text against the digest bytes without allocating.
+fn digest_matches(stored: &str, digest: &[u8; 32]) -> bool {
+    let text = stored.as_bytes();
+    if text.len() != digest.len() * 2 {
+        return false;
+    }
+    text.chunks(2)
+        .zip(digest)
+        .all(|(pair, byte)| match (hex_nibble(pair[0]), hex_nibble(pair[1])) {
+            (Some(high), Some(low)) => (high << 4 | low) == *byte,
+            _ => false,
+        })
+}
+
+/// A lower-case hex digit, matching what `hex` writes.
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    }
 }
 
 impl StoredComparison {
@@ -510,5 +543,101 @@ mod tests {
         reads.forget_registration(1);
         assert_eq!(reads.records.len(), 1);
         assert_eq!(reads.records[0].registration, 2);
+    }
+
+    #[test]
+    fn hex_matches_the_per_byte_formatting() {
+        assert_eq!(hex(b""), "");
+        assert_eq!(hex(b"\x00\x0f\xff"), "000fff");
+        assert_eq!(hex(b"gitto"), "676974746f");
+        for byte in 0..=255u8 {
+            assert_eq!(hex(&[byte]), format!("{byte:02x}"));
+        }
+    }
+
+    fn side_stamp(
+        presence: Presence,
+        mode: Option<FileMode>,
+        digest: Option<ContentDigest>,
+    ) -> SideStamp {
+        SideStamp {
+            presence,
+            mode,
+            digest,
+        }
+    }
+
+    #[test]
+    fn side_matches_agrees_with_the_stamp_it_came_from() {
+        let stamp = side_stamp(
+            Presence::Present,
+            Some(FileMode::Regular),
+            Some(ContentDigest::of(b"content")),
+        );
+        assert!(side_matches(&stored_side(&stamp), &stamp));
+    }
+
+    #[test]
+    fn side_matches_rejects_a_different_presence() {
+        let stamp = side_stamp(Presence::Present, None, None);
+        let stored = stored_side(&stamp);
+        let absent = side_stamp(Presence::Absent, None, None);
+        assert!(!side_matches(&stored, &absent));
+    }
+
+    #[test]
+    fn side_matches_rejects_a_different_mode() {
+        let stored = stored_side(&side_stamp(
+            Presence::Present,
+            Some(FileMode::Regular),
+            None,
+        ));
+        let executable = side_stamp(
+            Presence::Present,
+            Some(FileMode::Executable),
+            None,
+        );
+        assert!(!side_matches(&stored, &executable));
+    }
+
+    #[test]
+    fn side_matches_rejects_a_different_digest() {
+        let stored = stored_side(&side_stamp(
+            Presence::Present,
+            None,
+            Some(ContentDigest::of(b"before")),
+        ));
+        let changed = side_stamp(Presence::Present, None, Some(ContentDigest::of(b"after")));
+        assert!(!side_matches(&stored, &changed));
+    }
+
+    #[test]
+    fn side_matches_rejects_a_digest_text_of_the_wrong_length() {
+        let digest = ContentDigest::of(b"content");
+        let hex_text = hex(digest.as_bytes());
+        let stored = StoredSide {
+            present: true,
+            mode: None,
+            digest: Some(hex_text[..hex_text.len() - 2].to_owned()),
+        };
+        assert!(!side_matches(&stored, &side_stamp(Presence::Present, None, Some(digest))));
+    }
+
+    #[test]
+    fn side_matches_rejects_upper_case_and_non_hex_digest_text() {
+        let digest = ContentDigest::of(b"content");
+        let hex_text = hex(digest.as_bytes());
+        let upper = StoredSide {
+            present: true,
+            mode: None,
+            digest: Some(hex_text.to_uppercase()),
+        };
+        assert!(!side_matches(&upper, &side_stamp(Presence::Present, None, Some(digest))));
+        let non_hex = StoredSide {
+            present: true,
+            mode: None,
+            digest: Some("zz".repeat(32)),
+        };
+        assert!(!side_matches(&non_hex, &side_stamp(Presence::Present, None, Some(digest))));
     }
 }

@@ -20,7 +20,7 @@ pub use repo::{
 };
 
 use std::ffi::OsStr;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -186,39 +186,6 @@ impl GitRunner {
                 stderr: output.stderr,
             })
         }
-    }
-
-    /// Runs Git and keeps at most `limit` bytes of standard output.
-    ///
-    /// The child is killed once the limit is exceeded; this is used to probe
-    /// huge blobs or files without reading them into memory.
-    pub(crate) fn run_limited(&self, args: &[&str], limit: usize) -> Result<Vec<u8>, GitError> {
-        let mut child = self
-            .build_command(&args.iter().map(OsStr::new).collect::<Vec<_>>())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| GitError::Unavailable(error.to_string()))?;
-        let mut collected = Vec::new();
-        if let Some(mut stdout) = child.stdout.take() {
-            let mut buffer = [0u8; 8192];
-            while collected.len() < limit {
-                let want = (limit - collected.len()).min(buffer.len());
-                match stdout.read(&mut buffer[..want]) {
-                    Ok(0) => break,
-                    Ok(read) => collected.extend_from_slice(&buffer[..read]),
-                    Err(error) => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(GitError::Unavailable(error.to_string()));
-                    }
-                }
-            }
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-        Ok(collected)
     }
 }
 

@@ -175,8 +175,21 @@ fn parse_index_entries(stdout: &[u8]) -> Result<Vec<IndexEntry>, GitError> {
 /// This is the set the working tree view may read (`docs/spec.md:76`).
 pub(crate) fn list_worktree_paths(runner: &GitRunner) -> Result<Vec<RepoPath>, GitError> {
     let stdout = runner.run_ok(&["ls-files", "-z", "-co", "--exclude-standard"])?;
+    parse_paths(&stdout)
+}
+
+/// Paths of untracked files that are not ignored (`docs/spec.md:76`).
+///
+/// This is the set a change list adds as untracked rows; it is much cheaper
+/// than `git status`, which also diffs every tracked path.
+pub(crate) fn list_untracked_paths(runner: &GitRunner) -> Result<Vec<RepoPath>, GitError> {
+    let stdout = runner.run_ok(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+    parse_paths(&stdout)
+}
+
+fn parse_paths(stdout: &[u8]) -> Result<Vec<RepoPath>, GitError> {
     let mut paths = Vec::new();
-    for record in nul_records(&stdout) {
+    for record in nul_records(stdout) {
         paths.push(
             RepoPath::parse(record)
                 .map_err(|error| GitError::parse(format!("invalid path in ls-files: {error}")))?,

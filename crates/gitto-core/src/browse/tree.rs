@@ -117,7 +117,13 @@ impl Repository {
         changes: &crate::browse::changes::ChangeList,
         tree_options: TreeOptions,
     ) -> Result<FileTree, TreeError> {
-        let base = self.all_files(comparison.new)?;
+        // With unmodified files hidden, the tree contains exactly the change
+        // paths, so listing the whole version would be thrown away.
+        let base = if tree_options.include_unmodified {
+            self.all_files(comparison.new)?
+        } else {
+            change_entries(changes)
+        };
 
         Ok(FileTree::from_entries(base, changes, tree_options))
     }
@@ -178,16 +184,29 @@ impl FileTree {
         for (path, (_, mark)) in &files {
             let mut parent = path.parent();
             while let Some(directory) = parent {
-                let entry = directories.entry(directory.clone()).or_default();
-                if let Some(mark) = mark {
-                    entry.get_or_insert_with(ChangeMark::default).merge(mark);
+                if let Some(slot) = directories.get_mut(&directory) {
+                    if let Some(mark) = mark {
+                        slot.get_or_insert_with(ChangeMark::default).merge(mark);
+                        // The ancestors are registered, but the mark still
+                        // has to reach them.
+                        parent = directory.parent();
+                        continue;
+                    }
+                    // Registered directories always have their ancestors
+                    // registered too, so nothing is left to visit.
+                    break;
                 }
+                let mut slot = None;
+                if let Some(mark) = mark {
+                    slot.get_or_insert_with(ChangeMark::default).merge(mark);
+                }
+                directories.insert(directory.clone(), slot);
                 parent = directory.parent();
             }
         }
 
-        let roots = assemble(&files, &directories);
         let file_count = files.len();
+        let roots = assemble(files, directories);
         FileTree { roots, file_count }
     }
 }
@@ -225,8 +244,9 @@ impl Repository {
                     .map(|entry| (entry.path, entry.mode))
                     .collect();
                 let mut files = Vec::new();
+                let root = self.worktree();
                 for path in tree::list_worktree_paths(&runner)? {
-                    let full = self.worktree().join(path.to_path_buf());
+                    let full = join_relative(root, &path);
                     let metadata = match fs::symlink_metadata(&full) {
                         Ok(metadata) => metadata,
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -267,6 +287,21 @@ fn worktree_mode(metadata: &fs::Metadata, index_mode: Option<FileMode>) -> FileM
     index_mode.unwrap_or(FileMode::Regular)
 }
 
+/// Joins a repository-relative path onto the work tree root with a single
+/// allocation (`to_path_buf` plus `join` would allocate twice).
+fn join_relative(root: &std::path::Path, path: &RepoPath) -> std::path::PathBuf {
+    #[cfg(unix)]
+    {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        root.join(OsStr::from_bytes(path.as_bytes()))
+    }
+    #[cfg(not(unix))]
+    {
+        root.join(path.to_path_buf())
+    }
+}
+
 fn kind_of(mode: FileMode) -> NodeKind {
     match mode {
         FileMode::Regular | FileMode::Executable => NodeKind::File,
@@ -277,57 +312,62 @@ fn kind_of(mode: FileMode) -> NodeKind {
 
 type FileMap = BTreeMap<RepoPath, (NodeKind, Option<ChangeMark>)>;
 
-fn assemble(
-    files: &FileMap,
-    directories: &BTreeMap<RepoPath, Option<ChangeMark>>,
-) -> Vec<TreeNode> {
-    let mut nodes: Vec<TreeNode> = Vec::with_capacity(files.len() + directories.len());
-    for (path, mark) in directories {
-        nodes.push(TreeNode {
-            path: path.clone(),
-            name: path.name_display(),
-            kind: NodeKind::Directory,
-            mark: mark.clone(),
-            children: Vec::new(),
-        });
-    }
-    for (path, (kind, mark)) in files {
-        nodes.push(TreeNode {
-            path: path.clone(),
-            name: path.name_display(),
-            kind: *kind,
-            mark: mark.clone(),
-            children: Vec::new(),
-        });
-    }
-    nodes.sort_by(|left, right| left.path.cmp(&right.path));
-
-    let mut children: BTreeMap<RepoPath, Vec<usize>> = BTreeMap::new();
-    let mut roots = Vec::new();
-    for (index, node) in nodes.iter().enumerate() {
-        match node.path.parent() {
-            Some(parent) => children.entry(parent).or_default().push(index),
-            None => roots.push(index),
+/// Target-version entries built from the change rows alone; the mode of the
+/// last row for a path matches the version the comparison points at.
+fn change_entries(changes: &crate::browse::changes::ChangeList) -> Vec<FileEntry> {
+    let mut modes: BTreeMap<RepoPath, FileMode> = BTreeMap::new();
+    for change in &changes.changes {
+        let Some(path) = change.new_path.clone().or_else(|| change.old_path.clone()) else {
+            continue;
+        };
+        let mode = if change.status == ChangeStatus::Deleted {
+            change.old_mode
+        } else {
+            change.new_mode.or(change.old_mode)
         }
+        .unwrap_or(FileMode::Regular);
+        modes.insert(path, mode);
     }
-    build_tree(&nodes, &children, roots)
+    modes
+        .into_iter()
+        .map(|(path, mode)| FileEntry { path, mode })
+        .collect()
+}
+
+fn assemble(files: FileMap, directories: BTreeMap<RepoPath, Option<ChangeMark>>) -> Vec<TreeNode> {
+    // One sorted map of every node; the iteration order is already the order
+    // the previous clone-and-re-sort pass produced.
+    let mut nodes: FileMap = files;
+    for (path, mark) in directories {
+        nodes.insert(path, (NodeKind::Directory, mark));
+    }
+
+    let mut children: BTreeMap<Option<RepoPath>, Vec<TreeNode>> = BTreeMap::new();
+    for (path, (kind, mark)) in nodes {
+        let parent = path.parent();
+        let name = path.name_display();
+        children.entry(parent).or_default().push(TreeNode {
+            path,
+            name,
+            kind,
+            mark,
+            children: Vec::new(),
+        });
+    }
+    build_tree(&mut children, None)
 }
 
 fn build_tree(
-    nodes: &[TreeNode],
-    children: &BTreeMap<RepoPath, Vec<usize>>,
-    indices: Vec<usize>,
+    children: &mut BTreeMap<Option<RepoPath>, Vec<TreeNode>>,
+    parent: Option<RepoPath>,
 ) -> Vec<TreeNode> {
-    indices
-        .into_iter()
-        .map(|index| {
-            let mut node = nodes[index].clone();
-            if node.kind == NodeKind::Directory
-                && let Some(child_indices) = children.get(&node.path)
-            {
-                node.children = build_tree(nodes, children, child_indices.clone());
-            }
-            node
-        })
-        .collect()
+    let Some(mut nodes) = children.remove(&parent) else {
+        return Vec::new();
+    };
+    for node in &mut nodes {
+        if node.kind == NodeKind::Directory {
+            node.children = build_tree(children, Some(node.path.clone()));
+        }
+    }
+    nodes
 }

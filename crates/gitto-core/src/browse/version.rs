@@ -188,10 +188,27 @@ impl Repository {
         comparison: &Comparison,
         path: &RepoPath,
     ) -> Result<FileVersions, VersionError> {
+        self.path_versions_with_conflicts(comparison, path, true)
+    }
+
+    /// Resolves the pair of versions of a path whose row already told the
+    /// caller whether the path is unmerged.
+    ///
+    /// A row known to be conflict-free skips the `git ls-files` lookup that
+    /// [`Self::path_versions`] has to make on its own.
+    pub fn path_versions_with_conflicts(
+        &self,
+        comparison: &Comparison,
+        path: &RepoPath,
+        has_conflicts: bool,
+    ) -> Result<FileVersions, VersionError> {
         let touches_working_state =
             matches!(comparison.old, ResolvedEnd::Index | ResolvedEnd::Worktree)
                 || matches!(comparison.new, ResolvedEnd::Index | ResolvedEnd::Worktree);
-        if touches_working_state && let Some(conflicts) = self.index_conflicts(path)? {
+        if has_conflicts
+            && touches_working_state
+            && let Some(conflicts) = self.index_conflicts(path)?
+        {
             let pair = default_conflict_pair(path, &conflicts);
             return Ok(FileVersions {
                 pair,
@@ -218,9 +235,12 @@ impl Repository {
         old_path: &RepoPath,
         new_path: &RepoPath,
     ) -> Result<FileVersions, VersionError> {
-        let conflicts = self
-            .index_conflicts(old_path)?
-            .or_else(|| self.index_conflicts(new_path).ok().flatten());
+        let conflicts = match self.index_conflicts(old_path)? {
+            Some(conflicts) => Some(conflicts),
+            // A rename can move the conflict record; the same path cannot.
+            None if old_path == new_path => None,
+            None => self.index_conflicts(new_path).ok().flatten(),
+        };
         let pair = match &conflicts {
             Some(conflicts) => default_conflict_pair(new_path, conflicts),
             None => VersionPair {

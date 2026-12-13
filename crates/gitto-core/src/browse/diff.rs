@@ -132,9 +132,16 @@ impl LineDiff {
     /// Rebuilds the hunks with a different amount of context without re-reading
     /// the file (`docs/spec.md:57`).
     pub fn with_context(&self, context: u32) -> LineDiff {
-        let mut next = self.clone();
-        next.hunks = build_hunks(&self.lines, context);
-        next
+        LineDiff {
+            old_path: self.old_path.clone(),
+            new_path: self.new_path.clone(),
+            hunks: build_hunks(&self.lines, context),
+            additions: self.additions,
+            deletions: self.deletions,
+            old_line_count: self.old_line_count,
+            new_line_count: self.new_line_count,
+            lines: self.lines.clone(),
+        }
     }
 
     /// All lines in order, ignoring hunk boundaries.
@@ -146,10 +153,43 @@ impl LineDiff {
 /// Diffs two versions. Paths are taken from each version, so renames map
 /// deleted lines to the old path and added lines to the new path.
 pub fn line_diff(old: &SideContent, new: &SideContent, options: DiffOptions) -> DiffOutcome {
-    let Some(old_lines) = side_lines(&old.state) else {
+    // Identical text: every line is context and no hunk can exist, so the
+    // alignment pass has nothing to contribute.
+    if let (ContentState::Text { bytes: old_bytes }, ContentState::Text { bytes: new_bytes }) =
+        (&old.state, &new.state)
+        && old_bytes == new_bytes
+    {
+        let lines: Vec<DiffLine> = split_lines(old_bytes)
+            .into_iter()
+            .enumerate()
+            .map(|(index, key)| DiffLine {
+                kind: LineKind::Context,
+                old_line: Some(index as u32 + 1),
+                new_line: Some(index as u32 + 1),
+                text: key.text.to_vec(),
+                no_trailing_newline: !key.ends_with_newline,
+            })
+            .collect();
+        let line_count = lines.len() as u32;
+        return DiffOutcome::Text(LineDiff {
+            old_path: Some(old.version.path().clone()),
+            new_path: Some(new.version.path().clone()),
+            hunks: Vec::new(),
+            additions: 0,
+            deletions: 0,
+            old_line_count: line_count,
+            new_line_count: line_count,
+            lines,
+        });
+    }
+
+    // A submodule line is formatted at call time so [`LineKey`] can borrow.
+    let mut old_submodule = String::new();
+    let mut new_submodule = String::new();
+    let Some(old_lines) = side_lines(&old.state, &mut old_submodule) else {
         return non_text(&old.state, DiffSide::Old);
     };
-    let Some(new_lines) = side_lines(&new.state) else {
+    let Some(new_lines) = side_lines(&new.state, &mut new_submodule) else {
         return non_text(&new.state, DiffSide::New);
     };
 
@@ -247,37 +287,29 @@ pub fn line_diff(old: &SideContent, new: &SideContent, options: DiffOptions) -> 
     })
 }
 
-fn build_line(kind: LineKind, old_index: usize, new_index: usize, line: &LineKey) -> DiffLine {
+fn build_line(kind: LineKind, old_index: usize, new_index: usize, line: &LineKey<'_>) -> DiffLine {
     DiffLine {
         kind,
         old_line: (old_index != usize::MAX).then(|| old_index as u32 + 1),
         new_line: (new_index != usize::MAX).then(|| new_index as u32 + 1),
-        text: line.text.clone(),
+        text: line.text.to_vec(),
         no_trailing_newline: !line.ends_with_newline,
     }
 }
 
 fn build_hunks(lines: &[DiffLine], context: u32) -> Vec<Hunk> {
     let context = context as usize;
-    let changed: Vec<usize> = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| line.kind != LineKind::Context)
-        .map(|(index, _)| index)
-        .collect();
-    if changed.is_empty() {
-        return Vec::new();
-    }
-
     let mut ranges: Vec<(usize, usize)> = Vec::new();
-    for index in changed {
-        let start = index.saturating_sub(context);
-        let end = (index + context + 1).min(lines.len());
-        match ranges.last_mut() {
-            Some((_, last_end)) if start <= *last_end => {
-                *last_end = (*last_end).max(end);
+    for (index, line) in lines.iter().enumerate() {
+        if line.kind != LineKind::Context {
+            let start = index.saturating_sub(context);
+            let end = (index + context + 1).min(lines.len());
+            match ranges.last_mut() {
+                Some((_, last_end)) if start <= *last_end => {
+                    *last_end = (*last_end).max(end);
+                }
+                _ => ranges.push((start, end)),
             }
-            _ => ranges.push((start, end)),
         }
     }
 
@@ -288,40 +320,43 @@ fn build_hunks(lines: &[DiffLine], context: u32) -> Vec<Hunk> {
     for (start, end) in ranges {
         // Count old and new lines in the gap before this hunk.
         while cursor < start {
-            if lines[cursor].old_line.is_some() {
-                old_seen += 1;
-            }
-            if lines[cursor].new_line.is_some() {
-                new_seen += 1;
-            }
-            cursor += 1;
-        }
-        let slice = &lines[start..end];
-        let old_count = slice.iter().filter(|line| line.old_line.is_some()).count() as u32;
-        let new_count = slice.iter().filter(|line| line.new_line.is_some()).count() as u32;
-        let old_start = slice
-            .iter()
-            .find_map(|line| line.old_line)
-            .unwrap_or(old_seen);
-        let new_start = slice
-            .iter()
-            .find_map(|line| line.new_line)
-            .unwrap_or(new_seen);
-        hunks.push(Hunk {
-            old_start,
-            old_count,
-            new_start,
-            new_count,
-            lines: slice.to_vec(),
-        });
-        for line in slice {
+            let line = &lines[cursor];
             if line.old_line.is_some() {
                 old_seen += 1;
             }
             if line.new_line.is_some() {
                 new_seen += 1;
             }
+            cursor += 1;
         }
+        let slice = &lines[start..end];
+        let mut old_count = 0u32;
+        let mut new_count = 0u32;
+        let mut old_start = None;
+        let mut new_start = None;
+        for line in slice {
+            if let Some(old_line) = line.old_line {
+                old_count += 1;
+                if old_start.is_none() {
+                    old_start = Some(old_line);
+                }
+            }
+            if let Some(new_line) = line.new_line {
+                new_count += 1;
+                if new_start.is_none() {
+                    new_start = Some(new_line);
+                }
+            }
+        }
+        hunks.push(Hunk {
+            old_start: old_start.unwrap_or(old_seen),
+            old_count,
+            new_start: new_start.unwrap_or(new_seen),
+            new_count,
+            lines: slice.to_vec(),
+        });
+        old_seen += old_count;
+        new_seen += new_count;
         cursor = end;
     }
     hunks
@@ -364,29 +399,35 @@ fn non_text(state: &ContentState, side: DiffSide) -> DiffOutcome {
 
 /// Line text plus whether it was terminated, so a change of the final newline
 /// is reported like Git does.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct LineKey {
-    text: Vec<u8>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct LineKey<'a> {
+    text: &'a [u8],
     ends_with_newline: bool,
 }
 
 /// Returns `None` when the content cannot be shown as lines.
-fn side_lines(state: &ContentState) -> Option<Vec<LineKey>> {
+fn side_lines<'a>(state: &'a ContentState, submodule: &'a mut String) -> Option<Vec<LineKey<'a>>> {
     match state {
         ContentState::Absent => Some(Vec::new()),
         ContentState::Text { bytes } => Some(split_lines(bytes)),
         ContentState::Symlink { target } => Some(split_lines(target)),
-        ContentState::Submodule { commit } => Some(vec![LineKey {
-            text: format!("Subproject commit {}", commit.to_hex()).into_bytes(),
-            ends_with_newline: false,
-        }]),
+        ContentState::Submodule { commit } => {
+            submodule.clear();
+            submodule.push_str("Subproject commit ");
+            submodule.push_str(&commit.to_hex());
+            let text: &'a String = submodule;
+            Some(vec![LineKey {
+                text: text.as_bytes(),
+                ends_with_newline: false,
+            }])
+        }
         ContentState::Binary { .. }
         | ContentState::TooLarge { .. }
         | ContentState::Unreadable { .. } => None,
     }
 }
 
-fn split_lines(bytes: &[u8]) -> Vec<LineKey> {
+fn split_lines(bytes: &[u8]) -> Vec<LineKey<'_>> {
     if bytes.is_empty() {
         return Vec::new();
     }
@@ -395,7 +436,7 @@ fn split_lines(bytes: &[u8]) -> Vec<LineKey> {
     for (index, byte) in bytes.iter().enumerate() {
         if *byte == b'\n' {
             lines.push(LineKey {
-                text: bytes[start..index].to_vec(),
+                text: &bytes[start..index],
                 ends_with_newline: true,
             });
             start = index + 1;
@@ -403,7 +444,7 @@ fn split_lines(bytes: &[u8]) -> Vec<LineKey> {
     }
     if start < bytes.len() {
         lines.push(LineKey {
-            text: bytes[start..].to_vec(),
+            text: &bytes[start..],
             ends_with_newline: false,
         });
     }

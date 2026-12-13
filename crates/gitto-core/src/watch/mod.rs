@@ -5,11 +5,12 @@
 //! the view and decides what became unread (`docs/spec.md:69`).
 
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use notify::{
     Config as NotifyConfig, Event, EventKind, RecommendedWatcher, RecursiveMode,
@@ -98,6 +99,16 @@ impl Repository {
         &self,
         options: WatchOptions,
     ) -> Result<(Watcher, Receiver<WatchEvent>), WatchError> {
+        self.watch_with_waker(options, None)
+    }
+
+    /// Starts watching and calls `waker` after each debounced signal is
+    /// queued, so an event loop can redraw without polling the channel.
+    pub fn watch_with_waker(
+        &self,
+        options: WatchOptions,
+        waker: Option<Box<dyn Fn() + Send + 'static>>,
+    ) -> Result<(Watcher, Receiver<WatchEvent>), WatchError> {
         let (raw_tx, raw_rx) = mpsc::channel();
         let mut watcher = RecommendedWatcher::new(
             move |result: notify::Result<Event>| {
@@ -109,8 +120,13 @@ impl Repository {
         if options.watch_git_metadata {
             // `git_dir` holds HEAD and the index; `common_dir` holds refs that
             // linked worktrees share.
-            watcher.watch(self.git_dir(), RecursiveMode::Recursive)?;
-            if self.common_dir() != self.git_dir() {
+            let worktree = self.worktree();
+            // When the Git directory lives under the work tree (`.git/`), the
+            // recursive work tree watch already covers it.
+            if !self.git_dir().starts_with(worktree) {
+                watcher.watch(self.git_dir(), RecursiveMode::Recursive)?;
+            }
+            if self.common_dir() != self.git_dir() && !self.common_dir().starts_with(worktree) {
                 watcher.watch(self.common_dir(), RecursiveMode::Recursive)?;
             }
         }
@@ -119,11 +135,21 @@ impl Repository {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = Arc::clone(&stop);
         let worktree = self.worktree().to_path_buf();
+        // Pack files churn while Git works but never change what is shown.
+        let objects = self.common_dir().join("objects");
         let debounce = options.debounce;
         let thread = std::thread::Builder::new()
             .name("gitto-watch".to_owned())
             .spawn(move || {
-                debounce_loop(raw_rx, event_tx, stop_thread, worktree, debounce);
+                debounce_loop(
+                    raw_rx,
+                    event_tx,
+                    stop_thread,
+                    worktree,
+                    objects,
+                    debounce,
+                    waker,
+                );
             })
             .map_err(|_| WatchError::Thread)?;
 
@@ -142,42 +168,68 @@ fn debounce_loop(
     raw_rx: Receiver<notify::Result<Event>>,
     event_tx: Sender<WatchEvent>,
     stop: Arc<AtomicBool>,
-    worktree: std::path::PathBuf,
+    worktree: PathBuf,
+    objects: PathBuf,
     debounce: Duration,
+    waker: Option<Box<dyn Fn() + Send + 'static>>,
 ) {
+    // The receiver is polled in short slices so a pending `stop` is noticed
+    // even in the middle of a debounce window.
+    let step = Duration::from_millis(50);
     loop {
         if stop.load(Ordering::SeqCst) {
             break;
         }
-        let first = match raw_rx.recv_timeout(Duration::from_millis(50)) {
+        let first = match raw_rx.recv_timeout(step) {
             Ok(Ok(event)) => event,
             Ok(Err(_)) => continue,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
         };
         if !is_interesting(&first) {
             continue;
         }
-        let mut signal = classify(&first, &worktree);
-        loop {
-            match raw_rx.recv_timeout(debounce) {
+        let mut signal = classify(&first, &worktree, &objects);
+        if signal == ChangeSignal::default() {
+            // Every path was filtered out; nothing to report.
+            continue;
+        }
+        // Every event restarts the window, and the wait is sliced so a
+        // pending `stop` is noticed even mid-window.
+        let mut deadline = Instant::now() + debounce;
+        while !stop.load(Ordering::SeqCst) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match raw_rx.recv_timeout(remaining.min(step)) {
                 Ok(Ok(event)) => {
                     if is_interesting(&event) {
-                        let next = classify(&event, &worktree);
+                        let next = classify(&event, &worktree, &objects);
                         signal.worktree |= next.worktree;
                         signal.git_metadata |= next.git_metadata;
                     }
+                    deadline = Instant::now() + debounce;
                 }
                 Ok(Err(_)) => {}
-                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     let _ = event_tx.send(WatchEvent { signal });
+                    if let Some(waker) = &waker {
+                        waker();
+                    }
                     return;
                 }
             }
         }
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
         if event_tx.send(WatchEvent { signal }).is_err() {
-            break;
+            return;
+        }
+        if let Some(waker) = &waker {
+            waker();
         }
     }
 }
@@ -187,9 +239,13 @@ fn is_interesting(event: &Event) -> bool {
     !matches!(event.kind, EventKind::Access(_))
 }
 
-fn classify(event: &Event, worktree: &Path) -> ChangeSignal {
+fn classify(event: &Event, worktree: &Path, objects: &Path) -> ChangeSignal {
     let mut signal = ChangeSignal::default();
     for path in &event.paths {
+        if path.starts_with(objects) {
+            // Object database churn is invisible to the views.
+            continue;
+        }
         if let Ok(relative) = path.strip_prefix(worktree) {
             let first = relative.components().next();
             let is_git_dir = first.is_some_and(|component| component.as_os_str() == ".git");
@@ -222,22 +278,43 @@ mod tests {
     #[test]
     fn classify_separates_git_metadata() {
         let root = PathBuf::from("/repo");
+        let objects = PathBuf::from("/repo/.git/objects");
         assert_eq!(
-            classify(&modify("/repo/src/a.txt"), &root),
+            classify(&modify("/repo/src/a.txt"), &root, &objects),
             ChangeSignal {
                 worktree: true,
                 git_metadata: false
             }
         );
         assert_eq!(
-            classify(&modify("/repo/.git/index"), &root),
+            classify(&modify("/repo/.git/index"), &root, &objects),
             ChangeSignal {
                 worktree: false,
                 git_metadata: true
             }
         );
         assert_eq!(
-            classify(&modify("/elsewhere/refs/heads/main"), &root),
+            classify(&modify("/elsewhere/refs/heads/main"), &root, &objects),
+            ChangeSignal {
+                worktree: false,
+                git_metadata: true
+            }
+        );
+    }
+
+    #[test]
+    fn git_object_files_are_ignored() {
+        let root = PathBuf::from("/repo");
+        let objects = PathBuf::from("/repo/.git/objects");
+        assert_eq!(
+            classify(&modify("/repo/.git/objects/ab/cdef"), &root, &objects),
+            ChangeSignal::default()
+        );
+        // A mixed event keeps the signal of its real change.
+        let mixed =
+            modify("/repo/.git/objects/ab/cdef").add_path(PathBuf::from("/repo/.git/index"));
+        assert_eq!(
+            classify(&mixed, &root, &objects),
             ChangeSignal {
                 worktree: false,
                 git_metadata: true
@@ -258,7 +335,9 @@ mod tests {
                     event_tx,
                     stop,
                     PathBuf::from("/repo"),
+                    PathBuf::from("/repo/.git/objects"),
                     Duration::from_millis(80),
+                    None,
                 );
             })
         };
@@ -296,7 +375,9 @@ mod tests {
                     event_tx,
                     stop,
                     PathBuf::from("/repo"),
+                    PathBuf::from("/repo/.git/objects"),
                     Duration::from_millis(50),
+                    None,
                 );
             })
         };

@@ -1,14 +1,18 @@
 //! The change list of a comparison.
 
 use std::collections::HashMap;
+use std::fs;
+use std::io::{ErrorKind, Read};
+use std::path::Path;
 
-use crate::browse::content::{ContentError, ContentState, FileMode};
-use crate::browse::version::{ResolvedEnd, VersionRef};
+use crate::browse::content::{ContentError, ContentState, FileMode, ReadLimits};
+use crate::browse::version::{IndexStage, ResolvedEnd, VersionPair, VersionRef};
 use crate::error::ReadOptions;
 use crate::git::GitError;
 use crate::git::diffstat::{self, DiffRange, NumStatEntry};
 use crate::git::repo::Repository;
 use crate::git::status::{self, StatusEntry, StatusKind};
+use crate::git::tree;
 use crate::path::RepoPath;
 
 use super::compare::{Comparison, ComparisonKind};
@@ -121,23 +125,36 @@ impl Repository {
                 )
             })
         };
-        let staged_stats = if want_staged && tracked().any(|entry| entry.index_status != b'.') {
-            index_by_path(diffstat::numstat(
-                &runner,
-                DiffRange::Worktree { staged: true },
-            )?)
+        let want_staged_stats = want_staged && tracked().any(|entry| entry.index_status != b'.');
+        let want_unstaged_stats =
+            want_unstaged && tracked().any(|entry| entry.worktree_status != b'.');
+        // The two diffs are independent reads of the same repository, so a
+        // view that shows both rows (the Working Tree view) runs them
+        // together instead of one after the other.
+        let (staged_stats, unstaged_stats) = if want_staged_stats && want_unstaged_stats {
+            std::thread::scope(|scope| {
+                let staged = scope
+                    .spawn(|| diffstat::numstat(&runner, DiffRange::Worktree { staged: true }));
+                let unstaged = scope
+                    .spawn(|| diffstat::numstat(&runner, DiffRange::Worktree { staged: false }));
+                (join_scoped(staged), join_scoped(unstaged))
+            })
         } else {
-            HashMap::new()
+            (
+                if want_staged_stats {
+                    diffstat::numstat(&runner, DiffRange::Worktree { staged: true })
+                } else {
+                    Ok(Vec::new())
+                },
+                if want_unstaged_stats {
+                    diffstat::numstat(&runner, DiffRange::Worktree { staged: false })
+                } else {
+                    Ok(Vec::new())
+                },
+            )
         };
-        let unstaged_stats =
-            if want_unstaged && tracked().any(|entry| entry.worktree_status != b'.') {
-                index_by_path(diffstat::numstat(
-                    &runner,
-                    DiffRange::Worktree { staged: false },
-                )?)
-            } else {
-                HashMap::new()
-            };
+        let staged_stats = index_by_path(staged_stats?);
+        let unstaged_stats = index_by_path(unstaged_stats?);
 
         let mut changes = Vec::new();
         let mut has_conflicts = false;
@@ -148,7 +165,7 @@ impl Repository {
             match entry.kind {
                 StatusKind::Untracked => {
                     if want_untracked {
-                        changes.push(self.untracked_change(entry, options)?);
+                        changes.push(self.untracked_change(&entry.path, options)?);
                     }
                 }
                 StatusKind::Unmerged => {
@@ -181,23 +198,13 @@ impl Repository {
 
     fn untracked_change(
         &self,
-        entry: &StatusEntry,
+        path: &RepoPath,
         options: &ReadOptions,
     ) -> Result<FileChange, ChangesError> {
-        let side = self.read_side(
-            &VersionRef::Worktree {
-                path: entry.path.clone(),
-            },
-            &options.limits,
-        )?;
-        let (additions, is_binary) = match &side.state {
-            ContentState::Text { bytes } => (count_lines(bytes), false),
-            ContentState::Binary { .. } => (0, true),
-            _ => (0, false),
-        };
+        let (mode, additions, is_binary) = self.worktree_summary(path, &options.limits)?;
         Ok(FileChange {
             old_path: None,
-            new_path: Some(entry.path.clone()),
+            new_path: Some(path.clone()),
             status: ChangeStatus::Untracked,
             row: ChangeRow::Single,
             additions,
@@ -205,7 +212,7 @@ impl Repository {
             is_binary,
             stage_check: Some(false),
             old_mode: None,
-            new_mode: Some(side.mode),
+            new_mode: Some(mode),
         })
     }
 
@@ -218,77 +225,33 @@ impl Repository {
     ) -> Result<ChangeList, ChangesError> {
         let runner = self.runner();
         use ResolvedEnd::{Commit, Empty, Index, Worktree};
-        let (raw, stats) = match (comparison.old, comparison.new) {
-            (Commit(old), Commit(new)) => {
-                let range = DiffRange::Commits {
+        // `git diff` writes the change records and the line counts of one
+        // diff together, so one invocation fills both vectors.
+        let (range, reversed) = match (comparison.old, comparison.new) {
+            (Commit(old), Commit(new)) => (
+                DiffRange::Commits {
                     old: Some(old),
                     new,
-                };
-                (
-                    diffstat::raw(&runner, range)?,
-                    diffstat::numstat(&runner, range)?,
-                )
-            }
-            (Empty, Commit(new)) => {
-                let range = DiffRange::Commits { old: None, new };
-                (
-                    diffstat::raw(&runner, range)?,
-                    diffstat::numstat(&runner, range)?,
-                )
-            }
-            (Commit(commit), Empty) => {
-                let range = DiffRange::Commits {
+                },
+                false,
+            ),
+            (Empty, Commit(new)) => (DiffRange::Commits { old: None, new }, false),
+            (Commit(commit), Empty) => (
+                DiffRange::Commits {
                     old: None,
                     new: commit,
-                };
-                (
-                    diffstat::reverse_raw(diffstat::raw(&runner, range)?),
-                    diffstat::reverse_numstat(diffstat::numstat(&runner, range)?),
-                )
+                },
+                true,
+            ),
+            (Commit(commit), Index) => (DiffRange::CommitToIndex { commit }, false),
+            (Index, Commit(commit)) => (DiffRange::CommitToIndex { commit }, true),
+            (Commit(commit), Worktree) => (DiffRange::CommitToWorktree { commit }, false),
+            (Worktree, Commit(commit)) => (DiffRange::CommitToWorktree { commit }, true),
+            (Index, Worktree) => (DiffRange::Worktree { staged: false }, false),
+            (Worktree, Index) => (DiffRange::Worktree { staged: false }, true),
+            (Index, Index) | (Worktree, Worktree) | (Empty, Empty) => {
+                return Ok(self.changes_from_raw(comparison, Vec::new(), Vec::new()));
             }
-            (Commit(commit), Index) => {
-                let range = DiffRange::CommitToIndex { commit };
-                (
-                    diffstat::raw(&runner, range)?,
-                    diffstat::numstat(&runner, range)?,
-                )
-            }
-            (Index, Commit(commit)) => {
-                let range = DiffRange::CommitToIndex { commit };
-                (
-                    diffstat::reverse_raw(diffstat::raw(&runner, range)?),
-                    diffstat::reverse_numstat(diffstat::numstat(&runner, range)?),
-                )
-            }
-            (Commit(commit), Worktree) => {
-                let range = DiffRange::CommitToWorktree { commit };
-                (
-                    diffstat::raw(&runner, range)?,
-                    diffstat::numstat(&runner, range)?,
-                )
-            }
-            (Worktree, Commit(commit)) => {
-                let range = DiffRange::CommitToWorktree { commit };
-                (
-                    diffstat::reverse_raw(diffstat::raw(&runner, range)?),
-                    diffstat::reverse_numstat(diffstat::numstat(&runner, range)?),
-                )
-            }
-            (Index, Worktree) => {
-                let range = DiffRange::Worktree { staged: false };
-                (
-                    diffstat::raw(&runner, range)?,
-                    diffstat::numstat(&runner, range)?,
-                )
-            }
-            (Worktree, Index) => {
-                let range = DiffRange::Worktree { staged: false };
-                (
-                    diffstat::reverse_raw(diffstat::raw(&runner, range)?),
-                    diffstat::reverse_numstat(diffstat::numstat(&runner, range)?),
-                )
-            }
-            (Index, Index) | (Worktree, Worktree) | (Empty, Empty) => (Vec::new(), Vec::new()),
             (Empty, Index) => return self.whole_side_changes(comparison, Index, true, options),
             (Index, Empty) => return self.whole_side_changes(comparison, Index, false, options),
             (Empty, Worktree) => {
@@ -297,6 +260,12 @@ impl Repository {
             (Worktree, Empty) => {
                 return self.whole_side_changes(comparison, Worktree, false, options);
             }
+        };
+        let (raw, stats) = diffstat::raw_and_numstat(&runner, range)?;
+        let (raw, stats) = if reversed {
+            (diffstat::reverse_raw(raw), diffstat::reverse_numstat(stats))
+        } else {
+            (raw, stats)
         };
         let mut list = self.changes_from_raw(comparison, raw, stats);
         match (comparison.old, comparison.new) {
@@ -319,26 +288,15 @@ impl Repository {
         added: bool,
         options: &ReadOptions,
     ) -> Result<(), ChangesError> {
-        let entries = status::read_status(&self.runner())?;
-        for entry in entries {
-            if entry.kind != StatusKind::Untracked || options.is_cancelled() {
-                continue;
+        for path in tree::list_untracked_paths(&self.runner())? {
+            if options.is_cancelled() {
+                break;
             }
-            let side = self.read_side(
-                &VersionRef::Worktree {
-                    path: entry.path.clone(),
-                },
-                &options.limits,
-            )?;
-            let (lines, is_binary) = match &side.state {
-                ContentState::Text { bytes } => (count_lines(bytes), false),
-                ContentState::Binary { .. } => (0, true),
-                _ => (0, false),
-            };
+            let (mode, lines, is_binary) = self.worktree_summary(&path, &options.limits)?;
             list.changes.push(if added {
                 FileChange {
                     old_path: None,
-                    new_path: Some(entry.path),
+                    new_path: Some(path),
                     status: ChangeStatus::Untracked,
                     row: ChangeRow::Single,
                     additions: lines,
@@ -346,11 +304,11 @@ impl Repository {
                     is_binary,
                     stage_check: None,
                     old_mode: None,
-                    new_mode: Some(side.mode),
+                    new_mode: Some(mode),
                 }
             } else {
                 FileChange {
-                    old_path: Some(entry.path),
+                    old_path: Some(path),
                     new_path: None,
                     status: ChangeStatus::Deleted,
                     row: ChangeRow::Single,
@@ -358,7 +316,7 @@ impl Repository {
                     deletions: lines,
                     is_binary,
                     stage_check: None,
-                    old_mode: Some(side.mode),
+                    old_mode: Some(mode),
                     new_mode: None,
                 }
             });
@@ -382,55 +340,48 @@ impl Repository {
             .all_files(end)
             .map_err(|error| ChangesError::Listing(error.to_string()))?;
         let mut changes = Vec::with_capacity(entries.len());
-        for entry in entries {
-            if options.is_cancelled() {
-                break;
+        if end == ResolvedEnd::Worktree {
+            for entry in entries {
+                if options.is_cancelled() {
+                    break;
+                }
+                let (mode, lines, is_binary) =
+                    self.worktree_summary(&entry.path, &options.limits)?;
+                changes.push(whole_side_change(entry.path, mode, lines, is_binary, added));
             }
-            let version = match end {
-                ResolvedEnd::Index => VersionRef::Index {
-                    stage: crate::browse::version::IndexStage::Merged,
-                    path: entry.path.clone(),
-                },
-                ResolvedEnd::Worktree => VersionRef::Worktree {
-                    path: entry.path.clone(),
-                },
-                _ => VersionRef::Empty {
-                    path: entry.path.clone(),
-                },
-            };
-            let side = self.read_side(&version, &options.limits)?;
-            let (lines, is_binary) = match &side.state {
-                ContentState::Text { bytes } => (count_lines(bytes), false),
-                ContentState::Binary { .. } => (0, true),
-                _ => (0, false),
-            };
-            changes.push(if added {
-                FileChange {
-                    old_path: None,
-                    new_path: Some(entry.path.clone()),
-                    status: ChangeStatus::Added,
-                    row: ChangeRow::Single,
-                    additions: lines,
-                    deletions: 0,
-                    is_binary,
-                    stage_check: None,
-                    old_mode: None,
-                    new_mode: Some(side.mode),
+        } else {
+            // One batched read of the side: a shared index listing and one
+            // `cat-file --batch` child instead of a read per file.
+            let pairs: Vec<VersionPair> = entries
+                .iter()
+                .map(|entry| VersionPair {
+                    old: VersionRef::Empty {
+                        path: entry.path.clone(),
+                    },
+                    new: side_version(end, &entry.path),
+                })
+                .collect();
+            for (entry, view) in entries
+                .into_iter()
+                .zip(self.file_views(&pairs, &options.limits))
+            {
+                if options.is_cancelled() {
+                    break;
                 }
-            } else {
-                FileChange {
-                    old_path: Some(entry.path.clone()),
-                    new_path: None,
-                    status: ChangeStatus::Deleted,
-                    row: ChangeRow::Single,
-                    additions: 0,
-                    deletions: lines,
+                let view = view?;
+                let (lines, is_binary) = match &view.new.state {
+                    ContentState::Text { bytes } => (count_lines(bytes), false),
+                    ContentState::Binary { .. } => (0, true),
+                    _ => (0, false),
+                };
+                changes.push(whole_side_change(
+                    entry.path,
+                    view.new.mode,
+                    lines,
                     is_binary,
-                    stage_check: None,
-                    old_mode: Some(side.mode),
-                    new_mode: None,
-                }
-            });
+                    added,
+                ));
+            }
         }
         let (total_additions, total_deletions) = totals(&changes);
         Ok(ChangeList {
@@ -486,6 +437,182 @@ impl Repository {
             truncated: false,
         }
     }
+
+    /// Mode, line count and binary flag of one working-tree file.
+    ///
+    /// The change list only needs those three facts, so the file is not read
+    /// into memory: the binary probe stops at the first NUL and text is
+    /// counted in fixed-size chunks. The result matches what a full read of
+    /// the same file produces, including the empty counts of a missing or
+    /// too-large file.
+    fn worktree_summary(
+        &self,
+        path: &RepoPath,
+        limits: &ReadLimits,
+    ) -> Result<(FileMode, u32, bool), ChangesError> {
+        let root = self.worktree();
+        let full = root.join(path.to_path_buf());
+        let Some(parent) = full.parent() else {
+            return Err(ContentError::OutsideRoot.into());
+        };
+        let canonical_parent = match fs::canonicalize(parent) {
+            Ok(parent) if parent.starts_with(root) => parent,
+            Ok(_) => return Err(ContentError::OutsideRoot.into()),
+            // A directory that cannot be resolved contains nothing to count.
+            Err(_) => return Ok((FileMode::Regular, 0, false)),
+        };
+        let Some(name) = full.file_name() else {
+            return Ok((FileMode::Regular, 0, false));
+        };
+        let full = canonical_parent.join(name);
+        let metadata = match fs::symlink_metadata(&full) {
+            Ok(metadata) => metadata,
+            Err(_) => return Ok((FileMode::Regular, 0, false)),
+        };
+        if metadata.file_type().is_symlink() {
+            return Ok((FileMode::Symlink, 0, false));
+        }
+        if metadata.is_dir() {
+            // Untracked directories reach the change list only as submodules;
+            // a plain directory has no lines of its own.
+            let mode = if full.join(".git").exists() {
+                FileMode::Submodule
+            } else {
+                FileMode::Regular
+            };
+            return Ok((mode, 0, false));
+        }
+        if !metadata.is_file() {
+            return Ok((FileMode::Regular, 0, false));
+        }
+        let mode = worktree_mode(&metadata);
+        let size = metadata.len();
+        if size > limits.max_text_bytes {
+            return Ok((mode, 0, false));
+        }
+        let (lines, is_binary) = stream_file_summary(&full, size, limits).unwrap_or((0, false));
+        Ok((mode, lines, is_binary))
+    }
+}
+
+/// Runs one half of a scoped pair of reads without hiding a panic.
+fn join_scoped<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    match handle.join() {
+        Ok(value) => value,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+fn side_version(end: ResolvedEnd, path: &RepoPath) -> VersionRef {
+    match end {
+        ResolvedEnd::Commit(commit) => VersionRef::Commit {
+            commit,
+            path: path.clone(),
+        },
+        ResolvedEnd::Index => VersionRef::Index {
+            stage: IndexStage::Merged,
+            path: path.clone(),
+        },
+        ResolvedEnd::Worktree => VersionRef::Worktree { path: path.clone() },
+        ResolvedEnd::Empty => VersionRef::Empty { path: path.clone() },
+    }
+}
+
+/// One row of a whole-side comparison, which shows every path as added or
+/// deleted.
+fn whole_side_change(
+    path: RepoPath,
+    mode: FileMode,
+    lines: u32,
+    is_binary: bool,
+    added: bool,
+) -> FileChange {
+    if added {
+        FileChange {
+            old_path: None,
+            new_path: Some(path),
+            status: ChangeStatus::Added,
+            row: ChangeRow::Single,
+            additions: lines,
+            deletions: 0,
+            is_binary,
+            stage_check: None,
+            old_mode: None,
+            new_mode: Some(mode),
+        }
+    } else {
+        FileChange {
+            old_path: Some(path),
+            new_path: None,
+            status: ChangeStatus::Deleted,
+            row: ChangeRow::Single,
+            additions: 0,
+            deletions: lines,
+            is_binary,
+            stage_check: None,
+            old_mode: Some(mode),
+            new_mode: None,
+        }
+    }
+}
+
+/// Mode of a working-tree file, using the same executable-bit rule as a full
+/// read of the same file.
+fn worktree_mode(metadata: &fs::Metadata) -> FileMode {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 != 0 {
+            return FileMode::Executable;
+        }
+    }
+    let _ = metadata;
+    FileMode::Regular
+}
+
+/// Counts lines and probes for binary content by streaming `path`.
+///
+/// `None` means the file could not be read; the caller then keeps the empty
+/// counts a failed full read produced.
+fn stream_file_summary(path: &Path, size: u64, limits: &ReadLimits) -> Option<(u32, bool)> {
+    let mut file = fs::File::open(path).ok()?;
+    let probe_len = limits.binary_probe.min(size as usize);
+    let mut head = vec![0u8; probe_len];
+    let mut filled = 0;
+    while filled < probe_len {
+        match file.read(&mut head[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+    head.truncate(filled);
+    if head.contains(&0) {
+        return Some((0, true));
+    }
+
+    let mut newlines = head.iter().filter(|byte| **byte == b'\n').count();
+    let mut last = head.last().copied();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => {
+                let chunk = &buffer[..read];
+                newlines += chunk.iter().filter(|byte| **byte == b'\n').count();
+                last = chunk.last().copied();
+            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+    let lines = match last {
+        None => 0,
+        Some(b'\n') => newlines as u32,
+        Some(_) => (newlines as u32).saturating_add(1),
+    };
+    Some((lines, false))
 }
 
 fn index_by_path(entries: Vec<NumStatEntry>) -> HashMap<RepoPath, NumStatEntry> {

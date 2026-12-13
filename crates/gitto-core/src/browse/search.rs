@@ -65,7 +65,7 @@ impl Repository {
     pub fn search(
         &self,
         request: &SearchRequest,
-        _options: &ReadOptions,
+        options: &ReadOptions,
     ) -> Result<SearchResults, SearchError> {
         let (pattern, kind) = match &request.pattern {
             SearchPattern::Literal(text) => (text.as_str(), PatternKind::Literal),
@@ -75,6 +75,8 @@ impl Repository {
             SearchScope::Worktree => GrepScope::Worktree,
             SearchScope::Revision(commit) => GrepScope::Revision(commit),
         };
+        // One more hit than the limit is enough to report truncation, so the
+        // search stops reading Git's output at that point.
         let mut hits = grep::grep(
             &self.runner(),
             &GrepRequest {
@@ -83,12 +85,10 @@ impl Repository {
                 kind,
                 case_sensitive: request.case_sensitive,
             },
+            request.limit.saturating_add(1),
+            options.cancel.as_ref(),
         )?;
-        let truncated = if request.limit == 0 {
-            !hits.is_empty()
-        } else {
-            hits.len() > request.limit
-        };
+        let truncated = hits.len() > request.limit;
         hits.truncate(request.limit);
         Ok(SearchResults {
             hits: hits
@@ -115,13 +115,46 @@ pub fn filter_file_names<'a>(
     if case_sensitive {
         files
             .iter()
-            .filter(|file| file.path.display().contains(query))
+            .filter(|file| name_matches(&file.path, query, true))
             .collect()
     } else {
-        let query = query.to_lowercase();
+        let folded = query.to_lowercase();
         files
             .iter()
-            .filter(|file| file.path.display().to_lowercase().contains(&query))
+            .filter(|file| name_matches(&file.path, &folded, false))
             .collect()
     }
+}
+
+/// Whether the display form of `path` contains `needle`.
+///
+/// With `case_sensitive` false, `needle` is already lowercased. Valid UTF-8
+/// paths are matched as borrowed text; when both sides are ASCII the
+/// comparison skips the `to_lowercase` allocation without changing how
+/// non-ASCII text folds.
+fn name_matches(path: &RepoPath, needle: &str, case_sensitive: bool) -> bool {
+    let Ok(text) = std::str::from_utf8(path.as_bytes()) else {
+        // Not valid UTF-8: match the same lossy text the display form shows.
+        let display = path.display();
+        return if case_sensitive {
+            display.contains(needle)
+        } else {
+            display.to_lowercase().contains(needle)
+        };
+    };
+    if case_sensitive {
+        return text.contains(needle);
+    }
+    if text.is_ascii() && needle.is_ascii() {
+        return ascii_contains_ignore_case(text.as_bytes(), needle.as_bytes());
+    }
+    text.to_lowercase().contains(needle)
+}
+
+/// ASCII-only case-insensitive substring test; `needle` is already lowercase.
+fn ascii_contains_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
+    needle.is_empty()
+        || haystack
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle))
 }

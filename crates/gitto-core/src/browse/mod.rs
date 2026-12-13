@@ -20,7 +20,7 @@ pub use compare::{
 };
 pub use content::{
     Config, ContentError, ContentState, DEFAULT_BINARY_PROBE, DEFAULT_MAX_RAW_BYTES,
-    DEFAULT_MAX_TEXT_BYTES, FileMode, FileView, ReadLimits, SideContent,
+    DEFAULT_MAX_TEXT_BYTES, FileMode, FileView, ReadLimits, ReadSession, SideContent,
 };
 pub use diff::{
     DiffLine, DiffOptions, DiffOutcome, DiffRow, DiffSide, Hunk, LineDiff, LineKind, NonTextReason,

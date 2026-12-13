@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::Path;
 
 use crate::error::ReadFailure;
@@ -16,6 +16,7 @@ use crate::git::repo::{Oid, Repository};
 use crate::git::tree;
 use crate::path::RepoPath;
 
+use super::read_state::{ReadStamp, ReadStateError};
 use super::version::{IndexStage, VersionPair, VersionRef};
 
 /// Default maximum number of bytes kept for text display (4 MiB).
@@ -24,6 +25,9 @@ pub const DEFAULT_MAX_TEXT_BYTES: u64 = 4 * 1024 * 1024;
 pub const DEFAULT_MAX_RAW_BYTES: u64 = 16 * 1024 * 1024;
 /// Bytes inspected for a NUL when deciding whether a file is binary.
 pub const DEFAULT_BINARY_PROBE: usize = 8000;
+
+/// Commit trees a [`ReadSession`] keeps before it starts over.
+const MAX_CACHED_COMMITS: usize = 8;
 
 /// Kind of file as recorded by Git.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -145,35 +149,39 @@ pub enum ContentError {
 }
 
 impl Repository {
+    /// Starts a reader that serves many reads from one `cat-file --batch`
+    /// child and one commit tree cache.
+    ///
+    /// Use a session when one update reads several files or needs both the
+    /// contents and the stamps of the same versions; a single read can go
+    /// through [`Self::read_side`] or [`Self::file_view`] instead.
+    pub fn read_session(&self) -> ReadSession {
+        ReadSession {
+            repo: self.clone(),
+            blobs: blob::BlobBatch::new(self.runner()),
+            commits: HashMap::new(),
+        }
+    }
+
     /// Reads one version of a file.
     pub fn read_side(
         &self,
         version: &VersionRef,
         limits: &ReadLimits,
     ) -> Result<SideContent, ContentError> {
-        let (mode, state) = match version {
-            VersionRef::Empty { .. } => (FileMode::Regular, ContentState::Absent),
-            VersionRef::Worktree { path } => self.read_worktree(path, limits)?,
-            VersionRef::Index { stage, path } => self.read_index(path, *stage, limits)?,
-            VersionRef::Commit { commit, path } => self.read_commit(*commit, path, limits)?,
-        };
-        Ok(SideContent {
-            version: version.clone(),
-            mode,
-            state,
-        })
+        self.read_session().read_side(version, limits)
     }
 
     /// Reads both sides of a comparison.
+    ///
+    /// Both sides share one `cat-file --batch` child, so a commit to commit
+    /// pair starts one Git process instead of one per side.
     pub fn file_view(
         &self,
         pair: &VersionPair,
         limits: &ReadLimits,
     ) -> Result<FileView, ContentError> {
-        Ok(FileView {
-            old: self.read_side(&pair.old, limits)?,
-            new: self.read_side(&pair.new, limits)?,
-        })
+        self.read_session().file_view(pair, limits)
     }
 
     /// Reads many comparisons, sharing one tree listing per commit, one
@@ -188,78 +196,12 @@ impl Repository {
         pairs: &[VersionPair],
         limits: &ReadLimits,
     ) -> Vec<Result<FileView, ContentError>> {
-        let mut batch = BatchSides {
-            commits: HashMap::new(),
-            index: None,
-            blobs: blob::BlobBatch::new(self.runner()),
-        };
-        pairs
-            .iter()
-            .map(|pair| {
-                Ok(FileView {
-                    old: batch.side(self, &pair.old, limits)?,
-                    new: batch.side(self, &pair.new, limits)?,
-                })
-            })
-            .collect()
+        self.read_session().file_views(pairs, limits)
     }
 
-    fn read_commit(
-        &self,
-        commit: Oid,
-        path: &RepoPath,
-        limits: &ReadLimits,
-    ) -> Result<(FileMode, ContentState), ContentError> {
-        let runner = self.runner();
-        let Some(entry) = tree::ls_tree_path(&runner, commit, path)? else {
-            return Ok((FileMode::Regular, ContentState::Absent));
-        };
-        self.read_git_entry(&runner, entry.mode, entry.oid, limits)
-    }
-
-    fn read_index(
-        &self,
-        path: &RepoPath,
-        stage: IndexStage,
-        limits: &ReadLimits,
-    ) -> Result<(FileMode, ContentState), ContentError> {
-        let runner = self.runner();
-        let Some(entry) = tree::ls_index_path(&runner, path, stage.number())? else {
-            return Ok((FileMode::Regular, ContentState::Absent));
-        };
-        self.read_git_entry(&runner, entry.mode, entry.oid, limits)
-    }
-
-    fn read_git_entry(
-        &self,
-        runner: &crate::git::GitRunner,
-        mode: FileMode,
-        oid: Oid,
-        limits: &ReadLimits,
-    ) -> Result<(FileMode, ContentState), ContentError> {
-        if mode == FileMode::Submodule {
-            return Ok((mode, ContentState::Submodule { commit: oid }));
-        }
-        if mode == FileMode::Symlink {
-            let target = blob::read_blob(runner, oid)?;
-            let state = ContentState::Symlink { target };
-            super::read_state::remember_blob_digest(oid, limits, &state);
-            return Ok((mode, state));
-        }
-        let Some((_, size)) = blob::object_check(runner, oid)? else {
-            return Ok((
-                mode,
-                ContentState::Unreadable {
-                    failure: ReadFailure::ObjectMissing,
-                },
-            ));
-        };
-        let state = read_blob_state(runner, oid, size, limits)?;
-        super::read_state::remember_blob_digest(oid, limits, &state);
-        Ok((mode, state))
-    }
-
-    fn read_worktree(
+    /// Reads one path of the working tree, never following links or
+    /// submodules.
+    pub(crate) fn read_worktree(
         &self,
         path: &RepoPath,
         limits: &ReadLimits,
@@ -308,7 +250,11 @@ impl Repository {
             };
         }
         if metadata.is_dir() {
-            if let Some(commit) = submodule_head(&full) {
+            // Only a directory that records itself as a checkout has a
+            // submodule commit to report; a plain directory never needs Git.
+            if is_submodule(&full)
+                && let Some(commit) = submodule_head(&full)
+            {
                 return Ok((FileMode::Submodule, ContentState::Submodule { commit }));
             }
             return Ok((
@@ -327,40 +273,137 @@ impl Repository {
             ));
         }
         let mode = worktree_mode(&metadata);
-        let state = read_file_state(&full, limits)?;
+        let state = read_file_state(&full, metadata.len(), limits)?;
         Ok((mode, state))
     }
 }
 
-/// Listings and blob child shared by one [`Repository::file_views`] call.
-struct BatchSides {
-    commits: HashMap<Oid, HashMap<RepoPath, (FileMode, Oid)>>,
-    index: Option<HashMap<(RepoPath, u8), (FileMode, Oid)>>,
+/// A reusable reader over one repository.
+///
+/// The session keeps one `cat-file --batch` child and the trees of the commits
+/// it has read. Commits are immutable, so their listings stay valid for the
+/// life of the session; the index and the working tree are not, so a session
+/// only shares their listings inside a single call (`docs/architecture.md:57`).
+pub struct ReadSession {
+    repo: Repository,
+    /// Resident `cat-file --batch` child, started on the first blob read.
     blobs: blob::BlobBatch,
+    /// Files of the commits this session already listed.
+    commits: HashMap<Oid, HashMap<RepoPath, (FileMode, Oid)>>,
 }
 
-impl BatchSides {
-    fn side(
+impl ReadSession {
+    /// Reads one version of a file.
+    pub fn read_side(
         &mut self,
-        repository: &Repository,
         version: &VersionRef,
         limits: &ReadLimits,
     ) -> Result<SideContent, ContentError> {
+        // A single read looks its entries up by path: caching the whole index
+        // across calls would serve stale entries after an index write, and a
+        // full tree listing would be wasted on one path.
+        self.sides().side(version, limits, Lookup::Path)
+    }
+
+    /// Reads both sides of one comparison.
+    ///
+    /// Both sides share the session's `cat-file --batch` child, so two blob
+    /// reads cost one Git process instead of one per side.
+    pub fn file_view(
+        &mut self,
+        pair: &VersionPair,
+        limits: &ReadLimits,
+    ) -> Result<FileView, ContentError> {
+        let mut sides = self.sides();
+        Ok(FileView {
+            // One file is not worth listing a whole tree or index.
+            old: sides.side(&pair.old, limits, Lookup::Path)?,
+            new: sides.side(&pair.new, limits, Lookup::Path)?,
+        })
+    }
+
+    /// Reads many comparisons with the listings and the child shared by all
+    /// of them. One pair's failure does not discard the others.
+    pub fn file_views(
+        &mut self,
+        pairs: &[VersionPair],
+        limits: &ReadLimits,
+    ) -> Vec<Result<FileView, ContentError>> {
+        let mut sides = self.sides();
+        pairs
+            .iter()
+            .map(|pair| {
+                Ok(FileView {
+                    old: sides.side(&pair.old, limits, Lookup::Listing)?,
+                    new: sides.side(&pair.new, limits, Lookup::Listing)?,
+                })
+            })
+            .collect()
+    }
+
+    /// Stamps many comparisons from the same bytes content display would use,
+    /// reusing the digest of every blob already read.
+    pub fn read_stamps(
+        &mut self,
+        pairs: &[VersionPair],
+        limits: &ReadLimits,
+    ) -> Vec<Result<ReadStamp, ReadStateError>> {
+        super::read_state::stamps(
+            &self.repo,
+            &mut self.commits,
+            &mut self.blobs,
+            pairs,
+            limits,
+        )
+    }
+
+    fn sides(&mut self) -> SideBatch<'_> {
+        SideBatch {
+            repo: &self.repo,
+            commits: &mut self.commits,
+            index: None,
+            blobs: &mut self.blobs,
+        }
+    }
+}
+
+/// How one call looks up tree and index entries.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lookup {
+    /// One path-limited `ls-tree` or `ls-files` per side, for single reads.
+    Path,
+    /// One full listing per commit and for the index, shared by the call.
+    Listing,
+}
+
+/// The trees, the index listing and the blob child behind one read call.
+struct SideBatch<'a> {
+    repo: &'a Repository,
+    commits: &'a mut HashMap<Oid, HashMap<RepoPath, (FileMode, Oid)>>,
+    index: Option<HashMap<(RepoPath, u8), (FileMode, Oid)>>,
+    blobs: &'a mut blob::BlobBatch,
+}
+
+impl SideBatch<'_> {
+    fn side(
+        &mut self,
+        version: &VersionRef,
+        limits: &ReadLimits,
+        lookup: Lookup,
+    ) -> Result<SideContent, ContentError> {
         let (mode, state) = match version {
             VersionRef::Empty { .. } => (FileMode::Regular, ContentState::Absent),
-            VersionRef::Worktree { path } => repository.read_worktree(path, limits)?,
+            VersionRef::Worktree { path } => self.repo.read_worktree(path, limits)?,
             VersionRef::Commit { commit, path } => {
-                match self.commit_entry(repository, *commit, path)? {
+                match self.commit_entry(*commit, path, lookup)? {
                     None => (FileMode::Regular, ContentState::Absent),
-                    Some((mode, oid)) => self.git_entry(mode, oid, limits)?,
+                    Some((mode, oid)) => git_entry_state(&mut *self.blobs, mode, oid, limits)?,
                 }
             }
-            VersionRef::Index { stage, path } => {
-                match self.index_entry(repository, *stage, path)? {
-                    None => (FileMode::Regular, ContentState::Absent),
-                    Some((mode, oid)) => self.git_entry(mode, oid, limits)?,
-                }
-            }
+            VersionRef::Index { stage, path } => match self.index_entry(*stage, path, lookup)? {
+                None => (FileMode::Regular, ContentState::Absent),
+                Some((mode, oid)) => git_entry_state(&mut *self.blobs, mode, oid, limits)?,
+            },
         };
         Ok(SideContent {
             version: version.clone(),
@@ -371,111 +414,165 @@ impl BatchSides {
 
     fn commit_entry(
         &mut self,
-        repository: &Repository,
         commit: Oid,
         path: &RepoPath,
+        lookup: Lookup,
     ) -> Result<Option<(FileMode, Oid)>, ContentError> {
-        let entries = match self.commits.entry(commit) {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                let listed = tree::ls_tree(&repository.runner(), commit)?;
-                entry.insert(
-                    listed
-                        .into_iter()
-                        .map(|entry| (entry.path, (entry.mode, entry.oid)))
-                        .collect(),
-                )
-            }
-        };
-        Ok(entries.get(path).copied())
+        // A single read lists only its one path unless an earlier call in this
+        // session already cached the commit.
+        if lookup == Lookup::Path && !self.commits.contains_key(&commit) {
+            return Ok(tree::ls_tree_path(&self.repo.runner(), commit, path)?
+                .map(|entry| (entry.mode, entry.oid)));
+        }
+        commit_tree_entry(self.commits, self.repo, commit, path)
     }
 
     fn index_entry(
         &mut self,
-        repository: &Repository,
         stage: IndexStage,
         path: &RepoPath,
+        lookup: Lookup,
     ) -> Result<Option<(FileMode, Oid)>, ContentError> {
-        if self.index.is_none() {
-            let listed = tree::ls_index(&repository.runner())?;
-            self.index = Some(
-                listed
-                    .into_iter()
-                    .map(|entry| ((entry.path, entry.stage), (entry.mode, entry.oid)))
-                    .collect(),
-            );
+        match lookup {
+            Lookup::Path => index_entry_path(self.repo, stage, path),
+            Lookup::Listing => index_entry_from_listing(&mut self.index, self.repo, stage, path),
         }
-        Ok(self
-            .index
-            .as_ref()
-            .and_then(|entries| entries.get(&(path.clone(), stage.number())).copied()))
     }
+}
 
-    /// The `read_git_entry` counterpart reading through the batch child;
-    /// classification follows `read_blob_state` band by band.
-    fn git_entry(
-        &mut self,
-        mode: FileMode,
-        oid: Oid,
-        limits: &ReadLimits,
-    ) -> Result<(FileMode, ContentState), ContentError> {
-        if mode == FileMode::Submodule {
-            return Ok((mode, ContentState::Submodule { commit: oid }));
-        }
-        if mode == FileMode::Symlink {
-            let Some(size) = self.blobs.begin(oid)? else {
-                return Err(missing_object(oid).into());
-            };
-            let target = self.blobs.take(size as usize)?;
-            self.blobs.end()?;
-            let state = ContentState::Symlink { target };
-            super::read_state::remember_blob_digest(oid, limits, &state);
-            return Ok((mode, state));
-        }
-        let Some(size) = self.blobs.begin(oid)? else {
-            return Ok((
-                mode,
-                ContentState::Unreadable {
-                    failure: ReadFailure::ObjectMissing,
-                },
-            ));
-        };
-        let state = if size <= limits.max_text_bytes {
-            let bytes = self.blobs.take(size as usize)?;
-            self.blobs.end()?;
-            classify_bytes(bytes, size, limits)
-        } else if size <= limits.max_raw_bytes {
-            let bytes = self.blobs.take(size as usize)?;
-            self.blobs.end()?;
-            let probe_len = bytes.len().min(limits.binary_probe);
-            if bytes[..probe_len].contains(&0) {
-                let head = bytes.iter().take(limits.binary_probe).copied().collect();
-                ContentState::Binary {
-                    size,
-                    head,
-                    full: Some(bytes),
-                }
-            } else {
-                ContentState::TooLarge { size, text: true }
-            }
-        } else {
-            let probe = limits.binary_probe.min(size as usize);
-            let head = self.blobs.take(probe)?;
-            let binary = head.contains(&0);
-            self.blobs.end()?;
-            if binary {
-                ContentState::Binary {
-                    size,
-                    head,
-                    full: None,
-                }
-            } else {
-                ContentState::TooLarge { size, text: true }
-            }
-        };
-        super::read_state::remember_blob_digest(oid, limits, &state);
-        Ok((mode, state))
+/// Reads the blob of one listing entry through `blobs`, classifying it by the
+/// size bands of `limits`.
+pub(crate) fn git_entry_state(
+    blobs: &mut blob::BlobBatch,
+    mode: FileMode,
+    oid: Oid,
+    limits: &ReadLimits,
+) -> Result<(FileMode, ContentState), ContentError> {
+    if mode == FileMode::Submodule {
+        return Ok((mode, ContentState::Submodule { commit: oid }));
     }
+    if mode == FileMode::Symlink {
+        let Some(size) = blobs.begin(oid)? else {
+            return Err(missing_object(oid).into());
+        };
+        let target = blobs.take(size as usize)?;
+        blobs.end()?;
+        let state = ContentState::Symlink { target };
+        super::read_state::remember_blob_digest(oid, limits, &state);
+        return Ok((mode, state));
+    }
+    let Some(size) = blobs.begin(oid)? else {
+        return Ok((
+            mode,
+            ContentState::Unreadable {
+                failure: ReadFailure::ObjectMissing,
+            },
+        ));
+    };
+    let state = blob_state(blobs, size, limits)?;
+    super::read_state::remember_blob_digest(oid, limits, &state);
+    Ok((mode, state))
+}
+
+/// The one path of `commit`, listed as one tree per commit and session.
+pub(crate) fn commit_tree_entry(
+    commits: &mut HashMap<Oid, HashMap<RepoPath, (FileMode, Oid)>>,
+    repository: &Repository,
+    commit: Oid,
+    path: &RepoPath,
+) -> Result<Option<(FileMode, Oid)>, ContentError> {
+    // Commits are immutable, so a listed commit answers every later path.
+    if let Some(entries) = commits.get(&commit) {
+        return Ok(entries.get(path).copied());
+    }
+    let listed = tree::ls_tree(&repository.runner(), commit)?;
+    if commits.len() >= MAX_CACHED_COMMITS {
+        commits.clear();
+    }
+    let entries: HashMap<RepoPath, (FileMode, Oid)> = listed
+        .into_iter()
+        .map(|entry| (entry.path, (entry.mode, entry.oid)))
+        .collect();
+    let found = entries.get(path).copied();
+    commits.insert(commit, entries);
+    Ok(found)
+}
+
+pub(crate) type IndexListing = HashMap<(RepoPath, u8), (FileMode, Oid)>;
+
+/// The one path of the index, listed once per call.
+pub(crate) fn index_entry_from_listing(
+    index: &mut Option<IndexListing>,
+    repository: &Repository,
+    stage: IndexStage,
+    path: &RepoPath,
+) -> Result<Option<(FileMode, Oid)>, ContentError> {
+    if index.is_none() {
+        let listed = tree::ls_index(&repository.runner())?;
+        *index = Some(
+            listed
+                .into_iter()
+                .map(|entry| ((entry.path, entry.stage), (entry.mode, entry.oid)))
+                .collect(),
+        );
+    }
+    Ok(index
+        .as_ref()
+        .and_then(|entries| entries.get(&(path.clone(), stage.number())).copied()))
+}
+
+/// The one path of the index, without listing the whole index.
+fn index_entry_path(
+    repository: &Repository,
+    stage: IndexStage,
+    path: &RepoPath,
+) -> Result<Option<(FileMode, Oid)>, ContentError> {
+    Ok(
+        tree::ls_index_path(&repository.runner(), path, stage.number())?
+            .map(|entry| (entry.mode, entry.oid)),
+    )
+}
+
+/// Classifies one blob of a known size, reading no more than the size bands
+/// require.
+fn blob_state(
+    blobs: &mut blob::BlobBatch,
+    size: u64,
+    limits: &ReadLimits,
+) -> Result<ContentState, ContentError> {
+    if size <= limits.max_text_bytes {
+        let bytes = blobs.take(size as usize)?;
+        blobs.end()?;
+        return Ok(classify_bytes(bytes, size, limits));
+    }
+    // Above the text limit the probe decides text from binary, so a large text
+    // file costs `binary_probe` bytes rather than its whole size.
+    let probe = limits.binary_probe.min(size as usize);
+    let head = blobs.take(probe)?;
+    if !head.contains(&0) {
+        blobs.end()?;
+        return Ok(ContentState::TooLarge { size, text: true });
+    }
+    if size <= limits.max_raw_bytes {
+        // Binary that may be displayed whole: append the rest to the probe
+        // instead of reading the same bytes a second time.
+        let mut full = head;
+        let rest = blobs.take((size as usize) - probe)?;
+        full.extend_from_slice(&rest);
+        blobs.end()?;
+        let head = full.iter().take(limits.binary_probe).copied().collect();
+        return Ok(ContentState::Binary {
+            size,
+            head,
+            full: Some(full),
+        });
+    }
+    blobs.end()?;
+    Ok(ContentState::Binary {
+        size,
+        head,
+        full: None,
+    })
 }
 
 fn missing_object(oid: Oid) -> GitError {
@@ -483,36 +580,6 @@ fn missing_object(oid: Oid) -> GitError {
         status: 128,
         stderr: format!("git cat-file: {}: bad file", oid.to_hex()),
     }
-}
-
-fn read_blob_state(
-    runner: &crate::git::GitRunner,
-    oid: Oid,
-    size: u64,
-    limits: &ReadLimits,
-) -> Result<ContentState, ContentError> {
-    if size > limits.max_text_bytes {
-        let head = blob::read_blob_limited(runner, oid, limits.binary_probe)?;
-        if !head.contains(&0) {
-            return Ok(ContentState::TooLarge { size, text: true });
-        }
-        if size <= limits.max_raw_bytes {
-            let full = blob::read_blob(runner, oid)?;
-            let head = full.iter().take(limits.binary_probe).copied().collect();
-            return Ok(ContentState::Binary {
-                size,
-                head,
-                full: Some(full),
-            });
-        }
-        return Ok(ContentState::Binary {
-            size,
-            head,
-            full: None,
-        });
-    }
-    let bytes = blob::read_blob(runner, oid)?;
-    Ok(classify_bytes(bytes, size, limits))
 }
 
 fn classify_bytes(bytes: Vec<u8>, size: u64, limits: &ReadLimits) -> ContentState {
@@ -529,12 +596,11 @@ fn classify_bytes(bytes: Vec<u8>, size: u64, limits: &ReadLimits) -> ContentStat
     ContentState::Text { bytes }
 }
 
-fn read_file_state(path: &Path, limits: &ReadLimits) -> Result<ContentState, ContentError> {
-    let metadata = match fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) => return Ok(worktree_failure(&error)),
-    };
-    let size = metadata.len();
+fn read_file_state(
+    path: &Path,
+    size: u64,
+    limits: &ReadLimits,
+) -> Result<ContentState, ContentError> {
     let mut file = match fs::File::open(path) {
         Ok(file) => file,
         Err(error) => return Ok(worktree_failure(&error)),
@@ -565,18 +631,17 @@ fn read_file_state(path: &Path, limits: &ReadLimits) -> Result<ContentState, Con
             full: None,
         });
     }
-    if let Err(error) = file.seek(SeekFrom::Start(0)) {
+    // The probe already holds the beginning of the file; append the rest in
+    // the same pass instead of seeking back to the start.
+    let mut full = head;
+    if let Err(error) = file.read_to_end(&mut full) {
         return Ok(worktree_failure(&error));
     }
-    let mut bytes = Vec::with_capacity(size as usize);
-    if let Err(error) = file.read_to_end(&mut bytes) {
-        return Ok(worktree_failure(&error));
-    }
-    let head = bytes.iter().take(limits.binary_probe).copied().collect();
+    let head = full.iter().take(limits.binary_probe).copied().collect();
     Ok(ContentState::Binary {
         size,
         head,
-        full: Some(bytes),
+        full: Some(full),
     })
 }
 
@@ -600,6 +665,12 @@ fn worktree_mode(metadata: &fs::Metadata) -> FileMode {
     }
     let _ = metadata;
     FileMode::Regular
+}
+
+/// Whether a directory records its own Git directory, as a submodule checkout
+/// does with a `.git` file or directory.
+fn is_submodule(directory: &Path) -> bool {
+    fs::symlink_metadata(directory.join(".git")).is_ok()
 }
 
 fn submodule_head(directory: &Path) -> Option<Oid> {
