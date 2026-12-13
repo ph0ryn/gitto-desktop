@@ -3590,12 +3590,13 @@ fn the_diff_strip_paints_in_the_normal_row_colour() {
 }
 
 #[test]
-fn a_single_file_diff_keeps_its_gutter_column_below_the_last_row() {
-    // A single selected file is one continuous run of lines, like the file
-    // view: its annotation gutter column is a fixed element behind the
-    // rows, running the panel's full height (through the bottom strip)
-    // even though the rows end above the viewport bottom. The whole-
-    // comparison overview is exempt: no fixed column there.
+fn a_single_file_diff_has_no_fixed_gutter_column_and_starts_at_the_root() {
+    // The fixed gutter column is the file view's: a single continuous run
+    // of lines keeps that background strip below the last line, with the
+    // wrapped and unwrapped line-number lane built into it. A diff needs no
+    // such strip — its line numbers come from the kit's row gutters only —
+    // so a single file carries no fixed column and the rows start at the
+    // diff root's left edge, as they do in the whole-comparison overview.
     for wrap in [false, true] {
         let (mut state, _id, _dir) = loaded_state(false, true);
         state.settings.wrap = wrap;
@@ -3613,37 +3614,26 @@ fn a_single_file_diff_keeps_its_gutter_column_below_the_last_row() {
             rt.frame(1.0 / 60.0);
         }
         let label = format!("wrap={wrap}");
-        let p = palette(&rt.state.settings, false, false);
         let (root, _) = rt
             .presented("diff-view")
             .unwrap_or_else(|| panic!("{label}: the diff root draws"));
-        let (column, _) = rt
-            .presented("diff-gutter-column")
-            .unwrap_or_else(|| panic!("{label}: the single-file gutter column draws"));
-        let gutter = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.path.contains("diff-view") && e.path.ends_with("/gutter"))
-            .map(|e| e.rect)
-            .unwrap_or_else(|| panic!("{label}: a diff row gutter draws"));
         assert!(
-            (column[0] - root[0]).abs() < 1.0
-                && ((gutter[0] + gutter[2]) - (column[0] + column[2])).abs() < 1.0,
-            "{label}: the column sits under the row gutters, right edges aligned after the five-digit shift: column {column:?}, gutter {gutter:?}"
+            rt.presented("diff-gutter-column").is_none(),
+            "{label}: a single file's diff has no fixed gutter column"
         );
+        let elements = rt.elements();
+        let x = |suffix: &str| {
+            elements
+                .iter()
+                .find(|e| e.path.contains("diff-view") && e.path.ends_with(suffix))
+                .map(|e| e.rect[0])
+                .unwrap_or_else(|| panic!("{label}: {suffix} draws"))
+        };
         assert!(
-            (column[3] - root[3]).abs() < 1.0,
-            "{label}: the column runs the diff's full height: column {column:?}, root {root:?}"
-        );
-        let column_fill = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.path.ends_with("/diff-gutter-column"))
-            .map(|e| e.fill)
-            .unwrap_or_else(|| panic!("{label}: the gutter column element draws"));
-        assert_eq!(
-            column_fill, p.header,
-            "{label}: the column carries the header tint over the pane"
+            (x("/scroll") - root[0]).abs() < 1.0 && (x("/rows") - root[0]).abs() < 1.0,
+            "{label}: the rows start at the diff root's left edge: scroll x {}, rows x {}, root {root:?}",
+            x("/scroll"),
+            x("/rows"),
         );
     }
     // The overview (no single file selected) keeps no fixed column.
@@ -3727,14 +3717,14 @@ fn the_file_gutter_is_five_digits_wide_and_grows_at_six() {
 }
 
 #[test]
-fn a_single_file_diff_gutter_is_five_digits_wide_and_grows_at_six() {
-    // A single file's diff gutter is shifted to the five-digit measure
-    // whatever the file: the fixed column takes that width, the diff root
-    // is padded left by the same extra, and the kit gutter's right edge
-    // lands on the column's right edge. At six digits the kit gutter is
-    // already wider than five, so no shift is needed and the column simply
-    // follows it. The column width is the same for a three-line and a
-    // 28-line file, and wider once numbers reach six digits.
+fn a_single_file_diff_gutter_is_the_kit_natural_width_and_rows_start_at_the_root() {
+    // A single file's diff keeps the kit's natural gutter measure for that
+    // file: no five-digit widening and no left padding on the root, so the
+    // rows start at the diff root's left edge with the code right after the
+    // row gutters, as in the overview. (The file view's five-digit minimum
+    // stays there; the diff has no fixed column to carry it.) The rows'
+    // left edge is fixed against the diff root, not compared with the
+    // overview's position.
     let measure = |committed: &str, working: &str| {
         let (state, _id, _dir) = loaded_state_with_texts(false, true, committed, working);
         let mut rt = Runtime::new(
@@ -3750,49 +3740,65 @@ fn a_single_file_diff_gutter_is_five_digits_wide_and_grows_at_six() {
         for _ in 0..10 {
             rt.frame(1.0 / 60.0);
         }
-        let (column, _) = rt
-            .presented("diff-gutter-column")
-            .expect("the single-file gutter column draws");
-        let gutter = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.path.contains("diff-view") && e.path.ends_with("/gutter"))
-            .map(|e| e.rect)
-            .expect("a diff row gutter draws");
-        (column, gutter)
+        let (root, _) = rt
+            .presented("diff-view")
+            .expect("the single-file diff root draws");
+        assert!(
+            rt.presented("diff-gutter-column").is_none(),
+            "the single-file diff has no fixed gutter column"
+        );
+        let elements = rt.elements();
+        let rect = |suffix: &str| {
+            elements
+                .iter()
+                .find(|e| e.path.contains("diff-view") && e.path.ends_with(suffix))
+                .map(|e| e.rect)
+                .unwrap_or_else(|| panic!("{suffix} draws"))
+        };
+        (
+            root,
+            rect("/scroll"),
+            rect("/rows"),
+            rect("/gutter"),
+            rect("/code"),
+        )
     };
     let three = measure("one\ntwo\n", "one\ntwo\nthree\n");
     let committed28: String = (1..=28).map(|line| format!("line {line}\n")).collect();
     let working28 = committed28.replacen("line 28\n", "line 28 changed\n", 1);
     let short = measure(&committed28, &working28);
-    for (label, (column, gutter)) in [("three lines", three), ("28 lines", short)] {
+    for (label, measured) in [("three lines", &three), ("28 lines", &short)] {
+        let (root, scroll, rows, gutter, code) = *measured;
+        // Short files share the same three-digit gutter, whichever one is
+        // selected: the gutter follows the file's own line numbers.
         assert!(
-            (column[2] - short.0[2]).abs() < 1.0,
-            "{label}: the column is the same five-digit width for every short file: {column:?} vs {short:?}"
+            (gutter[2] - three.3[2]).abs() < 1.0,
+            "{label}: short files share the same natural gutter width: gutter {gutter:?} vs {three:?}"
         );
         assert!(
-            column[2] > gutter[2] + 1.0,
-            "{label}: the short file's column is wider than the kit's natural gutter (the shift): column {column:?}, gutter {gutter:?}"
+            (scroll[0] - root[0]).abs() < 1.0 && (rows[0] - root[0]).abs() < 1.0,
+            "{label}: the rows start at the diff root's left edge: scroll {scroll:?}, rows {rows:?}, root {root:?}"
         );
         assert!(
-            ((gutter[0] + gutter[2]) - (column[0] + column[2])).abs() < 1.0,
-            "{label}: the kit gutter's right edge lands on the column's: column {column:?}, gutter {gutter:?}"
+            ((gutter[0] + gutter[2]) - code[0]).abs() < 1.0,
+            "{label}: the code starts at the row gutter's right edge: gutter {gutter:?}, code {code:?}"
         );
     }
     let committed_big: String = (1..=100_000).map(|line| format!("line {line}\n")).collect();
     let working_big = committed_big.replacen("line 100000\n", "line 100000 changed\n", 1);
-    let (column, gutter) = measure(&committed_big, &working_big);
+    let (root, scroll, rows, gutter, code) = measure(&committed_big, &working_big);
     assert!(
-        column[2] > short.0[2] + 1.0,
-        "six-digit numbers widen the column: column {column:?} vs short {short:?}"
+        gutter[2] > short.3[2] + 1.0,
+        "six-digit numbers widen the gutter naturally: gutter {gutter:?} vs short {:?}",
+        short.3
     );
     assert!(
-        (column[2] - gutter[2]).abs() < 1.0,
-        "at six digits no shift is needed, the column follows the kit gutter: column {column:?}, gutter {gutter:?}"
+        (scroll[0] - root[0]).abs() < 1.0 && (rows[0] - root[0]).abs() < 1.0,
+        "at six digits the rows still start at the diff root's left edge: scroll {scroll:?}, rows {rows:?}, root {root:?}"
     );
     assert!(
-        ((gutter[0] + gutter[2]) - (column[0] + column[2])).abs() < 1.0,
-        "at six digits the right edges still align: column {column:?}, gutter {gutter:?}"
+        ((gutter[0] + gutter[2]) - code[0]).abs() < 1.0,
+        "at six digits the code still starts at the gutter's right edge: gutter {gutter:?}, code {code:?}"
     );
 }
 
@@ -3800,9 +3806,8 @@ fn a_single_file_diff_gutter_is_five_digits_wide_and_grows_at_six() {
 fn the_diff_follows_the_text_size_setting() {
     // The diff draws code and line numbers in the same text style the file
     // view uses, so the font-size setting moves both: row height and the
-    // five-digit gutter's measured width grow with it, and the column's
-    // right edge still lands on the kit gutter's at either size (the lane
-    // measure and the drawn font are the same face).
+    // gutter's measured width grow with it (the lane measure and the drawn
+    // font are the same face).
     let measure = |font_size: f32| {
         let (mut state, _id, _dir) = loaded_state(false, true);
         state.settings.font_size = font_size;
@@ -3826,36 +3831,24 @@ fn the_diff_follows_the_text_size_setting() {
             .find(|e| e.path.contains("/rows/") && e.rect[3] > 1.0)
             .map(|e| e.rect[3])
             .expect("a diff row draws");
-        let (column, _) = rt
-            .presented("diff-gutter-column")
-            .expect("the single-file gutter column draws");
         let gutter = rt
             .elements()
             .into_iter()
             .find(|e| e.path.contains("diff-view") && e.path.ends_with("/gutter"))
             .map(|e| e.rect)
             .expect("a diff row gutter draws");
-        (row_h, column, gutter)
+        (row_h, gutter)
     };
-    let (row_small, column_small, gutter_small) = measure(10.0);
-    let (row_large, column_large, gutter_large) = measure(20.0);
+    let (row_small, gutter_small) = measure(10.0);
+    let (row_large, gutter_large) = measure(20.0);
     assert!(
         row_large > row_small + 5.0,
         "diff row height follows font_size: 10pt row {row_small}, 20pt row {row_large}"
     );
     assert!(
-        column_large[2] > column_small[2] + 5.0,
-        "the five-digit gutter measures in the diff font: 10pt column {column_small:?}, 20pt column {column_large:?}"
+        gutter_large[2] > gutter_small[2] + 5.0,
+        "the gutter measures in the diff font: 10pt gutter {gutter_small:?}, 20pt gutter {gutter_large:?}"
     );
-    for (label, column, gutter) in [
-        ("10pt", &column_small, &gutter_small),
-        ("20pt", &column_large, &gutter_large),
-    ] {
-        assert!(
-            ((gutter[0] + gutter[2]) - (column[0] + column[2])).abs() < 1.0,
-            "{label}: the kit gutter's right edge lands on the column's: column {column:?}, gutter {gutter:?}"
-        );
-    }
 }
 
 #[test]

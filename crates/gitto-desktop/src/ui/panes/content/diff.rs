@@ -4,7 +4,7 @@ use rune::{Color, El, Live, ScrollPos, TextStyle, col, el, row, text};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use super::{MIN_GUTTER_DIGITS, content_scroll_bar, decimal_digits};
+use super::{content_scroll_bar, decimal_digits};
 
 /// The Kit diff of the whole comparison or the selected file.
 pub(super) fn diff_panel(state: &State, p: &Palette) -> El {
@@ -57,38 +57,34 @@ pub(super) fn diff_panel(state: &State, p: &Palette) -> El {
     let style = content_scroll_bar(p);
     let strip = style.strip();
     let wrap = state.settings.wrap;
-    // The annotation gutter width in both wrap modes: the horizontal bar
-    // starts after it while unwrapped, and a single file's gutter column
-    // (below) is built to it in either mode. A single file's gutter is
-    // widened to the five-digit measure (`diff_gutter_extra`): the fixed
-    // column takes the widened width and the diff root is padded left by
-    // the same extra, so the kit gutter's right edge lands on the column's.
-    // The overview keeps the natural widths.
+    // The annotation gutter width: the horizontal bar starts after it while
+    // unwrapped. It is the kit's own natural measure for the file's line
+    // numbers (`diff_gutter_w`), in the single-file view as well as the
+    // overview. The diff has no fixed gutter column of its own — that
+    // background strip belongs to the file view, where one continuous run
+    // of lines keeps it below the last line — so the line numbers are drawn
+    // by the kit's row gutters alone and the rows start at the diff root's
+    // left edge. (The file view's five-digit minimum is not repeated here:
+    // padding the root to fake it shifted every row right and left a blank
+    // band between the pane and the line numbers.)
     let lanes = if state.active_diff().mode() == rune_kit::diff::DiffMode::Unified {
         2
     } else {
         1
     };
-    let (gutter_w, gutter_shift) = {
+    let gutter_w = {
         let diff = state.active_diff();
         let files = match diff.only() {
             Some(f) => f..f.saturating_add(1).min(diff.files().len()),
             None => 0..diff.files().len(),
         };
         let adv = diff_mono_advance(diff_style);
-        let mut shift = 0.0;
-        let w = files
+        files
             .map(|f| {
                 let digits = decimal_digits(diff.files()[f].last_line() as usize).max(3);
-                if single {
-                    shift = diff_gutter_extra_for_digits(digits, adv, lanes);
-                    diff_gutter_w(digits.max(MIN_GUTTER_DIGITS), adv, lanes)
-                } else {
-                    diff_gutter_w(digits, adv, lanes)
-                }
+                diff_gutter_w(digits, adv, lanes)
             })
-            .fold(0.0_f32, f32::max);
-        (w, shift)
+            .fold(0.0_f32, f32::max)
     };
     let bars = Rc::new(DiffBars::new(gutter_w, wrap, p));
     let on_scroll = Rc::clone(&bars);
@@ -103,11 +99,7 @@ pub(super) fn diff_panel(state: &State, p: &Palette) -> El {
     // root fill is what paints the padding. (The glass shader below turns
     // those base pixels transparent over the pane, rows and strip alike.)
     let diff = diff.fill(base);
-    let diff = if wrap {
-        diff.pl(gutter_shift)
-    } else {
-        diff.pl(gutter_shift).pb(strip)
-    };
+    let diff = if wrap { diff } else { diff.pb(strip) };
     // The horizontal bar keeps its strip in the root's bottom padding; the
     // vertical bar lives in the lane below instead. Sized as a row child
     // that takes the width the lane leaves: its built `w_full` would claim
@@ -139,30 +131,7 @@ pub(super) fn diff_panel(state: &State, p: &Palette) -> El {
         .min_h(0.0)
         .child(diff)
         .child(lane);
-    if single {
-        // A single file's diff is one continuous run of lines, like the file
-        // view: keep its annotation gutter column as a fixed element behind
-        // the rows (header tint over the pane, full panel height including
-        // the bottom strip), so the column continues below the last row
-        // instead of ending with the text. The glass shader turns the rows'
-        // base pixels transparent over it, context rows included; added and
-        // deleted row tints still paint over the column. The overview is
-        // exempt: its files are separate sections, each ending at its own
-        // last row, with no fixed column.
-        panel
-            .child(
-                el().key("diff-gutter-column")
-                    .absolute(0.0, 0.0)
-                    .w(gutter_w)
-                    .h_full()
-                    .fill(p.header)
-                    .inert()
-                    .a11y_hidden(),
-            )
-            .child(body)
-    } else {
-        panel.child(body)
-    }
+    panel.child(body)
 }
 
 /// The kit's diff gutter has no minimum-digits setter at the pinned kit
@@ -178,16 +147,6 @@ pub(super) fn diff_panel(state: &State, p: &Palette) -> El {
 /// gutter tests pin that alignment.
 fn diff_number_lane(digits: usize, adv: f32) -> f32 {
     (digits as f32 * adv + 16.0).ceil()
-}
-
-/// How much wider than the kit's natural gutter a single file's gutter is
-/// made, so every lane is at least [`MIN_GUTTER_DIGITS`] digits wide: zero
-/// once the file's own numbers reach five digits (six and beyond widen the
-/// kit gutter naturally, needing no shift).
-fn diff_gutter_extra_for_digits(natural: usize, adv: f32, lanes: usize) -> f32 {
-    let extra =
-        diff_number_lane(natural.max(MIN_GUTTER_DIGITS), adv) - diff_number_lane(natural, adv);
-    lanes as f32 * extra.max(0.0)
 }
 
 /// The kit's annotation gutter width for one file's digits, replicated
@@ -586,39 +545,16 @@ mod gutter_tests {
     use super::*;
 
     #[test]
-    fn the_diff_extra_widens_each_lane_to_five_digits_only() {
-        let adv = 7.2;
-        let lane = |digits: usize| diff_number_lane(digits, adv);
-        // Unified (two lanes): a three-digit file shifts by two lanes'
-        // worth of the two missing digits; split shifts by one lane.
-        assert_eq!(
-            diff_gutter_extra_for_digits(3, adv, 2),
-            2.0 * (lane(5) - lane(3))
-        );
-        assert_eq!(diff_gutter_extra_for_digits(3, adv, 1), lane(5) - lane(3));
-        assert!(diff_gutter_extra_for_digits(3, adv, 2) > 0.0);
-        // Five digits or more need no shift: the kit gutter already agrees
-        // with the five-digit-plus measure, at five and beyond.
-        assert_eq!(
-            diff_gutter_extra_for_digits(4, adv, 2),
-            2.0 * (lane(5) - lane(4))
-        );
-        assert_eq!(diff_gutter_extra_for_digits(5, adv, 2), 0.0);
-        assert_eq!(diff_gutter_extra_for_digits(6, adv, 2), 0.0);
-        assert_eq!(diff_gutter_extra_for_digits(9, adv, 1), 0.0);
-    }
-
-    #[test]
     fn the_diff_digit_advance_follows_the_font_size() {
         // The lane measure uses the same style the diff draws with, so a
-        // larger text size widens every lane (and the five-digit gutter
-        // with it) instead of leaving the measure at the old size.
+        // larger text size widens every lane (and the single-file gutter
+        // column with it) instead of leaving the measure at the old size.
         let small = TextStyle::new(10.0, 400.0).mono().lh(15.0);
         let large = TextStyle::new(20.0, 400.0).mono().lh(30.0);
         assert!(diff_mono_advance(large) > diff_mono_advance(small));
         assert!(
-            diff_number_lane(MIN_GUTTER_DIGITS, diff_mono_advance(large))
-                > diff_number_lane(MIN_GUTTER_DIGITS, diff_mono_advance(small))
+            diff_number_lane(5, diff_mono_advance(large))
+                > diff_number_lane(5, diff_mono_advance(small))
         );
     }
 }
