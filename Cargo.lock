@@ -1044,7 +1044,7 @@ version = "0.1.0"
 dependencies = [
  "gitto-core",
  "rune",
- "rune-kit",
+ "rune-kit-core",
  "serde",
  "serde_json",
  "tempfile",
@@ -2963,14 +2963,6 @@ dependencies = [
 name = "rune-justify"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=437b79a61541252eba0c385d81a1296aef71d86d#437b79a61541252eba0c385d81a1296aef71d86d"
-
-[[package]]
-name = "rune-kit"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=437b79a61541252eba0c385d81a1296aef71d86d#437b79a61541252eba0c385d81a1296aef71d86d"
-dependencies = [
- "rune-kit-core",
-]
 
 [[package]]
 name = "rune-kit-core"
