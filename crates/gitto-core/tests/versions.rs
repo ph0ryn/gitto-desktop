@@ -135,7 +135,6 @@ fn merge_commit_compares_against_first_parent() {
     assert_eq!(comparison.new, ResolvedEnd::Commit(merge_commit));
     assert_ne!(comparison.old, ResolvedEnd::Commit(feature_commit));
 
-    // The comparison matches `git diff-tree -r --raw first-parent merge`.
     let changes = repository
         .changes(&comparison, &Default::default())
         .unwrap();
@@ -242,7 +241,6 @@ fn conflicted_file_exposes_all_versions() {
     assert!(conflicts.theirs.is_some());
     assert!(conflicts.worktree.is_some());
 
-    // The default pair is ours against the working file.
     let limits = ReadLimits::default();
     let base = repository
         .read_side(conflicts.base.as_ref().unwrap(), &limits)
@@ -276,7 +274,6 @@ fn conflicted_file_exposes_all_versions() {
         "the working file still holds conflict markers"
     );
 
-    // Path-only resolution reports the same conflict set.
     let path = gitto_core::RepoPath::parse(b"f.txt").unwrap();
     let by_path = repository.path_versions(&comparison, &path).unwrap();
     assert_eq!(by_path.conflicts, Some(conflicts));

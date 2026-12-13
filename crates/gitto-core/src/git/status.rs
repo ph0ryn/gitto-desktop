@@ -1,12 +1,9 @@
-//! Parsing of `git status --porcelain=v2 -z -uall`.
-
 use crate::browse::content::FileMode;
 use crate::path::RepoPath;
 
 use super::repo::Oid;
 use super::{GitError, GitRunner, nul_records};
 
-/// Which family of status record this entry came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StatusKind {
     /// `1` records: a tracked path with staged and/or unstaged changes.
@@ -22,7 +19,6 @@ pub(crate) enum StatusKind {
     Ignored,
 }
 
-/// Conflict stages reported by `u` records and by `ls-files -s`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ConflictStages {
     pub base: Option<(FileMode, Oid)>,
@@ -31,7 +27,6 @@ pub(crate) struct ConflictStages {
     pub worktree_mode: Option<FileMode>,
 }
 
-/// One record of `status --porcelain=v2 -z`.
 #[derive(Clone, Debug)]
 pub(crate) struct StatusEntry {
     pub kind: StatusKind,
@@ -47,7 +42,6 @@ pub(crate) struct StatusEntry {
     pub stages: Option<ConflictStages>,
 }
 
-/// Reads the full working status in one Git invocation.
 pub(crate) fn read_status(runner: &GitRunner) -> Result<Vec<StatusEntry>, GitError> {
     let stdout = runner.run_ok(&["status", "--porcelain=v2", "-z", "-uall"])?;
     parse_status(&stdout)

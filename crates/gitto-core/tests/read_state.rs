@@ -29,7 +29,6 @@ fn resaving_identical_bytes_keeps_the_stamp() {
     let comparison = repository.open_working_tree().unwrap();
     let before = stamp_for(&repository, &comparison, "f.txt");
 
-    // Save the same bytes again: mtime may change, content does not.
     repo.write("f.txt", "one\ntwo\n");
     let after = stamp_for(&repository, &comparison, "f.txt");
     assert_eq!(before, after);
@@ -99,7 +98,6 @@ fn staged_bytes_and_working_bytes_share_a_digest() {
     );
     assert_eq!(stamp.old, stamp.new);
 
-    // After another edit the working side differs, the index side does not.
     repo.write("f.txt", "one\ntwo\nthree\n");
     let edited = repository
         .read_stamp(&versions.pair, &ReadLimits::default())
@@ -150,7 +148,6 @@ fn batched_stamps_match_single_stamps_and_track_worktree_edits() {
         .map(|stamp| stamp.unwrap())
         .collect();
     assert_eq!(batched, singles, "batched stamps equal per-pair stamps");
-    // A second pass runs with every blob digest already cached.
     let again: Vec<_> = repository
         .read_stamps(&pairs, &limits)
         .into_iter()

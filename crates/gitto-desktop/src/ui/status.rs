@@ -1,5 +1,3 @@
-//! The bottom status bar.
-
 use rune::{Color, El, GridTrack, Icon, col, icon, row, text};
 use rune_kit::glyphs as g;
 
@@ -8,8 +6,6 @@ use crate::settings::Pane;
 
 use super::theme::{Palette, small};
 
-/// Panel-layout glyphs for the footer pane toggles (left panel, right panel
-/// with change rows). Commits reuses the kit clock (history).
 static PANEL_LEFT: Icon = Icon {
     name: "gitto-panel-left",
     view: 16.0,
@@ -21,8 +17,6 @@ static PANEL_RIGHT: Icon = Icon {
     body: r#"<path d="M2.5 3.5h11v9h-11z" stroke="currentColor" stroke-linejoin="round"/><path d="M10 3.5v9" stroke="currentColor"/><path d="M4 6.2h3M4 8h3M4 9.8h2" stroke="currentColor" stroke-linecap="round"/>"#,
 };
 
-/// A footer pane toggle (Zed-style): highlighted while its pane is open,
-/// muted while folded.
 fn pane_button(p: &Palette, pane: Pane, title: &str, shown: bool, glyph: &'static Icon) -> El {
     let key = format!("status-toggle-{}", title.to_lowercase());
     let label = format!("Toggle {title} pane");
@@ -48,8 +42,6 @@ fn pane_button(p: &Palette, pane: Pane, title: &str, shown: bool, glyph: &'stati
 pub(super) fn status_bar(state: &State, p: &Palette) -> El {
     let shown = state.layout.shown();
     let has_tab = state.tabs.active_tab().is_some();
-    // The left cell: the Files toggle and the worktree path, which grows
-    // and truncates into whatever the cell is given.
     let mut left = row().gap(10.0).center_y().min_w(0.0);
     if has_tab {
         left = left.child(pane_button(
@@ -75,10 +67,6 @@ pub(super) fn status_bar(state: &State, p: &Palette) -> El {
             .shrink()
             .grow(1.),
     );
-    // The right cell: the file size and UTF-8 marks with the Changes and
-    // Commits toggles at the far end. The diff layout and wrap switches
-    // float in the Content pane while a diff is showing
-    // (`ui/panes/content.rs`); the bar keeps only the size.
     let mut right = row().gap(10.0).center_y().justify_end().min_w(0.0);
     if has_tab {
         if let Some(size) = state.active_file_size() {
@@ -106,12 +94,6 @@ pub(super) fn status_bar(state: &State, p: &Palette) -> El {
                 &g::CLOCK,
             ));
     }
-    // Three columns, `1fr auto 1fr`: the flexible sides share the leftover
-    // width equally (minimum 0 so the left cell can shrink into truncation),
-    // so the auto centre column — the version label — sits at the footer's
-    // centre however wide either side's contents are. A plain centred flex
-    // child would drift with the asymmetric sides. The symmetric padding
-    // keeps the content box's centre on the footer's.
     row()
         .key("statusbar")
         .w_full()
@@ -134,11 +116,6 @@ pub(super) fn status_bar(state: &State, p: &Palette) -> El {
         .child(right)
 }
 
-/// The toasts floating above the footer's right end, newest nearest the
-/// bottom edge. Event toasts dismiss themselves on their own timer (the
-/// × is only an early exit); the Searching… indicator is state-bound: it
-/// is present exactly while the selected tab's search is pending and
-/// leaves the moment its outcome lands, never on a timer.
 pub(super) fn toast_stack(state: &State, p: &Palette) -> Option<El> {
     if state.toasts.is_empty() && !state.searching() {
         return None;
@@ -148,8 +125,6 @@ pub(super) fn toast_stack(state: &State, p: &Palette) -> Option<El> {
         .pin(None, None, Some(12.0), Some(STATUS + 12.0))
         .gap(8.0)
         .items_end()
-        // No presence fade: it would dilute each card's backdrop blur with
-        // the sharp background behind it (see `overlays::scrim`).
         .transition(rune::Transition::none())
         // A dismissed or expired toast leaves at once; the default exit
         // spring would keep it presented well past its deadline.
@@ -202,7 +177,6 @@ pub(super) fn toast_stack(state: &State, p: &Palette) -> Option<El> {
     Some(stack)
 }
 
-/// One toast's card, after the floating diff tools (`ui/panes/content.rs`).
 fn toast_shell(key: &str, p: &Palette) -> El {
     row()
         .key(key.to_owned())
@@ -218,22 +192,12 @@ fn toast_shell(key: &str, p: &Palette) -> El {
         .shadow(6.0, 12.0, Color::BLACK.alpha(0.25))
 }
 
-// ----- overlays ----------------------------------------------------------------
-
 const STATUS: f32 = 36.0;
 
-/// The version label centred in the footer. The version is the one Cargo
-/// stamps at build time: this crate inherits the workspace version
-/// (`version.workspace = true`), so the label tracks the root
-/// `Cargo.toml` version with no second string to keep in sync.
 pub(super) fn version_label() -> String {
     format!("gitto-desktop v{}", env!("CARGO_PKG_VERSION"))
 }
 
-/// Human-readable byte size for the footer: plain bytes below 1 KiB, then
-/// one-decimal binary units (`12.3 KiB`, `1.5 MiB`). No formatter existed in
-/// the codebase before this (only the integer-MiB limit message in
-/// `app.rs`), so this is the addition.
 pub(super) fn format_file_size(bytes: u64) -> String {
     const KIB: u64 = 1024;
     const MIB: u64 = 1024 * KIB;

@@ -1,9 +1,3 @@
-//! Browsing: comparisons, change lists, trees, contents, diffs, read state,
-//! history and search.
-//!
-//! Everything here is independent of Rune and window state; callers own the
-//! threads and the generation checks.
-
 pub mod changes;
 pub mod compare;
 pub mod content;

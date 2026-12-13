@@ -31,7 +31,6 @@ fn palettes_follow_the_theme_and_transparency_choice() {
                 assert!(fill.a > 0.0);
                 assert_eq!(fill.a == 1.0, reduced, "{fill:?}, dark={dark}");
             }
-            // The space between surfaces shows the continuous window tint.
             assert_eq!(p.divider, Color::TRANSPARENT);
         }
     }
@@ -69,9 +68,6 @@ fn file_tree_dots_reuse_the_palette_tokens_for_each_kind() {
     use ChangeStatus as S;
     for system_dark in [false, true] {
         let p = palette(&Settings::default(), system_dark, false);
-        // Added/untracked reuse the "+N" addition colour, deleted the "−N"
-        // deletion colour, renamed/copied the muted diff-status colour, and
-        // modified keeps the accent the dot had for every kind before.
         assert_eq!(status_dot_color(S::Added, &p), p.addition);
         assert_eq!(status_dot_color(S::Untracked, &p), p.addition);
         assert_eq!(status_dot_color(S::Deleted, &p), p.deletion);
@@ -119,8 +115,6 @@ fn overlay_surfaces_share_one_uniform_alpha_mapping() {
                 ..Settings::default()
             };
             let p = palette(&settings, dark, false);
-            // Modal/toast/diff-tools (`menu`) and context menus share the
-            // same mapping, in both themes.
             assert_eq!(p.menu.a, p.context_menu.a, "preset={preset:?}, dark={dark}");
             if preset == Off {
                 assert_eq!(p.menu.a, 1., "Off stays fully opaque");
@@ -139,7 +133,6 @@ fn overlay_surfaces_share_one_uniform_alpha_mapping() {
                 );
             }
             previous = Some(p.menu.a);
-            // Reduced transparency keeps the saved choice but goes opaque.
             let reduced = palette(&settings, dark, true);
             assert_eq!(reduced.menu.a, 1.);
             assert_eq!(reduced.context_menu.a, 1.);
@@ -159,7 +152,6 @@ fn light_ultra_glass_is_more_transparent_than_overlays() {
     assert!(light.code.a < 0.46 && light.side.a > 0.);
     assert!((dark.code.a - 0.43).abs() < 0.001);
     for p in [light, dark] {
-        // Just above the code glass, never a far denser slab.
         assert!(p.context_menu.a > p.code.a && p.context_menu.a <= p.code.a + 0.03);
         assert_eq!(p.context_menu.a, p.menu.a);
         assert_eq!(palette(&settings, p.dark, true).context_menu.a, 1.);
@@ -168,8 +160,6 @@ fn light_ultra_glass_is_more_transparent_than_overlays() {
 
 #[test]
 fn dark_overlay_fill_stays_clear_of_the_glass_it_sits_on() {
-    // Colour fields are linear-light, so luminance and straight-alpha
-    // compositing below are plain weighted sums.
     fn luminance(rgb: [f32; 3]) -> f32 {
         0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
     }
@@ -189,10 +179,6 @@ fn dark_overlay_fill_stays_clear_of_the_glass_it_sits_on() {
         ..Settings::default()
     };
 
-    // Off pins the exact fills: the Dark overlay fill is the brighter
-    // 0x2A3F5F (not the glass areas' own dark fills), shared verbatim
-    // by modal panels, toasts, diff tools and context menus; the Light
-    // fill is untouched.
     let dark_off = palette(&at(Transparency::Off), true, false);
     assert_eq!(dark_off.menu, Color::srgb(0x2A3F5F));
     assert_eq!(dark_off.context_menu, Color::srgb(0x2A3F5F));
@@ -203,7 +189,6 @@ fn dark_overlay_fill_stays_clear_of_the_glass_it_sits_on() {
         luminance(rgb(dark_off.menu)) > 2.5 * luminance(rgb(dark_off.side)),
         "Dark overlay fill must stay well clear of the side glass fill"
     );
-    // Ink stays readable on the brighter fill at Off.
     let on_menu =
         |ink: Color| (luminance(rgb(ink)) + 0.05) / (luminance(rgb(dark_off.menu)) + 0.05);
     assert!(on_menu(dark_off.text) >= 9.0, "text contrast on Dark menu");
@@ -212,15 +197,11 @@ fn dark_overlay_fill_stays_clear_of_the_glass_it_sits_on() {
         "muted contrast on Dark menu"
     );
 
-    // Dark Ultra over a mid-grey material: the panel composited over
-    // the scrimmed code glass is far brighter than the former
-    // 0x16243A fill and no longer falls far below its surround.
     let dark_ultra = palette(&at(Transparency::Ultra), true, false);
     assert_eq!(rgb(dark_ultra.menu), rgb(dark_ultra.context_menu));
     let material = rgb(Color::srgb(0x808080));
     let scrimmed = over(Color::BLACK.alpha(0.25), over(dark_ultra.code, material));
     let panel = over(dark_ultra.menu, scrimmed);
-    // The pre-fix Ultra panel: former fill at the former 0.67 alpha.
     let former = over(Color::srgb(0x16243A).alpha(0.67), scrimmed);
     assert!(
         luminance(panel) > 1.4 * luminance(former),

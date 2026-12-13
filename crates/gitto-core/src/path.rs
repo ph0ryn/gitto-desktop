@@ -1,14 +1,7 @@
-//! Repository-relative paths.
-//!
-//! Git reports paths as raw bytes (`-z` output), and the work tree may contain
-//! names that are not valid UTF-8. A [`RepoPath`] keeps those bytes and only
-//! permits values that stay inside the work tree root.
-
 use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
 
-/// Reason a byte string is not a valid repository-relative path.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PathError {
     #[error("path is empty")]
@@ -29,7 +22,6 @@ pub enum PathError {
 pub struct RepoPath(Vec<u8>);
 
 impl RepoPath {
-    /// Validates raw bytes coming from Git (`-z` output) or from the tree.
     pub fn parse(raw: &[u8]) -> Result<Self, PathError> {
         if raw.is_empty() {
             return Err(PathError::Empty);
@@ -70,7 +62,6 @@ impl RepoPath {
         }
     }
 
-    /// Owned OS string carrying the same bytes, for use as a Git argument.
     pub fn to_os_string(&self) -> OsString {
         #[cfg(unix)]
         {
@@ -84,16 +75,11 @@ impl RepoPath {
         }
     }
 
-    /// Parent directory path, or `None` for a path at the root.
-    ///
-    /// The prefix before the last `/` satisfies the same invariants as the
-    /// full path, so it is returned without re-validating.
     pub fn parent(&self) -> Option<RepoPath> {
         let slash = self.0.iter().rposition(|byte| *byte == b'/')?;
         Some(RepoPath(self.0[..slash].to_vec()))
     }
 
-    /// Last path component.
     pub fn name(&self) -> &[u8] {
         match self.0.iter().rposition(|byte| *byte == b'/') {
             Some(slash) => &self.0[slash + 1..],
@@ -101,12 +87,10 @@ impl RepoPath {
         }
     }
 
-    /// Name for display.
     pub fn name_display(&self) -> String {
         String::from_utf8_lossy(self.name()).into_owned()
     }
 
-    /// Depth of the path: `a` is 1, `a/b` is 2.
     pub fn depth(&self) -> usize {
         self.0.iter().filter(|byte| **byte == b'/').count() + 1
     }

@@ -1,21 +1,14 @@
-//! Parsing of `diff --raw` and `diff --numstat` output.
-
 use crate::browse::content::FileMode;
 use crate::path::RepoPath;
 
 use super::repo::Oid;
 use super::{GitError, GitRunner, nul_records};
 
-/// Which two states are being compared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DiffRange {
-    /// `staged` selects HEAD..index; otherwise index..working tree.
     Worktree { staged: bool },
-    /// `old` is `None` for the root commit (compare against the empty tree).
     Commits { old: Option<Oid>, new: Oid },
-    /// A commit against the index (`git diff --cached <commit>`).
     CommitToIndex { commit: Oid },
-    /// A commit against the working tree (`git diff <commit>`).
     CommitToWorktree { commit: Oid },
 }
 
@@ -34,7 +27,6 @@ impl NumStatEntry {
     }
 }
 
-/// One `--raw` entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RawEntry {
     pub old_mode: Option<FileMode>,
@@ -70,7 +62,6 @@ pub(crate) fn raw_and_numstat(
     parse_raw_and_numstat(&stdout, root_header)
 }
 
-/// Arguments for one diff, plus the root commit whose header Git prepends.
 fn diff_args(range: DiffRange, formats: &[&str]) -> (Vec<String>, Option<Oid>) {
     let (command, cached, revisions, root_header) = match range {
         DiffRange::Worktree { staged } => ("diff", staged, Vec::new(), None),
@@ -113,7 +104,6 @@ pub(crate) fn parse_numstat(
     Ok(entries)
 }
 
-/// Parses `--raw` records followed by `--numstat` records.
 pub(crate) fn parse_raw_and_numstat(
     stdout: &[u8],
     root_header: Option<Oid>,
@@ -147,7 +137,6 @@ fn skip_root_header(records: &[&[u8]], root_header: Option<Oid>) -> usize {
     }
 }
 
-/// Parses one `--numstat` record and advances `index` past its NUL records.
 fn parse_numstat_record(records: &[&[u8]], index: &mut usize) -> Result<NumStatEntry, GitError> {
     let record = records[*index];
     let first_tab = record
@@ -194,7 +183,6 @@ fn parse_numstat_record(records: &[&[u8]], index: &mut usize) -> Result<NumStatE
     })
 }
 
-/// Parses one `--raw` record and advances `index` past its NUL records.
 fn parse_raw_record(records: &[&[u8]], index: &mut usize) -> Result<RawEntry, GitError> {
     let record = records[*index];
     let meta = record
@@ -265,7 +253,6 @@ fn parse_raw_record(records: &[&[u8]], index: &mut usize) -> Result<RawEntry, Gi
     })
 }
 
-/// Reverses the direction of `--numstat` entries.
 pub(crate) fn reverse_numstat(entries: Vec<NumStatEntry>) -> Vec<NumStatEntry> {
     entries
         .into_iter()
@@ -286,7 +273,6 @@ pub(crate) fn reverse_numstat(entries: Vec<NumStatEntry>) -> Vec<NumStatEntry> {
         .collect()
 }
 
-/// Reverses the direction of `--raw` entries.
 pub(crate) fn reverse_raw(entries: Vec<RawEntry>) -> Vec<RawEntry> {
     entries
         .into_iter()
@@ -440,8 +426,6 @@ mod tests {
 
     #[test]
     fn combined_output_without_numstat_keeps_every_raw_record() {
-        // A path may itself start with `:`; only record boundaries decide
-        // where the raw section ends.
         let raw = b":100644 100644 0000000000000000000000000000000000000000 2222222222222222222222222222222222222222 A\0:odd.txt\0";
         let (entries, stats) = parse_raw_and_numstat(raw, None).unwrap();
         assert_eq!(entries.len(), 1);

@@ -1,30 +1,11 @@
-//! Derivation of the local IPC endpoint.
-//!
-//! macOS and Linux use a Unix domain socket under `<base>/gitto/ipc.sock`,
-//! where `<base>` is:
-//!
-//! - macOS: `$TMPDIR` (the per-user temporary directory).
-//! - Linux: `$XDG_RUNTIME_DIR`, else `$TMPDIR`, else `/tmp`.
-//!
-//! The GUI creates the `gitto` directory and binds the socket; the launcher
-//! only derives the same path and connects. A path that does not fit the
-//! platform's `sun_path` is an error; the launcher does not silently move the
-//! endpoint somewhere else.
-//!
-//! Windows uses the named pipe `\\.\pipe\gitto-ipc`. Only the client side is
-//! implemented here; the launcher never creates the pipe.
-
 use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
 
-/// Directory below the platform base directory.
 pub const SOCKET_DIR: &str = "gitto";
 
-/// Socket file name below [`SOCKET_DIR`].
 pub const SOCKET_FILE: &str = "ipc.sock";
 
-/// Named pipe the Windows client connects to.
 #[cfg(windows)]
 pub const PIPE_NAME: &str = r"\\.\pipe\gitto-ipc";
 
@@ -36,13 +17,10 @@ pub const SUN_PATH_CAPACITY: usize = 104;
 #[cfg(all(unix, not(target_os = "macos")))]
 pub const SUN_PATH_CAPACITY: usize = 108;
 
-/// Where the launcher looks for the running GUI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Endpoint {
-    /// Unix domain socket path (macOS and Linux).
     #[cfg(unix)]
     Socket(PathBuf),
-    /// Named pipe name (Windows).
     #[cfg(windows)]
     Pipe(String),
 }
@@ -58,22 +36,16 @@ impl fmt::Display for Endpoint {
     }
 }
 
-/// Derives the endpoint for the current process.
 #[cfg(unix)]
 pub fn endpoint() -> Result<Endpoint, EndpointError> {
     unix_socket_path(|name| std::env::var_os(name)).map(Endpoint::Socket)
 }
 
-/// Derives the endpoint for the current process.
 #[cfg(windows)]
 pub fn endpoint() -> Result<Endpoint, EndpointError> {
     Ok(Endpoint::Pipe(PIPE_NAME.to_owned()))
 }
 
-/// Derives the socket path from an environment lookup.
-///
-/// The lookup is a parameter so the derivation can be tested without touching
-/// the process environment.
 #[cfg(unix)]
 pub fn unix_socket_path(env: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, EndpointError> {
     let base = socket_base(&env)?;
@@ -104,14 +76,10 @@ fn finish(base: PathBuf) -> Result<PathBuf, EndpointError> {
     Ok(path)
 }
 
-/// Failures while deriving the endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EndpointError {
-    /// A required environment variable is not set.
     MissingEnv(&'static str),
-    /// The base directory is relative, so both sides could disagree on it.
     NotAbsolute(PathBuf),
-    /// The resulting socket path does not fit `sun_path`.
     TooLong(PathBuf),
 }
 

@@ -1,5 +1,3 @@
-//! File tree with change marks propagated to parent directories.
-
 use super::changes::{ChangeList, FileChange};
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,7 +14,6 @@ use crate::path::RepoPath;
 
 use super::compare::Comparison;
 
-/// Kind of node in the tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeKind {
     Directory,
@@ -25,7 +22,6 @@ pub enum NodeKind {
     Submodule,
 }
 
-/// Change marks of one path, aggregated for directories.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChangeMark {
     pub staged: Option<ChangeStatus>,
@@ -49,7 +45,6 @@ impl ChangeMark {
     }
 }
 
-/// One node of the file tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TreeNode {
     pub path: RepoPath,
@@ -59,14 +54,12 @@ pub struct TreeNode {
     pub children: Vec<TreeNode>,
 }
 
-/// The tree of one comparison.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileTree {
     pub roots: Vec<TreeNode>,
     pub file_count: usize,
 }
 
-/// Tree construction options.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TreeOptions {
     pub include_unmodified: bool,
@@ -80,14 +73,12 @@ impl Default for TreeOptions {
     }
 }
 
-/// One file of a version.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileEntry {
     pub path: RepoPath,
     pub mode: FileMode,
 }
 
-/// Failure building a tree.
 #[derive(Debug, thiserror::Error)]
 pub enum TreeError {
     #[error(transparent)]
@@ -99,8 +90,6 @@ pub enum TreeError {
 }
 
 impl Repository {
-    /// Builds the tree of the comparison target, completes deleted paths and
-    /// propagates marks to parent directories (`docs/spec.md:49,55`).
     pub fn tree(
         &self,
         comparison: &Comparison,
@@ -111,16 +100,12 @@ impl Repository {
         self.tree_with_changes(comparison, &changes, tree_options)
     }
 
-    /// Builds the tree from an already-read change list, so a caller that
-    /// displays the changes does not pay for reading them twice.
     pub fn tree_with_changes(
         &self,
         comparison: &Comparison,
         changes: &crate::browse::changes::ChangeList,
         tree_options: TreeOptions,
     ) -> Result<FileTree, TreeError> {
-        // With unmodified files hidden, the tree contains exactly the change
-        // paths, so listing the whole version would be thrown away.
         let base = if tree_options.include_unmodified {
             self.all_files(comparison.new)?
         } else {
@@ -132,7 +117,6 @@ impl Repository {
 }
 
 impl FileTree {
-    /// Combine the target files and change marks after independent reads.
     pub fn from_entries(
         base: Vec<FileEntry>,
         changes: &crate::browse::changes::ChangeList,
@@ -197,13 +181,9 @@ impl FileTree {
                 if let Some(slot) = directories.get_mut(&directory) {
                     if let Some(mark) = mark {
                         slot.get_or_insert_with(ChangeMark::default).merge(mark);
-                        // The ancestors are registered, but the mark still
-                        // has to reach them.
                         parent = directory.parent();
                         continue;
                     }
-                    // Registered directories always have their ancestors
-                    // registered too, so nothing is left to visit.
                     break;
                 }
                 let mut slot = None;
@@ -222,11 +202,6 @@ impl FileTree {
 }
 
 impl Repository {
-    /// Lists the files of one version.
-    ///
-    /// The working tree yields tracked files that still exist plus untracked
-    /// files that are not ignored; the index hides unmerged stages. The
-    /// returned paths are already root-relative.
     pub fn all_files(&self, end: ResolvedEnd) -> Result<Vec<FileEntry>, TreeError> {
         let runner = self.runner();
         match end {
@@ -260,8 +235,6 @@ impl Repository {
                     let metadata = match fs::symlink_metadata(&full) {
                         Ok(metadata) => metadata,
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                            // Deleted from disk: the change list adds it as a
-                            // deleted node instead.
                             continue;
                         }
                         Err(error) => {
@@ -297,8 +270,6 @@ fn worktree_mode(metadata: &fs::Metadata, index_mode: Option<FileMode>) -> FileM
     index_mode.unwrap_or(FileMode::Regular)
 }
 
-/// Joins a repository-relative path onto the work tree root with a single
-/// allocation (`to_path_buf` plus `join` would allocate twice).
 fn join_relative(root: &std::path::Path, path: &RepoPath) -> std::path::PathBuf {
     #[cfg(unix)]
     {
@@ -322,8 +293,6 @@ fn kind_of(mode: FileMode) -> NodeKind {
 
 type FileMap = BTreeMap<RepoPath, (NodeKind, Option<ChangeMark>)>;
 
-/// Target-version entries built from the change rows alone; the mode of the
-/// last row for a path matches the version the comparison points at.
 fn change_entries(changes: &crate::browse::changes::ChangeList) -> Vec<FileEntry> {
     let mut modes: BTreeMap<RepoPath, FileMode> = BTreeMap::new();
     for change in &changes.changes {
@@ -345,8 +314,6 @@ fn change_entries(changes: &crate::browse::changes::ChangeList) -> Vec<FileEntry
 }
 
 fn assemble(files: FileMap, directories: BTreeMap<RepoPath, Option<ChangeMark>>) -> Vec<TreeNode> {
-    // One sorted map of every node; the iteration order is already the order
-    // the previous clone-and-re-sort pass produced.
     let mut nodes: FileMap = files;
     for (path, mark) in directories {
         nodes.insert(path, (NodeKind::Directory, mark));
@@ -382,8 +349,6 @@ fn build_tree(
     nodes
 }
 
-/// Marks propagate to ancestors, never to sibling roots. A weak reference
-/// in the session lets evicting a tab release all its nodes.
 #[derive(Debug)]
 pub struct TreeSnapshot {
     pub file_count: usize,
@@ -410,8 +375,6 @@ struct Group<'a> {
 }
 
 impl Group<'_> {
-    // Include the inputs FileTree::build uses. Line counts and content
-    // digests change on saves but do not affect the tree.
     fn fingerprint(&self) -> blake3::Hash {
         let mut hash = blake3::Hasher::new();
         hash.update(&self.files.len().to_le_bytes());
@@ -437,8 +400,6 @@ impl Group<'_> {
 }
 
 impl super::content::ReadSession {
-    /// Revalidate membership and modes even after missed watcher events,
-    /// but rebuild only roots whose tree inputs changed.
     pub fn refresh_tree(
         &mut self,
         files: Vec<FileEntry>,

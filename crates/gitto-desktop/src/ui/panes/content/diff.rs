@@ -6,7 +6,6 @@ use std::rc::Rc;
 
 use super::{content_scroll_bar, decimal_digits};
 
-/// The Kit diff of the whole comparison or the selected file.
 pub(super) fn diff_panel(state: &State, p: &Palette) -> El {
     let kit = diff_kit(p);
     let base = kit.c.bg_base;
@@ -16,12 +15,6 @@ pub(super) fn diff_panel(state: &State, p: &Palette) -> El {
     }
     let single = state.active_diff().only().is_some();
     let header_top = if single { 0. } else { 36. };
-    // The diff's code face follows the text-size setting like the file
-    // view does: the kit mono face at the setting's size and line-height
-    // ratio. Without an override the kit default (13 pt on 20 pt lines)
-    // would ignore the setting. The same style feeds `code_font` below
-    // and the gutter lane measure (`diff_mono_advance`), so the measured
-    // numbers and the drawn ones are the same face at any size.
     let diff_style = TextStyle {
         size: state.settings.font_size,
         line_height: state.settings.font_size * state.settings.line_height,
@@ -57,16 +50,6 @@ pub(super) fn diff_panel(state: &State, p: &Palette) -> El {
     let style = content_scroll_bar(p);
     let strip = style.strip();
     let wrap = state.settings.wrap;
-    // The annotation gutter width: the horizontal bar starts after it while
-    // unwrapped. It is the kit's own natural measure for the file's line
-    // numbers (`diff_gutter_w`), in the single-file view as well as the
-    // overview. The diff has no fixed gutter column of its own — that
-    // background strip belongs to the file view, where one continuous run
-    // of lines keeps it below the last line — so the line numbers are drawn
-    // by the kit's row gutters alone and the rows start at the diff root's
-    // left edge. (The file view's five-digit minimum is not repeated here:
-    // padding the root to fake it shifted every row right and left a blank
-    // band between the pane and the line numbers.)
     let lanes = if state.active_diff().mode() == rune_kit::diff::DiffMode::Unified {
         2
     } else {
@@ -100,10 +83,6 @@ pub(super) fn diff_panel(state: &State, p: &Palette) -> El {
     // those base pixels transparent over the pane, rows and strip alike.)
     let diff = diff.fill(base);
     let diff = if wrap { diff } else { diff.pb(strip) };
-    // The horizontal bar keeps its strip in the root's bottom padding; the
-    // vertical bar lives in the lane below instead. Sized as a row child
-    // that takes the width the lane leaves: its built `w_full` would claim
-    // the row's whole width.
     let diff = diff.w(0.0).min_w(0.0).grow(1.0).h_full();
     let diff = if wrap {
         diff
@@ -115,9 +94,6 @@ pub(super) fn diff_panel(state: &State, p: &Palette) -> El {
     } else {
         diff.shader(diff_glass(base))
     };
-    // The vertical bar's lane, a sibling of the diff root on the right.
-    // It carries no fill or border of its own: the pane background shows
-    // through, exactly as it does around the bar in the file view.
     let lane = el()
         .key("diff-v-bar-lane")
         .w(strip)
@@ -185,23 +161,12 @@ fn diff_mono_advance(font: TextStyle) -> f32 {
     }
 }
 
-/// Diff scroll-bar geometry, in points, matching the shared style's
-/// `webkit_parts(12, 2, 4)`: a 12pt strip with an 8pt thumb pill inset 2pt
-/// from each side, tracks starting 4pt in from the ends, thumb at least
-/// 32pt long including its 2pt clear border at each end.
 const DIFF_BAR_STRIP: f32 = 12.0;
 const DIFF_BAR_THUMB: f32 = 8.0;
 const DIFF_BAR_EDGE: f32 = 2.0;
 const DIFF_BAR_INSET: f32 = 4.0;
 const DIFF_BAR_MIN_THUMB: f32 = 32.0;
 
-/// One axis of a diff scroll bar: `(track start, track length, thumb length
-/// including clear border)`, or `None` when the content fits on that axis.
-/// `span` is the length the axis pages through and `start` the track's first
-/// point: the vertical bar spans the whole viewport from `DIFF_BAR_INSET`
-/// (the sticky header shares that height but cannot cover the lane), the
-/// horizontal one starts after the line-number gutter. The thumb is sized to
-/// the span the track pages through.
 fn diff_bar_axis(span: f32, max_off: f32, start: f32) -> Option<(f32, f32, f32)> {
     let avail = span - 2.0 * DIFF_BAR_INSET;
     if max_off <= 0.0 || avail < DIFF_BAR_MIN_THUMB {
@@ -211,9 +176,6 @@ fn diff_bar_axis(span: f32, max_off: f32, start: f32) -> Option<(f32, f32, f32)>
     Some((start, avail, thumb))
 }
 
-/// Live geometry for the diff's own scroll bars (see `diff_panel`), driven
-/// by the diff view's `on_scroll_offset` notifications and dragged through
-/// `Tx::scroll_bar_to` on the internal scroll viewport.
 struct DiffBars {
     pos: RefCell<ScrollPos>,
     viewport_path: RefCell<String>,
@@ -233,8 +195,6 @@ struct DiffBars {
 
 impl DiffBars {
     fn new(gutter_w: f32, wrap: bool, p: &Palette) -> Self {
-        // Same ink as `content_scroll_bar` (the file view's style), applied
-        // to live fills so hover can deepen it without a view commit.
         let rest = p.muted.alpha(0.35);
         Self {
             pos: RefCell::new(ScrollPos::default()),
@@ -261,9 +221,6 @@ impl DiffBars {
             Some((start, avail, thumb_len)) => {
                 let travel = avail - thumb_len;
                 let frac = (at.offset[1] / at.max[1].max(f32::MIN_POSITIVE)).clamp(0.0, 1.0);
-                // Lane-relative: the track fills the sibling lane's width,
-                // so its x is 0 where it used to sit past the viewport's
-                // right edge in root coordinates.
                 self.v_track.set([0.0, start, DIFF_BAR_STRIP, avail]);
                 self.v_slot.set([
                     DIFF_BAR_EDGE,
@@ -318,10 +275,6 @@ impl DiffBars {
     }
 }
 
-/// One diff scroll bar element: the vertical track in the sibling lane
-/// beside the diff root, the horizontal track in the root's reserved
-/// bottom strip, each with its thumb pill. Both axes share the handler;
-/// `vertical` picks the lives and the dragged axis.
 fn diff_bar_element(bars: &Rc<DiffBars>, vertical: bool) -> El {
     let (track, slot, thumb, fill, key) = if vertical {
         (
@@ -348,10 +301,6 @@ fn diff_bar_element(bars: &Rc<DiffBars>, vertical: bool) -> El {
         .live_rect(track)
         .a11y_hidden()
         .bind_path(move |path, _patch| {
-            // The internal scroll viewport is the root's `scroll` child.
-            // The horizontal bar is the root's child, so its parent is the
-            // root; the vertical bar sits in the lane beside the root, so
-            // strip the lane segment too and step into the sibling root.
             let target = if vertical {
                 path.rsplit_once('/')
                     .and_then(|(lane, _)| lane.rsplit_once('/'))
@@ -392,9 +341,6 @@ fn diff_bar_element(bars: &Rc<DiffBars>, vertical: bool) -> El {
         )
 }
 
-/// Dragging the thumb scrolls the diff; pressing the track outside the
-/// thumb pages toward the press once (the held-repeat paging kit's own
-/// bars do is not reproduced).
 fn diff_bar_drag(bars: &DiffBars, vertical: bool, d: &mut rune::Drag, tx: &mut rune::Tx) {
     tx.live_only();
     let at = *bars.pos.borrow();
@@ -437,8 +383,6 @@ fn diff_bar_drag(bars: &DiffBars, vertical: bool, d: &mut rune::Drag, tx: &mut r
             if (thumb_start..=thumb_start + drawn).contains(&along) {
                 d.data = thumb_start;
             } else {
-                // Outside the thumb: page toward the press, then ignore
-                // the rest of this gesture (data < 0 marks paging).
                 d.data = -1.0;
                 let dir = if along < thumb_start { -1.0 } else { 1.0 };
                 let to = (off + dir * span * 0.9).clamp(0.0, max_off);
@@ -485,8 +429,6 @@ fn diff_glass(base: Color) -> rune::ElementShader {
     rune::ElementShader::new(&*GLASS).uniform_vec4(base.premul_srgb(1.))
 }
 
-/// The subject, author, date and totals shown above a whole-comparison diff
-/// (`ui.md`, "Content": コミット全体).
 fn diff_header(state: &State, p: &Palette) -> Option<El> {
     let view = state.active_view()?;
     if view.file.is_some() {
@@ -546,9 +488,6 @@ mod gutter_tests {
 
     #[test]
     fn the_diff_digit_advance_follows_the_font_size() {
-        // The lane measure uses the same style the diff draws with, so a
-        // larger text size widens every lane (and the single-file gutter
-        // column with it) instead of leaving the measure at the old size.
         let small = TextStyle::new(10.0, 400.0).mono().lh(15.0);
         let large = TextStyle::new(20.0, 400.0).mono().lh(30.0);
         assert!(diff_mono_advance(large) > diff_mono_advance(small));

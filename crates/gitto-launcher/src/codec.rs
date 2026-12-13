@@ -10,7 +10,6 @@
 use std::borrow::Cow;
 use std::path::Path;
 
-/// Protocol prefix shared by every request line.
 pub const PROTOCOL: &str = "gitto-ipc 1";
 
 /// Upper bound for a request line, including the newline.
@@ -19,21 +18,15 @@ pub const MAX_REQUEST_LINE: usize = 16 * 1024;
 /// Upper bound for a reply line, including the newline.
 pub const MAX_REPLY_LINE: usize = 4 * 1024;
 
-/// A reply the launcher can understand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reply {
-    /// The GUI accepted the request and owns it from now on.
     Ok,
-    /// The GUI rejected the request with a protocol error code.
     Err {
-        /// Why the request was rejected.
         code: ErrorCode,
-        /// Optional human-readable detail, already decoded from hex.
         message: Option<String>,
     },
 }
 
-/// Error codes the GUI may answer with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCode {
     UnsupportedVersion,
@@ -45,7 +38,6 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    /// The wire spelling of this code.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::UnsupportedVersion => "unsupported-version",
@@ -57,7 +49,6 @@ impl ErrorCode {
         }
     }
 
-    /// Parses the wire spelling of a code.
     pub fn parse(code: &str) -> Option<Self> {
         match code {
             "unsupported-version" => Some(Self::UnsupportedVersion),
@@ -71,7 +62,6 @@ impl ErrorCode {
     }
 }
 
-/// Builds `gitto-ipc 1 open <hex>\n` for `path`.
 pub fn open_request(path: &Path) -> Vec<u8> {
     let mut line = format!("{PROTOCOL} open ").into_bytes();
     line.extend_from_slice(hex_encode(&path_bytes(path)).as_bytes());
@@ -79,12 +69,10 @@ pub fn open_request(path: &Path) -> Vec<u8> {
     line
 }
 
-/// Builds `gitto-ipc 1 activate -\n`, used to bring the running app forward.
 pub fn activate_request() -> Vec<u8> {
     format!("{PROTOCOL} activate -\n").into_bytes()
 }
 
-/// Lower-case hex encoding of `bytes`.
 pub fn hex_encode(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut encoded = String::with_capacity(bytes.len() * 2);
@@ -95,7 +83,6 @@ pub fn hex_encode(bytes: &[u8]) -> String {
     encoded
 }
 
-/// Decodes hex, accepting lower- and upper-case digits.
 pub fn hex_decode(encoded: &str) -> Option<Vec<u8>> {
     let digits = encoded.as_bytes();
     if !digits.len().is_multiple_of(2) {
@@ -147,14 +134,12 @@ pub fn parse_reply(line: &[u8]) -> Option<Reply> {
     Some(Reply::Err { code, message })
 }
 
-/// Path bytes as they are sent over the wire.
 #[cfg(unix)]
 pub fn path_bytes(path: &Path) -> Cow<'_, [u8]> {
     use std::os::unix::ffi::OsStrExt;
     Cow::Borrowed(path.as_os_str().as_bytes())
 }
 
-/// Path bytes as they are sent over the wire.
 #[cfg(windows)]
 pub fn path_bytes(path: &Path) -> Cow<'_, [u8]> {
     Cow::Owned(path.to_string_lossy().into_owned().into_bytes())

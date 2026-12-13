@@ -1,20 +1,3 @@
-//! `gitto` launcher library.
-//!
-//! The launcher validates one directory argument, hands its absolute path to a
-//! running `gitto-desktop` over the user-local IPC endpoint, and starts the GUI
-//! first when it is not running. It does not read Git data, does not link the
-//! desktop or core crates, and does not own the IPC server: binding the
-//! endpoint and keeping a single GUI alive are the app's job.
-//!
-//! The wire format is fixed by the repository contract:
-//!
-//! ```text
-//! gitto-ipc 1 open <hex-encoded-absolute-path>\n
-//! gitto-ipc 1 activate -\n
-//! ```
-//!
-//! and the reply is `ok\n` or `err <code> [<hex-message>]\n`.
-
 #![forbid(unsafe_code)]
 
 pub mod cli;
@@ -28,30 +11,22 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
 
-/// Longest directory path handed to the GUI (the request line is capped at
-/// 16 KiB, which holds an 8 KiB path in hex).
-pub const MAX_PATH_BYTES: usize = 8 * 1024;
+pub const MAX_PATH_BYTES: usize =
+    (codec::MAX_REQUEST_LINE - codec::PROTOCOL.len() - " open ".len() - 1) / 2;
 
-/// How long the launcher waits for the endpoint after starting the GUI.
 pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// How often the launcher retries the endpoint while waiting for the GUI.
 pub const STARTUP_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-/// How long the launcher waits for the reply after sending the request.
 pub const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// A failure of the launcher, split by the exit code the CLI has to return.
 #[derive(Debug)]
 pub enum LauncherError {
-    /// The arguments are not a single directory argument (exit code 2).
     Usage(String),
-    /// The request could not be delivered (exit code 1).
     Runtime(String),
 }
 
 impl LauncherError {
-    /// Process exit code for this failure.
     pub fn exit_code(&self) -> u8 {
         match self {
             Self::Usage(_) => 2,
@@ -59,7 +34,6 @@ impl LauncherError {
         }
     }
 
-    /// Message printed to standard error without the `gitto: ` prefix.
     pub fn message(&self) -> &str {
         match self {
             Self::Usage(message) | Self::Runtime(message) => message,
@@ -67,10 +41,6 @@ impl LauncherError {
     }
 }
 
-/// Validates the arguments and delivers an open request.
-///
-/// Returns as soon as the GUI accepts the request; the launcher does not wait
-/// for the browsing session to end.
 pub fn open_directory(args: &[OsString]) -> Result<(), LauncherError> {
     let target = cli::target(args)?;
     let endpoint =

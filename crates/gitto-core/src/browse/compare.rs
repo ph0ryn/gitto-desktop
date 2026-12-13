@@ -1,5 +1,3 @@
-//! Comparison resolution for the five working-state views and Compare.
-
 use crate::git::GitError;
 use crate::git::blob;
 use crate::git::repo::{Oid, Repository};
@@ -8,20 +6,15 @@ use crate::git::rev;
 use super::read_state::ComparisonKey;
 use super::version::{Endpoint, ResolvedEnd};
 
-/// What kind of view produced a [`Comparison`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ComparisonKind {
-    /// HEAD to disk (`docs/spec.md:41`).
     WorkingTree,
-    /// HEAD to index (`docs/spec.md:42`).
     Staged,
-    /// Index to disk (`docs/spec.md:43`).
     Unstaged,
-    /// Empty to disk; only untracked paths are listed (`docs/spec.md:44`).
     Untracked,
-    /// First parent to the selected commit (`docs/spec.md:45`).
-    Commit { commit: Oid },
-    /// Two endpoints chosen in Compare (`docs/spec.md:49`).
+    Commit {
+        commit: Oid,
+    },
     Compare {
         from: Endpoint,
         to: Endpoint,
@@ -29,16 +22,12 @@ pub enum ComparisonKind {
     },
 }
 
-/// How the two endpoints of Compare are related.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CompareMode {
-    /// Compare the two endpoints directly.
     Direct,
-    /// Compare from the common ancestor to the second endpoint.
     FromMergeBase,
 }
 
-/// A Compare request before resolution.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompareSpec {
     pub from: Endpoint,
@@ -46,7 +35,6 @@ pub struct CompareSpec {
     pub mode: CompareMode,
 }
 
-/// A view request as stored by a tab when it is restored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ViewRequest {
     WorkingTree,
@@ -58,7 +46,6 @@ pub enum ViewRequest {
     Compare(CompareSpec),
 }
 
-/// The two ends of a view, resolved once per update.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Comparison {
     pub kind: ComparisonKind,
@@ -68,7 +55,6 @@ pub struct Comparison {
     pub merge_base: Option<Oid>,
 }
 
-/// Why a comparison could not be resolved.
 #[derive(Debug, thiserror::Error)]
 pub enum ResolveError {
     #[error("ref not found: {name}")]
@@ -77,8 +63,6 @@ pub enum ResolveError {
     MissingObject { oid: Oid },
     #[error("object is not a commit: {oid}")]
     NotACommit { oid: Oid },
-    /// The parent is recorded but cannot be read locally: shallow, corrupt or
-    /// a forbidden lazy fetch (`docs/spec.md:47`).
     #[error("parent {parent} of {commit} is not available")]
     ParentUnavailable { commit: Oid, parent: Oid },
     #[error("merge base is ambiguous: {candidates:?}")]
@@ -104,7 +88,6 @@ impl From<GitError> for ResolveError {
 }
 
 impl Repository {
-    /// Resolves a view request.
     pub fn open_view(&self, request: &ViewRequest) -> Result<Comparison, ResolveError> {
         match request {
             ViewRequest::WorkingTree => self.open_working_tree(),
@@ -113,7 +96,6 @@ impl Repository {
             ViewRequest::Untracked => self.open_untracked(),
             ViewRequest::Commit(commit) => self.open_commit(*commit),
             ViewRequest::Revision(endpoint) => {
-                // Resolve once so a moving branch cannot introduce changes.
                 let tip = self.resolve_endpoint(endpoint)?;
                 Ok(Comparison {
                     kind: ComparisonKind::Compare {
@@ -130,7 +112,6 @@ impl Repository {
         }
     }
 
-    /// HEAD to disk; HEAD is empty before the first commit.
     pub fn open_working_tree(&self) -> Result<Comparison, ResolveError> {
         Ok(Comparison {
             kind: ComparisonKind::WorkingTree,
@@ -167,12 +148,8 @@ impl Repository {
         })
     }
 
-    /// First parent to the selected commit; a root commit compares from empty.
     pub fn open_commit(&self, commit: Oid) -> Result<Comparison, ResolveError> {
         let runner = self.runner();
-        // One `cat-file commit` proves the object is a readable commit and
-        // yields its parents at the same time. Only a failure needs the object
-        // lookup that tells a missing object from a non-commit.
         let parents = match rev::commit_parents(&runner, commit) {
             Ok(parents) => parents,
             Err(error) => {
@@ -200,11 +177,8 @@ impl Repository {
         })
     }
 
-    /// Direct comparison or common-ancestor comparison between two endpoints.
     pub fn open_compare(&self, spec: &CompareSpec) -> Result<Comparison, ResolveError> {
         let from = self.resolve_endpoint(&spec.from)?;
-        // Comparing an endpoint with itself resolves it once, so a moving
-        // branch cannot land on two different commits within one comparison.
         let to = if spec.to == spec.from {
             from
         } else {
@@ -244,7 +218,6 @@ impl Repository {
         }
     }
 
-    /// Resolves one endpoint to a fixed value.
     pub fn resolve_endpoint(&self, endpoint: &Endpoint) -> Result<ResolvedEnd, ResolveError> {
         let runner = self.runner();
         match endpoint {
@@ -288,8 +261,6 @@ fn resolve_ref(
 }
 
 impl Comparison {
-    /// Key used for read-state records. Resolved commit ids make the key
-    /// stable even when a branch moves.
     pub fn key(&self) -> ComparisonKey {
         match &self.kind {
             ComparisonKind::WorkingTree => ComparisonKey::WorkingTree,

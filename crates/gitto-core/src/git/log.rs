@@ -1,5 +1,3 @@
-//! Commit history via `git log`.
-
 use crate::browse::history::CommitInfo;
 use crate::path::RepoPath;
 
@@ -8,7 +6,6 @@ use std::ffi::{OsStr, OsString};
 use super::repo::Oid;
 use super::{GitError, GitRunner};
 
-/// Reads one page of history.
 pub(crate) fn log(
     runner: &GitRunner,
     revision: &str,

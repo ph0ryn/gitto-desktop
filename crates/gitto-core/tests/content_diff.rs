@@ -67,7 +67,6 @@ fn deleted_lines_map_to_the_old_side_and_added_lines_to_the_new_side() {
     assert_eq!(added[1].new_line, Some(5));
     assert_eq!(added[1].text, b"e");
 
-    // Counts agree with the system Git numbers for the same working change.
     let numstat = repo.run(&["diff", "--numstat"]);
     let mut fields = numstat.split_whitespace();
     assert_eq!(
@@ -244,7 +243,6 @@ fn size_limits_binary_and_unreadable_are_distinguished() {
         .unwrap();
     assert_eq!(empty.state, ContentState::Text { bytes: Vec::new() });
 
-    // A missing object is a failure, never an empty file.
     let blob = repo.run(&["rev-parse", "HEAD:image.bin"]).trim().to_owned();
     let object_path = Path::new(repo.path())
         .join(".git/objects")
@@ -644,7 +642,6 @@ fn batched_views_match_single_views_across_kinds_and_limit_bands() {
             path: gitto_core::RepoPath::parse(b"link").unwrap(),
         },
     });
-    // Default limits and a tight limit set forcing every size band.
     for limits in [
         ReadLimits::default(),
         ReadLimits {
@@ -663,7 +660,6 @@ fn batched_views_match_single_views_across_kinds_and_limit_bands() {
             .map(|view| view.unwrap())
             .collect();
         assert_eq!(batched, singles, "batched views equal per-pair views");
-        // A second pass reuses a fresh batch child over the same pairs.
         let again: Vec<_> = repository
             .file_views(&pairs, &limits)
             .into_iter()
@@ -672,7 +668,6 @@ fn batched_views_match_single_views_across_kinds_and_limit_bands() {
         assert_eq!(again, singles);
     }
 
-    // A locally missing object is unreadable in batch reads too.
     let blob = repo.run(&["rev-parse", "HEAD:text.txt"]).trim().to_owned();
     let object_path = Path::new(repo.path())
         .join(".git/objects")

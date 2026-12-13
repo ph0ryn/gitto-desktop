@@ -1,5 +1,3 @@
-//! The Commits pane.
-
 use rune::{Color, El, ScrollSpec, col, el, icon, row, text};
 use rune_kit::glyphs as g;
 
@@ -19,7 +17,6 @@ static FILTER_ICON: rune::Icon = rune::Icon {
     body: r#"<path d="M2.5 3h11l-4.25 4.75V13l-2.5-1.5V7.75Z" stroke="currentColor" stroke-linejoin="round"/>"#,
 };
 
-/// Tooltip and accessible name of the scope toggle.
 const SCOPE_HELP: &str = "Show only commits touching the currently open file";
 
 const COMMIT_ROW: f32 = 82.;
@@ -34,9 +31,6 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
         .fill(p.side)
         .gap(3.);
     let commits = state.commits();
-    // The header count is the exact total for the endpoint and path, not
-    // the loaded rows; the text filter below only narrows the displayed
-    // rows, as in the Files pane.
     let header = pane_header(state, p, "Commits", state.commit_count());
     pane = pane.child(header);
     let mut toolbar = filter_toolbar(
@@ -51,10 +45,6 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
             |s: &mut State| &mut s.commit_filter,
         ),
     );
-    // Scope toggle: while on, history is narrowed to the selected file
-    // (`commit_for_file`, resolved in `app.rs`). With no file selected,
-    // toggling only flips the flag and the list stays unfiltered, as
-    // before; the icon button looks the same either way.
     toolbar = toolbar.child(
         button("commit-scope", SCOPE_HELP, p)
             .size(28., 28.)
@@ -78,9 +68,6 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
         state.tabs.active_tab().map(|tab| &tab.point().request),
         Some(ViewRequest::WorkingTree)
     );
-    // One wall-clock sample per frame: the relative times below are all
-    // computed against it instead of one `SystemTime::now()` per visible
-    // row.
     let now = now_secs();
     pane = pane.child(
         row()
@@ -106,9 +93,6 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
             .child(icon(&g::FOLDER_OPEN, 16.).color(if working { p.accent } else { p.muted }))
             .child(text("Working Tree").font(strong(state)).color(p.text)),
     );
-    // Filter before building: the query match runs on the history's own
-    // `CommitInfo` refs, and only matching commits pay for the `to_hex`
-    // and the summary/author clones below (`CommitRow`).
     let filtered: Vec<CommitRow> = commits
         .iter()
         .filter(|commit| {
@@ -197,16 +181,10 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
                         return el();
                     };
                     let selected = selected_commit.as_ref() == Some(&oid);
-                    // While this row's context menu is open, keep its hover
-                    // highlight (see `context_target_wash`).
                     let is_target = state
                         .commit_context
                         .as_ref()
                         .is_some_and(|(target, _)| target == &oid);
-                    // A secondary press opens the row's context menu without
-                    // selecting it, the same rule the File Tree and tab strip
-                    // follow. `oid` here is the full hex (`commit.id.to_hex()`
-                    // in `commits_pane`), never the truncated display form.
                     let menu_oid = oid.clone();
                     let short_id = oid[..8].to_owned();
                     let meta = format!("{}  ·  {}", author, relative_time_at(time, now));
@@ -255,8 +233,6 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
                             s.commit_context = Some((menu_oid.clone(), press));
                         })
                         .on_press(move |s: &mut State| s.select_commit_index(Some(&oid)));
-                    // Always mounted; `is_target` only toggles its fill
-                    // (see `context_target_wash`).
                     item = item.child(context_target_wash(
                         "commit-context-target",
                         &p2,
@@ -304,7 +280,6 @@ pub(in crate::ui) fn commits_pane(state: &State, p: &Palette) -> El {
     pane
 }
 
-/// One matching commit.
 #[derive(Clone)]
 struct CommitRow {
     oid: String,
@@ -313,12 +288,6 @@ struct CommitRow {
     time: i64,
 }
 
-/// The context menu for a Commits row, built and dismissed exactly like
-/// the File Tree's (`files::tree_context_menu`): it opens at the press
-/// point, an outside click or Esc closes it through `on_close`, and
-/// choosing an item copies and closes. The Working Tree pseudo-row has no
-/// hash and deliberately gets no secondary-press handler, so it shows no
-/// menu at all.
 pub(in crate::ui) fn commit_context_menu(state: &State, p: &Palette, layer: &mut Vec<El>) {
     if let Some((oid, press)) = &state.commit_context {
         let sha = oid.clone();
@@ -337,15 +306,11 @@ pub(in crate::ui) fn commit_context_menu(state: &State, p: &Palette, layer: &mut
     }
 }
 
-/// The one-argument form the unit test drives (`ui/tests.rs`); the pane
-/// computes against its frame's own sample (`relative_time_at`).
 #[cfg(test)]
 pub(in crate::ui) fn relative_time(at: i64) -> String {
     relative_time_at(at, now_secs())
 }
 
-/// The wall-clock seconds relative times are computed against, sampled once
-/// per frame (`now_secs` in `commits_pane`).
 fn now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -353,7 +318,6 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-/// The relative age of `at`, as of the frame's own `now` sample.
 fn relative_time_at(at: i64, now: i64) -> String {
     let delta = (now - at).max(0);
     if delta < 60 {
@@ -366,5 +330,3 @@ fn relative_time_at(at: i64, now: i64) -> String {
         format!("{}d", delta / 86_400)
     }
 }
-
-// ----- status bar --------------------------------------------------------------

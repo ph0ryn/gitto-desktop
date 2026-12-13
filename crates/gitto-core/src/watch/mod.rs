@@ -1,9 +1,3 @@
-//! Change detection for the selected tab only.
-//!
-//! `notify` reports file system events; a debounce thread folds them into a
-//! [`ChangeSignal`]. Paths are deliberately not reported: the caller re-reads
-//! the view and decides what became unread (`docs/spec.md:69`).
-
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,21 +13,15 @@ use notify::{
 
 use crate::git::repo::Repository;
 
-/// Which part of the repository changed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ChangeSignal {
-    /// A file under the working directory changed.
     pub worktree: bool,
-    /// HEAD, index, packed-refs or refs changed.
     pub git_metadata: bool,
 }
 
-/// Watcher options.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WatchOptions {
-    /// Quiet period before one signal is delivered.
     pub debounce: Duration,
-    /// Also watch HEAD, the index and refs.
     pub watch_git_metadata: bool,
 }
 
@@ -46,7 +34,6 @@ impl Default for WatchOptions {
     }
 }
 
-/// One debounced notification.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WatchEvent {
     pub signal: ChangeSignal,
@@ -67,7 +54,6 @@ impl Watcher {
 
     fn shutdown(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // Drop the notify watcher first so no further events are produced.
         self.watcher.take();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -81,7 +67,6 @@ impl Drop for Watcher {
     }
 }
 
-/// Failure setting up a watch.
 #[derive(Debug, thiserror::Error)]
 pub enum WatchError {
     #[error("could not watch the repository: {0}")]
@@ -91,10 +76,6 @@ pub enum WatchError {
 }
 
 impl Repository {
-    /// Starts watching this repository.
-    ///
-    /// Only the selected tab should hold a watcher; the GUI drops it when the
-    /// tab is left (`docs/architecture.md:51`).
     pub fn watch(
         &self,
         options: WatchOptions,
@@ -121,8 +102,6 @@ impl Repository {
             // `git_dir` holds HEAD and the index; `common_dir` holds refs that
             // linked worktrees share.
             let worktree = self.worktree();
-            // When the Git directory lives under the work tree (`.git/`), the
-            // recursive work tree watch already covers it.
             if !self.git_dir().starts_with(worktree) {
                 watcher.watch(self.git_dir(), RecursiveMode::Recursive)?;
             }
@@ -135,7 +114,6 @@ impl Repository {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = Arc::clone(&stop);
         let worktree = self.worktree().to_path_buf();
-        // Pack files churn while Git works but never change what is shown.
         let objects = self.common_dir().join("objects");
         let debounce = options.debounce;
         let thread = std::thread::Builder::new()
@@ -173,8 +151,6 @@ fn debounce_loop(
     debounce: Duration,
     waker: Option<Box<dyn Fn() + Send + 'static>>,
 ) {
-    // The receiver is polled in short slices so a pending `stop` is noticed
-    // even in the middle of a debounce window.
     let step = Duration::from_millis(50);
     loop {
         if stop.load(Ordering::SeqCst) {
@@ -191,11 +167,8 @@ fn debounce_loop(
         }
         let mut signal = classify(&first, &worktree, &objects);
         if signal == ChangeSignal::default() {
-            // Every path was filtered out; nothing to report.
             continue;
         }
-        // Every event restarts the window, and the wait is sliced so a
-        // pending `stop` is noticed even mid-window.
         let mut deadline = Instant::now() + debounce;
         while !stop.load(Ordering::SeqCst) {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -234,7 +207,6 @@ fn debounce_loop(
     }
 }
 
-/// Access-only events carry no change and would otherwise loop forever.
 fn is_interesting(event: &Event) -> bool {
     !matches!(event.kind, EventKind::Access(_))
 }
@@ -243,7 +215,6 @@ fn classify(event: &Event, worktree: &Path, objects: &Path) -> ChangeSignal {
     let mut signal = ChangeSignal::default();
     for path in &event.paths {
         if path.starts_with(objects) {
-            // Object database churn is invisible to the views.
             continue;
         }
         if let Ok(relative) = path.strip_prefix(worktree) {
@@ -310,7 +281,6 @@ mod tests {
             classify(&modify("/repo/.git/objects/ab/cdef"), &root, &objects),
             ChangeSignal::default()
         );
-        // A mixed event keeps the signal of its real change.
         let mixed =
             modify("/repo/.git/objects/ab/cdef").add_path(PathBuf::from("/repo/.git/index"));
         assert_eq!(

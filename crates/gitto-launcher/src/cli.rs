@@ -1,11 +1,3 @@
-//! Argument parsing and the cheap pre-checks the launcher performs before it
-//! hands a directory to the GUI.
-//!
-//! The launcher accepts zero arguments (the current directory) or one
-//! directory. It canonicalizes the path and verifies only that the directory
-//! exists, is a directory, and has a `.git` in one of its ancestors. Resolving
-//! the repository root is the GUI's job; the launcher never links Git.
-
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -13,11 +5,6 @@ use std::path::PathBuf;
 
 use crate::{LauncherError, MAX_PATH_BYTES, codec, repo_probe};
 
-/// Reads and validates the single optional directory argument.
-///
-/// A path that is already absolute is used as given, a relative path is
-/// resolved against the caller's current directory. The result is the
-/// canonical absolute path handed to the GUI.
 pub fn target(args: &[OsString]) -> Result<PathBuf, LauncherError> {
     let arg = parse(args)?;
     let (candidate, shown) = match arg {
@@ -36,10 +23,6 @@ pub fn target(args: &[OsString]) -> Result<PathBuf, LauncherError> {
     inspect(candidate, shown.as_deref())
 }
 
-/// Checks the argument list without touching the file system.
-///
-/// Returns the directory argument, or `None` when the caller's current
-/// directory is the target.
 pub fn parse(args: &[OsString]) -> Result<Option<OsString>, LauncherError> {
     if args.len() > 1 {
         return Err(LauncherError::Usage(format!(
@@ -91,7 +74,7 @@ fn inspect(candidate: PathBuf, shown: Option<&OsStr>) -> Result<PathBuf, Launche
         return Err(LauncherError::Runtime("path is too long".to_owned()));
     }
 
-    if !repo_probe::has_git_ancestor(&canonical) {
+    if !repo_probe::has_git_ancestor_entry(&canonical) {
         return Err(LauncherError::Runtime(format!(
             "not inside a Git repository: {}",
             canonical.display()
@@ -107,7 +90,6 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    /// Creates a unique temporary directory for one test.
     fn scratch(name: &str) -> PathBuf {
         let path =
             std::env::temp_dir().join(format!("gitto-launcher-cli-{}-{name}", std::process::id()));

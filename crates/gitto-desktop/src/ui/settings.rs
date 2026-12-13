@@ -1,5 +1,3 @@
-//! The settings screen and its rows.
-
 use rune::{Color, El, ScrollSpec, col, row, text};
 
 use crate::app::State;
@@ -11,9 +9,6 @@ use rune_kit::headless::{Segmented, SegmentedItem, Switch};
 
 pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
     let categories = ["Appearance", "Text & Code", "Launcher", "Shortcuts"];
-    // The rail is its own navigation region: a filled, bordered column so its
-    // entries never read as headings. Unselected entries stay muted and only
-    // take the selection fill on hover; the selected one is filled and bold.
     let mut left = col()
         .key("settings-categories")
         .w(168.0)
@@ -280,7 +275,6 @@ fn theme_index(theme: ThemeChoice) -> usize {
     }
 }
 
-/// How Settings writes a chord for the user.
 fn shortcut_label(keys: &str) -> String {
     if cfg!(target_os = "macos") {
         keys.replace("mod", "⌘")
@@ -324,10 +318,6 @@ fn choice_row(
     active: usize,
     on_change: impl Fn(&mut State, usize) + 'static,
 ) -> El {
-    // The options sit in one bordered track right after the fixed-width
-    // label, so the control column starts at the same x on every row and
-    // each value is visibly bound to its label. Only the chosen segment is
-    // filled and bold; the rest stay muted inside the track.
     let track = row()
         .h(30.0)
         .px(3.0)
@@ -414,7 +404,6 @@ fn toggle_row(
         .on_press(on_press)
 }
 
-/// A boxed −/+ stepper button for `number_row`.
 fn step_button(
     state: &State,
     p: &Palette,

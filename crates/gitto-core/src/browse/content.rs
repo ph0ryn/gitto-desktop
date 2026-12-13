@@ -1,9 +1,3 @@
-//! File contents for one side of a comparison.
-//!
-//! A content value distinguishes a missing version, an empty file, a binary
-//! file, a size-limited file and a read failure. None of those are collapsed
-//! into an empty byte string (`docs/architecture.md:47`).
-
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
@@ -19,26 +13,17 @@ use crate::path::RepoPath;
 use super::read_state::{ReadStamp, ReadStateError};
 use super::version::{IndexStage, VersionPair, VersionRef};
 
-/// Default maximum number of bytes kept for text display (4 MiB).
 pub const DEFAULT_MAX_TEXT_BYTES: u64 = 4 * 1024 * 1024;
-/// Default maximum number of raw bytes returned for images (16 MiB).
 pub const DEFAULT_MAX_RAW_BYTES: u64 = 16 * 1024 * 1024;
-/// Bytes inspected for a NUL when deciding whether a file is binary.
 pub const DEFAULT_BINARY_PROBE: usize = 8000;
 
-/// Commit trees a [`ReadSession`] keeps before it starts over.
 const MAX_CACHED_COMMITS: usize = 8;
 
-/// Kind of file as recorded by Git.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FileMode {
-    /// `100644`
     Regular,
-    /// `100755`
     Executable,
-    /// `120000`
     Symlink,
-    /// `160000`
     Submodule,
 }
 
@@ -63,14 +48,10 @@ impl FileMode {
     }
 }
 
-/// Size limits applied while reading contents.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadLimits {
-    /// Largest text file kept in memory in full.
     pub max_text_bytes: u64,
-    /// Largest raw blob returned for image display.
     pub max_raw_bytes: u64,
-    /// Bytes inspected for NUL when deciding binary or text.
     pub binary_probe: usize,
 }
 
@@ -84,10 +65,6 @@ impl Default for ReadLimits {
     }
 }
 
-/// Application-visible read configuration.
-///
-/// The defaults are the published constants above; the GUI may raise or lower
-/// them without changing the API.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Config {
     pub limits: ReadLimits,
@@ -99,32 +76,34 @@ impl Config {
     }
 }
 
-/// The content of one version of a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ContentState {
-    /// Text bytes; an empty file is `Text` with zero bytes.
-    Text { bytes: Vec<u8> },
-    /// Binary content. `full` is present when it fits within `max_raw_bytes`.
+    Text {
+        bytes: Vec<u8>,
+    },
     Binary {
         size: u64,
         head: Vec<u8>,
         full: Option<Vec<u8>>,
     },
-    /// A symbolic link: its target string, never the target's contents.
-    Symlink { target: Vec<u8> },
-    /// A submodule entry: the recorded commit, never its contents.
-    Submodule { commit: Oid },
-    /// Omitted because of a size limit.
-    TooLarge { size: u64, text: bool },
-    /// The version does not contain this path.
+    Symlink {
+        target: Vec<u8>,
+    },
+    Submodule {
+        commit: Oid,
+    },
+    TooLarge {
+        size: u64,
+        text: bool,
+    },
     Absent,
-    /// The version exists but could not be read.
-    Unreadable { failure: ReadFailure },
+    Unreadable {
+        failure: ReadFailure,
+    },
 }
 
 impl ContentState {}
 
-/// One side of a file comparison.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SideContent {
     pub version: VersionRef,
@@ -132,14 +111,12 @@ pub struct SideContent {
     pub state: ContentState,
 }
 
-/// Both sides of a file comparison.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileView {
     pub old: SideContent,
     pub new: SideContent,
 }
 
-/// Whole-file read failures, as opposed to per-version [`ReadFailure`] values.
 #[derive(Debug, thiserror::Error)]
 pub enum ContentError {
     #[error("path is outside the work tree root")]
@@ -149,12 +126,6 @@ pub enum ContentError {
 }
 
 impl Repository {
-    /// Starts a reader that serves many reads from one `cat-file --batch`
-    /// child and one commit tree cache.
-    ///
-    /// Use a session when one update reads several files or needs both the
-    /// contents and the stamps of the same versions; a single read can go
-    /// through [`Self::read_side`] or [`Self::file_view`] instead.
     pub fn read_session(&self) -> ReadSession {
         ReadSession {
             repo: self.clone(),
@@ -165,7 +136,6 @@ impl Repository {
         }
     }
 
-    /// Reads one version of a file.
     pub fn read_side(
         &self,
         version: &VersionRef,
@@ -174,10 +144,6 @@ impl Repository {
         self.read_session().read_side(version, limits)
     }
 
-    /// Reads both sides of a comparison.
-    ///
-    /// Both sides share one `cat-file --batch` child, so a commit to commit
-    /// pair starts one Git process instead of one per side.
     pub fn file_view(
         &self,
         pair: &VersionPair,
@@ -186,13 +152,6 @@ impl Repository {
         self.read_session().file_view(pair, limits)
     }
 
-    /// Reads many comparisons, sharing one tree listing per commit, one
-    /// index listing and one `cat-file --batch` child across all of them.
-    ///
-    /// The results are exactly what repeated [`Self::file_view`] calls would
-    /// produce; one pair's failure does not discard the others. This is the
-    /// whole-comparison read behind opening a commit, where per-file Git
-    /// invocations would otherwise dominate (`docs/spec.md:57`).
     pub fn file_views(
         &self,
         pairs: &[VersionPair],
@@ -201,8 +160,6 @@ impl Repository {
         self.read_session().file_views(pairs, limits)
     }
 
-    /// Reads one path of the working tree, never following links or
-    /// submodules.
     pub(crate) fn read_worktree(
         &self,
         path: &RepoPath,
@@ -233,8 +190,6 @@ impl Repository {
             Ok(metadata) => metadata,
             Err(error) => {
                 if error.kind() == std::io::ErrorKind::NotFound {
-                    // The working tree simply does not contain this path; the
-                    // version is absent rather than a read failure.
                     return Ok((FileMode::Regular, ContentState::Absent));
                 }
                 return Ok((FileMode::Regular, worktree_failure(&error)));
@@ -252,8 +207,6 @@ impl Repository {
             };
         }
         if metadata.is_dir() {
-            // Only a directory that records itself as a checkout has a
-            // submodule commit to report; a plain directory never needs Git.
             if is_submodule(&full)
                 && let Some(commit) = submodule_head(&full)
             {
@@ -280,8 +233,6 @@ impl Repository {
     }
 }
 
-// Shared across paths, index stages and commit versions in one session.
-// Bound both the payload and the overhead of many tiny objects.
 const TEXT_CACHE_BYTES: usize = 2 * 1024 * 1024;
 const TEXT_CACHE_ENTRIES: usize = 1024;
 
@@ -315,29 +266,19 @@ pub struct ReadSession {
     pub(super) tree: std::sync::Weak<super::tree::TreeSnapshot>,
     text: TextCache,
     repo: Repository,
-    /// Resident `cat-file --batch` child, started on the first blob read.
     blobs: blob::BlobBatch,
-    /// Files of the commits this session already listed.
     commits: HashMap<Oid, HashMap<RepoPath, (FileMode, Oid)>>,
 }
 
 impl ReadSession {
-    /// Reads one version of a file.
     pub fn read_side(
         &mut self,
         version: &VersionRef,
         limits: &ReadLimits,
     ) -> Result<SideContent, ContentError> {
-        // A single read looks its entries up by path: caching the whole index
-        // across calls would serve stale entries after an index write, and a
-        // full tree listing would be wasted on one path.
         self.sides().side(version, limits, Lookup::Path)
     }
 
-    /// Reads both sides of one comparison.
-    ///
-    /// Both sides share the session's `cat-file --batch` child, so two blob
-    /// reads cost one Git process instead of one per side.
     pub fn file_view(
         &mut self,
         pair: &VersionPair,
@@ -345,14 +286,11 @@ impl ReadSession {
     ) -> Result<FileView, ContentError> {
         let mut sides = self.sides();
         Ok(FileView {
-            // One file is not worth listing a whole tree or index.
             old: sides.side(&pair.old, limits, Lookup::Path)?,
             new: sides.side(&pair.new, limits, Lookup::Path)?,
         })
     }
 
-    /// Reads many comparisons with the listings and the child shared by all
-    /// of them. One pair's failure does not discard the others.
     pub fn file_views(
         &mut self,
         pairs: &[VersionPair],
@@ -361,7 +299,6 @@ impl ReadSession {
         self.iter_file_views(pairs, limits).collect()
     }
 
-    /// Stream one comparison at a time while sharing the same index listing.
     pub fn iter_file_views<'a>(
         &'a mut self,
         pairs: &'a [VersionPair],
@@ -376,8 +313,6 @@ impl ReadSession {
         })
     }
 
-    /// Stamps many comparisons from the same bytes content display would use,
-    /// reusing the digest of every blob already read.
     pub fn read_stamps(
         &mut self,
         pairs: &[VersionPair],
@@ -403,16 +338,12 @@ impl ReadSession {
     }
 }
 
-/// How one call looks up tree and index entries.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Lookup {
-    /// One path-limited `ls-tree` or `ls-files` per side, for single reads.
     Path,
-    /// One full listing per commit and for the index, shared by the call.
     Listing,
 }
 
-/// The trees, the index listing and the blob child behind one read call.
 struct SideBatch<'a> {
     text: &'a mut TextCache,
     repo: &'a Repository,
@@ -460,8 +391,6 @@ impl SideBatch<'_> {
         {
             return git_entry_state(self.blobs, mode, oid, limits);
         }
-        // Never supply a deleted object from memory. Reclassify under the
-        // current binary probe and byte limits, even on a hit.
         if let Some(bytes) = self.text.entries.get(&oid)
             && bytes.len() as u64 <= limits.max_text_bytes
             && self.blobs.blob_size(oid)? == Some(bytes.len() as u64)
@@ -483,8 +412,6 @@ impl SideBatch<'_> {
         path: &RepoPath,
         lookup: Lookup,
     ) -> Result<Option<(FileMode, Oid)>, ContentError> {
-        // A single read lists only its one path unless an earlier call in this
-        // session already cached the commit.
         if lookup == Lookup::Path && !self.commits.contains_key(&commit) {
             return Ok(tree::ls_tree_path(&self.repo.runner(), commit, path)?
                 .map(|entry| (entry.mode, entry.oid)));
@@ -505,8 +432,6 @@ impl SideBatch<'_> {
     }
 }
 
-/// Reads the blob of one listing entry through `blobs`, classifying it by the
-/// size bands of `limits`.
 pub(crate) fn git_entry_state(
     blobs: &mut blob::BlobBatch,
     mode: FileMode,
@@ -539,14 +464,12 @@ pub(crate) fn git_entry_state(
     Ok((mode, state))
 }
 
-/// The one path of `commit`, listed as one tree per commit and session.
 pub(crate) fn commit_tree_entry(
     commits: &mut HashMap<Oid, HashMap<RepoPath, (FileMode, Oid)>>,
     repository: &Repository,
     commit: Oid,
     path: &RepoPath,
 ) -> Result<Option<(FileMode, Oid)>, ContentError> {
-    // Commits are immutable, so a listed commit answers every later path.
     if let Some(entries) = commits.get(&commit) {
         return Ok(entries.get(path).copied());
     }
@@ -565,7 +488,6 @@ pub(crate) fn commit_tree_entry(
 
 pub(crate) type IndexListing = HashMap<(RepoPath, u8), (FileMode, Oid)>;
 
-/// The one path of the index, listed once per call.
 pub(crate) fn index_entry_from_listing(
     index: &mut Option<IndexListing>,
     repository: &Repository,
@@ -586,7 +508,6 @@ pub(crate) fn index_entry_from_listing(
         .and_then(|entries| entries.get(&(path.clone(), stage.number())).copied()))
 }
 
-/// The one path of the index, without listing the whole index.
 fn index_entry_path(
     repository: &Repository,
     stage: IndexStage,
@@ -598,8 +519,6 @@ fn index_entry_path(
     )
 }
 
-/// Classifies one blob of a known size, reading no more than the size bands
-/// require.
 fn blob_state(
     blobs: &mut blob::BlobBatch,
     size: u64,
@@ -610,8 +529,6 @@ fn blob_state(
         blobs.end()?;
         return Ok(classify_bytes(bytes, size, limits));
     }
-    // Above the text limit the probe decides text from binary, so a large text
-    // file costs `binary_probe` bytes rather than its whole size.
     let probe = limits.binary_probe.min(size as usize);
     let head = blobs.take(probe)?;
     if !head.contains(&0) {
@@ -619,8 +536,6 @@ fn blob_state(
         return Ok(ContentState::TooLarge { size, text: true });
     }
     if size <= limits.max_raw_bytes {
-        // Binary that may be displayed whole: append the rest to the probe
-        // instead of reading the same bytes a second time.
         let mut full = head;
         let rest = blobs.take((size as usize) - probe)?;
         full.extend_from_slice(&rest);
@@ -696,8 +611,6 @@ fn read_file_state(
             full: None,
         });
     }
-    // The probe already holds the beginning of the file; append the rest in
-    // the same pass instead of seeking back to the start.
     let mut full = head;
     if let Err(error) = file.read_to_end(&mut full) {
         return Ok(worktree_failure(&error));
@@ -732,8 +645,6 @@ fn worktree_mode(metadata: &fs::Metadata) -> FileMode {
     FileMode::Regular
 }
 
-/// Whether a directory records its own Git directory, as a submodule checkout
-/// does with a `.git` file or directory.
 fn is_submodule(directory: &Path) -> bool {
     fs::symlink_metadata(directory.join(".git")).is_ok()
 }

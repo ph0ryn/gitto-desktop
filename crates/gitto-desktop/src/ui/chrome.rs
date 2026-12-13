@@ -1,5 +1,3 @@
-//! Window chrome: start screen, title bar, pinned repositories and revision picker.
-
 use super::theme::tab_kit;
 use rune::{El, TextStyle, col, el, icon, row, text};
 use rune_kit::glyphs as g;
@@ -142,8 +140,6 @@ pub(super) fn titlebar(state: &State, p: &Palette, left_width: Option<f32>) -> E
             );
         }
     }
-    // Both sides get the same space, including the inset and drag handle.
-    // The traffic lights and pickers are wider than the right toolbar.
     const PIN_WIDTH: f32 = 152.;
     let side = left_width.unwrap_or(426.) + 30.;
     let capacity = ((state.window_width - 2. * side) / PIN_WIDTH) as usize;
@@ -174,8 +170,6 @@ pub(super) fn titlebar(state: &State, p: &Palette, left_width: Option<f32>) -> E
             .fill(rune::Color::TRANSPARENT)
             .tabs(entries.map(|item| {
                 let id = item.id;
-                // While this pin's context menu is open, keep its hover
-                // highlight (see `context_target_wash`).
                 let targeted = state.tab_context.is_some_and(|(target, _)| target == id);
                 TabItem::new(id.to_string(), item.name.clone())
                     .icon(&PIN)
@@ -189,8 +183,6 @@ pub(super) fn titlebar(state: &State, p: &Palette, left_width: Option<f32>) -> E
                             .on_secondary_press(move |s: &mut State, press, _| {
                                 s.tab_context = Some((id, press))
                             });
-                        // Always appended; `targeted` only toggles its
-                        // fill (see `context_target_wash`).
                         slot.child(context_target_wash("pin-context-target", p, 15., targeted))
                     })
             }))
@@ -233,7 +225,6 @@ fn drag_space(key: &'static str) -> El {
     el().key(key).min_w(16.).grow(1.).h_full().window_drag()
 }
 
-/// Room for the system window buttons on the left of the title bar.
 fn traffic_light_space() -> El {
     el().key("traffic-lights").w(78.0).h_full().window_drag()
 }

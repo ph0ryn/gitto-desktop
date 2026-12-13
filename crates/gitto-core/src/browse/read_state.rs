@@ -1,9 +1,3 @@
-//! Read stamps: what the user actually saw.
-//!
-//! A stamp records content digests and modes, never modification times or a
-//! repository-wide generation, so re-saving identical bytes keeps a file read
-//! and an unrelated change does not clear it (`docs/architecture.md:57`).
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -17,11 +11,9 @@ use super::version::ResolvedEnd;
 use super::version::VersionPair;
 use super::version::VersionRef;
 
-/// Opaque registration number assigned by the GUI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RegistrationId(pub u64);
 
-/// The comparison part of a read key.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ComparisonKey {
     WorkingTree,
@@ -38,7 +30,6 @@ pub enum ComparisonKey {
     },
 }
 
-/// Identity of one read state record.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ReadKey {
     pub registration: RegistrationId,
@@ -66,14 +57,12 @@ impl ReadKey {
     }
 }
 
-/// Whether a version exists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Presence {
     Present,
     Absent,
 }
 
-/// BLAKE3 digest of the bytes that were displayed.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ContentDigest([u8; 32]);
 
@@ -82,8 +71,6 @@ impl ContentDigest {
         Self(*blake3::hash(bytes).as_bytes())
     }
 
-    /// Digest binding the visible prefix to a known size, used when the full
-    /// content is not retained.
     fn of_prefix(bytes: &[u8], size: u64) -> Self {
         let mut hasher = blake3::Hasher::new();
         hasher.update(bytes);
@@ -106,7 +93,6 @@ impl std::fmt::Debug for ContentDigest {
     }
 }
 
-/// Stamp of one side of a comparison.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SideStamp {
     pub presence: Presence,
@@ -136,7 +122,6 @@ impl SideStamp {
     }
 }
 
-/// Stamp of both sides.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadStamp {
     pub old: SideStamp,
@@ -144,13 +129,11 @@ pub struct ReadStamp {
 }
 
 impl ReadStamp {
-    /// True when content, mode or presence changed on either side.
     pub fn differs(&self, other: &ReadStamp) -> bool {
         self != other
     }
 }
 
-/// Failure building a stamp.
 #[derive(Debug, thiserror::Error)]
 pub enum ReadStateError {
     #[error(transparent)]
@@ -158,7 +141,6 @@ pub enum ReadStateError {
 }
 
 impl Repository {
-    /// Builds a stamp from the same bytes content display would use.
     pub fn read_stamp(
         &self,
         pair: &VersionPair,
@@ -170,19 +152,10 @@ impl Repository {
         stamps.pop().expect("one pair yields one stamp")
     }
 
-    /// Stamp for an already read side, for callers that displayed it.
     pub fn side_stamp(&self, side: &SideContent) -> SideStamp {
         SideStamp::from_side(side)
     }
 
-    /// Stamps for many pairs, reusing one tree and index listing for all of
-    /// them and the digest of every blob already read in this process.
-    ///
-    /// A commit or index side is content-addressed: once its blob has been
-    /// read, later stamps need only the listing entry, never the blob again.
-    /// A blob without a cached digest is read once through the batch child, so
-    /// the stamps are exactly what [`Self::read_stamp`] would produce. One
-    /// pair's failure does not discard the others.
     pub fn read_stamps(
         &self,
         pairs: &[VersionPair],
@@ -215,10 +188,6 @@ fn blob_digest_key(oid: Oid, limits: &ReadLimits) -> BlobDigestKey {
     )
 }
 
-/// Records the digest a blob produced under `limits` for later stamp checks.
-///
-/// The content is hashed only when this process has not seen the blob under
-/// these limits yet, so reading a file twice costs one hash.
 pub(crate) fn remember_blob_digest(oid: Oid, limits: &ReadLimits, state: &ContentState) {
     if recorded_blob_digest(oid, limits).is_some() {
         return;
@@ -232,13 +201,11 @@ pub(crate) fn remember_blob_digest(oid: Oid, limits: &ReadLimits, state: &Conten
     }
 }
 
-/// What this process recorded for a blob, including the absence of a digest.
 pub(crate) fn recorded_blob_digest(oid: Oid, limits: &ReadLimits) -> Option<Option<ContentDigest>> {
     let cache = blob_digests().lock().ok()?;
     cache.get(&blob_digest_key(oid, limits)).copied()
 }
 
-/// Stamps for many pairs, sharing the session's tree listings and blob child.
 pub(crate) fn stamps(
     repository: &Repository,
     commits: &mut HashMap<Oid, HashMap<RepoPath, (FileMode, Oid)>>,
@@ -261,7 +228,6 @@ pub(crate) fn stamps(
         .collect()
 }
 
-/// The tree listings, one index listing and the blob child of one stamp pass.
 struct StampBatch<'a> {
     commits: &'a mut HashMap<Oid, HashMap<RepoPath, (FileMode, Oid)>>,
     index: Option<HashMap<(RepoPath, u8), (FileMode, Oid)>>,
@@ -282,7 +248,6 @@ impl StampBatch<'_> {
         };
         let (mode, oid) = match version {
             VersionRef::Empty { .. } => return Ok(absent()),
-            // Working files have no object id: reading them is the stamp.
             VersionRef::Worktree { path } => {
                 let (mode, state) = repository.read_worktree(path, limits)?;
                 return Ok(SideStamp::from_state(mode, &state));
@@ -312,8 +277,6 @@ impl StampBatch<'_> {
                 digest,
             });
         }
-        // Read the blob once through the batch child; the read records the
-        // digest, so it is fetched back instead of hashed again.
         let (mode, _) = super::content::git_entry_state(&mut *self.blobs, mode, oid, limits)?;
         Ok(SideStamp {
             presence: Presence::Present,
@@ -326,8 +289,6 @@ impl StampBatch<'_> {
 fn digest_of(state: &ContentState) -> Option<ContentDigest> {
     match state {
         ContentState::Absent | ContentState::Unreadable { .. } => None,
-        // No bytes were displayed or retained; presence and mode carry the
-        // comparison, so identical large files stay read.
         ContentState::TooLarge { .. } => None,
         ContentState::Text { bytes } => Some(ContentDigest::of(bytes)),
         ContentState::Symlink { target } => Some(ContentDigest::of(target)),

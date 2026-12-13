@@ -1,5 +1,3 @@
-//! Commit history.
-
 use crate::error::ReadOptions;
 use crate::git::GitError;
 use crate::git::log;
@@ -9,24 +7,19 @@ use crate::path::RepoPath;
 
 use super::version::{Endpoint, ResolvedEnd};
 
-/// One commit as shown in the Commits pane.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitInfo {
     pub id: Oid,
-    /// Parents as Git reports them for this commit.
     pub parents: Vec<Oid>,
-    /// First parent, the side a commit comparison uses (`docs/spec.md:45`).
     pub first_parent: Option<Oid>,
     pub author_name: String,
     pub authored_at: i64,
     pub summary: String,
 }
 
-/// One page request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryRequest {
     pub from: Endpoint,
-    /// Restricts history to one path (`--follow` is not used).
     pub path: Option<RepoPath>,
     pub limit: usize,
     pub offset: usize,
@@ -52,18 +45,15 @@ impl HistoryRequest {
     }
 }
 
-/// One page of history.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryPage {
     pub commits: Vec<CommitInfo>,
-    /// Offset for the next page, `None` when this is the last page.
     pub next_offset: Option<usize>,
     /// Exact number of commits matching the endpoint and path, on every
     /// page, regardless of `limit` and `offset`.
     pub total: usize,
 }
 
-/// Failure reading history.
 #[derive(Debug, thiserror::Error)]
 pub enum HistoryError {
     #[error(transparent)]
@@ -73,7 +63,6 @@ pub enum HistoryError {
 }
 
 impl Repository {
-    /// None when HEAD is detached.
     pub fn current_branch(&self) -> Result<Option<String>, GitError> {
         let output = self.runner().run_ok(&["branch", "--show-current"])?;
         let name = std::str::from_utf8(&output)
@@ -82,7 +71,6 @@ impl Repository {
         Ok((!name.is_empty()).then(|| name.to_owned()))
     }
 
-    /// Local branches and tags, with the checked-out branch marked.
     pub fn named_revisions(&self) -> Result<Vec<(Endpoint, bool)>, GitError> {
         let bytes = self.runner().run_ok(&[
             "for-each-ref",
@@ -106,7 +94,6 @@ impl Repository {
             .collect()
     }
 
-    /// Reads one page in Git's default `git log` order.
     pub fn history(
         &self,
         request: &HistoryRequest,
@@ -116,8 +103,6 @@ impl Repository {
     }
 }
 
-/// One continuation per history worker. No commit messages or child processes
-/// are retained between pages.
 #[derive(Default)]
 pub struct HistoryPager {
     next: Option<Continuation>,
@@ -196,8 +181,6 @@ impl HistoryPager {
         let has_more = commits.len() > request.limit;
         let next = commits.get(request.limit).map(|entry| entry.id);
         commits.truncate(request.limit);
-        // A first page that ended before the limit already contains every
-        // commit, so counting them again would only repeat `git log`'s answer.
         let total = if let Some(page) = previous {
             page.total
         } else if request.offset == 0 && !has_more {

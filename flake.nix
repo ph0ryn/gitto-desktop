@@ -8,7 +8,6 @@
     let
       inherit (nixpkgs) lib;
 
-      # 版と Rune の rev は Cargo.toml / Cargo.lock が正本。flake に複製しない。
       manifest = builtins.fromTOML (builtins.readFile ./Cargo.toml);
       version = manifest.workspace.package.version;
       runeRev = manifest.workspace.dependencies.rune.rev;
@@ -63,7 +62,6 @@
             [ -d "$crate" ] || continue
             name=$(basename "$crate")
             if [ -e "$crate/.cargo-config" ]; then
-              # git 依存の `<name>-<version>` から version を落とす
               name=''${name%-*}
             fi
             ln -s "$crate" "$out/$name"
@@ -80,8 +78,6 @@
           wayland
         ];
 
-      # GUI とランチャーは互いをリンクしない別クレートなので、1 回のビルドで
-      # 両方が $out/bin に入る（install の既定動作）。
       mkGitto =
         pkgs:
         assert lib.versionAtLeast pkgs.rustc.version "1.99";
@@ -90,12 +86,11 @@
           inherit version;
           src = self;
           cargoDeps = mkCargoVendorDir pkgs;
-          # README のソースビルドと同じ Cargo コマンド。
           cargoBuildFlags = [
             "--locked"
             "--workspace"
           ];
-          doCheck = false; # 整形・静的解析・テストは checks.* に一本化する
+          doCheck = false;
           nativeBuildInputs = [
             pkgs.pkg-config
           ]
@@ -158,8 +153,6 @@
         }
       );
 
-      # CI はこの 3 つを nix flake check 経由でしか呼ばない（development.md）。
-      # vendor ディレクトリ（cargoDeps）は 3 つで共有し、フェッチは 1 回で済む。
       checks = eachSystem (
         { pkgs, ... }:
         let
@@ -171,7 +164,7 @@
               rustc
               clippy
               rustfmt
-              git # gitto-core のテストは一時リポジトリを作る
+              git
               pkg-config
               pkgs.rustPlatform.cargoSetupHook
             ];
@@ -219,7 +212,6 @@
               pkg-config
             ];
             buildInputs = lib.optionals isLinux (linuxRuntimeLibs pkgs);
-            # dlopen は LD_LIBRARY_PATH を見る。buildInputs 任せにせず明示する。
             shellHook = lib.optionalString isLinux ''
               export LD_LIBRARY_PATH="${lib.makeLibraryPath (linuxRuntimeLibs pkgs)}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
             '';

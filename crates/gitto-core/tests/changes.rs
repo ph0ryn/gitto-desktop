@@ -94,7 +94,6 @@ fn partially_staged_file_yields_two_rows_with_independent_counts() {
     assert_eq!(unstaged_counts, (1, 0));
     assert_eq!(list.total_additions, staged_counts.0 + unstaged_counts.0);
 
-    // The file tree keeps one node for the partially staged file with both marks.
     let tree = repository
         .tree(&comparison, &ReadOptions::default(), TreeOptions::default())
         .unwrap();
@@ -147,14 +146,10 @@ fn staged_and_unstaged_views_only_show_their_own_rows() {
         .unwrap();
     assert_eq!(untracked.changes.len(), 1);
     assert_eq!(untracked.changes[0].status, ChangeStatus::Untracked);
-    // Not in the index, so the row draws the same empty check as an
-    // unstaged row. The row itself stays `Single`: its comparison is
-    // empty-to-disk, not index-to-disk.
     assert_eq!(untracked.changes[0].row, ChangeRow::Single);
     assert_eq!(untracked.changes[0].stage_check, Some(false));
     assert_eq!(untracked.changes[0].additions, 1);
 
-    // The Working Tree view draws the untracked row in the same column.
     let working = repository
         .changes(
             &repository.open_working_tree().unwrap(),
@@ -183,7 +178,6 @@ fn untracked_line_counts_match_git_after_adding() {
     assert_eq!(untracked.additions, 3);
     assert_eq!(empty.additions, 0);
 
-    // Git's own count once the files are staged.
     repo.run(&["add", "untracked.txt", "empty.txt"]);
     let expected = numstat(&repository, true);
     assert_eq!(
@@ -333,7 +327,6 @@ fn tree_propagates_marks_and_includes_deleted_paths() {
     let deleted_mark = deleted.mark.as_ref().expect("deleted mark");
     assert_eq!(deleted_mark.unstaged, Some(ChangeStatus::Deleted));
 
-    // Untracked but not ignored files are part of the working tree.
     let all = repository
         .all_files(gitto_core::ResolvedEnd::Worktree)
         .unwrap();
@@ -342,7 +335,6 @@ fn tree_propagates_marks_and_includes_deleted_paths() {
     assert!(!paths.contains(&"ignored/secret.txt".to_owned()));
     assert!(!paths.contains(&"docs/readme.md".to_owned()));
 
-    // Changed-only trees hide unmodified files.
     let changed_only = repository
         .tree(
             &comparison,

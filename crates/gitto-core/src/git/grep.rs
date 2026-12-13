@@ -1,5 +1,3 @@
-//! Content search via `git grep`.
-
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read};
 use std::process::Stdio;
@@ -12,7 +10,6 @@ use crate::path::RepoPath;
 use super::repo::Oid;
 use super::{GitError, GitRunner};
 
-/// One matching line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GrepHit {
     pub path: RepoPath,
@@ -20,14 +17,12 @@ pub(crate) struct GrepHit {
     pub text: Vec<u8>,
 }
 
-/// How the pattern is interpreted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PatternKind {
     Literal,
     ExtendedRegex,
 }
 
-/// Which tree is searched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GrepScope {
     Worktree,
@@ -41,11 +36,6 @@ pub(crate) struct GrepRequest<'a> {
     pub case_sensitive: bool,
 }
 
-/// Runs `git grep`, reading and parsing its output as it arrives.
-///
-/// The child is killed as soon as `max_hits` hits have been read or `cancel`
-/// fires, so a search that only needs one page never scans the whole tree and
-/// never buffers the full output.
 pub(crate) fn grep(
     runner: &GitRunner,
     request: &GrepRequest<'_>,
@@ -110,8 +100,6 @@ fn run_grep(
         Ok::<_, std::io::Error>(bytes)
     });
 
-    // A no-match search can block in read_until for the entire scan. Keep
-    // the child accessible while the reader waits for its first byte.
     let parsed = std::thread::scope(|scope| {
         let (done, waiting) = mpsc::channel::<()>();
         if let Some(token) = cancel {
@@ -128,7 +116,7 @@ fn run_grep(
             });
         }
         let parsed = read_hits(&mut BufReader::new(stdout), strip_prefix, max_hits, cancel);
-        drop(done); // Wake the watcher immediately on normal completion.
+        drop(done);
         parsed
     });
     if !matches!(parsed, Ok((_, false))) {
@@ -141,7 +129,6 @@ fn run_grep(
         .join()
         .expect("stderr reader panicked")
         .map_err(|error| GitError::Unavailable(error.to_string()))?;
-    // Killing Git can leave a partial record in the pipe.
     if cancel.is_some_and(CancelToken::is_cancelled) {
         return Ok(Vec::new());
     }
@@ -163,11 +150,6 @@ fn run_grep(
     Ok(hits)
 }
 
-/// Parses `path\0line\0text\n` records until the stream ends, `max_hits` is
-/// reached or `cancel` fires.
-///
-/// The flag is true when the read stopped early; the caller then kills Git and
-/// ignores its exit status.
 fn read_hits(
     reader: &mut impl BufRead,
     strip_prefix: bool,
@@ -184,8 +166,6 @@ fn read_hits(
         };
         let line = read_field(reader, 0)?
             .ok_or_else(|| GitError::parse("grep output without a line number"))?;
-        // A record whose text is missing because the stream ended is the same
-        // empty line the in-memory parser accepted.
         let text = read_field(reader, b'\n')?.unwrap_or_default();
         let path = if strip_prefix {
             strip_revision_prefix(&path)
@@ -202,10 +182,6 @@ fn read_hits(
     }
 }
 
-/// Reads one field up to and including `delimiter`.
-///
-/// `None` means the stream ended before the field began; a field that runs to
-/// the end of the stream is returned without its delimiter.
 fn read_field(reader: &mut impl BufRead, delimiter: u8) -> Result<Option<Vec<u8>>, GitError> {
     let mut field = Vec::new();
     let read = reader

@@ -1,33 +1,19 @@
-//! Starting `gitto-desktop` when the endpoint is not answering.
-//!
-//! The GUI executable is looked up next to the launcher (after resolving
-//! symlinks, so an installed symlink still finds the real directory). The
-//! directory path is never passed on the command line: the path goes through
+//! The directory path is never passed on the command line: the path goes through
 //! the endpoint after the GUI comes up, because `open --args` is not reliable
 //! on macOS and two delivery paths would race when starts overlap.
-//!
-//! - macOS: if the executable lives in `X.app/Contents/MacOS`, use
-//!   `open -a X.app`; otherwise spawn it directly (Cargo and Nix builds).
-//! - Linux: spawn it directly in a separate process group and do not wait.
-//! - Windows: only the named pipe client is implemented, so starting the app
-//!   is an explicit error until the GUI provides the pipe server.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Environment variable that overrides the GUI executable (development only).
 pub const DESKTOP_ENV: &str = "GITTO_DESKTOP";
 
-/// File name of the GUI executable.
 #[cfg(windows)]
 pub const DESKTOP_FILE_NAME: &str = "gitto-desktop.exe";
 
-/// File name of the GUI executable.
 #[cfg(not(windows))]
 pub const DESKTOP_FILE_NAME: &str = "gitto-desktop";
 
-/// A failure before the request could be delivered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchError(String);
 
@@ -43,7 +29,6 @@ impl fmt::Display for LaunchError {
     }
 }
 
-/// Locates and starts the GUI.
 pub fn launch() -> Result<(), LaunchError> {
     let exe = std::env::current_exe().map_err(|error| {
         LaunchError::new(format!("cannot determine the launcher path: {error}"))
@@ -54,10 +39,6 @@ pub fn launch() -> Result<(), LaunchError> {
     start(&desktop)
 }
 
-/// Finds the GUI executable for the given launcher executable.
-///
-/// `override_path` is `$GITTO_DESKTOP` when it is set. Both are parameters so
-/// the lookup can be tested without a running app.
 pub fn locate_desktop(
     current_exe: &Path,
     override_path: Option<PathBuf>,
@@ -111,11 +92,6 @@ fn start(_desktop: &Path) -> Result<(), LaunchError> {
     ))
 }
 
-/// Returns the `.app` bundle containing `executable`, if there is one.
-///
-/// Only the path shape is inspected (`X.app/Contents/MacOS/...`), not the file
-/// system, so a directory that merely ends in `.app` elsewhere in the path does
-/// not count.
 #[cfg(target_os = "macos")]
 pub fn bundle_root(executable: &Path) -> Option<&Path> {
     use std::ffi::OsStr;

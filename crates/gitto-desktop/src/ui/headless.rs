@@ -12,7 +12,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// A 1×1 transparent PNG, enough for the image pipeline.
 const PNG: &[u8] = &[
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
     0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
@@ -218,7 +217,6 @@ fn each_pane_owns_its_footer_toggle() {
         }
         assert!(rt.find(pane).is_some());
     }
-    // Focus Mode still rides on the content header button.
     for _ in 0..2 {
         let (x, y) = rt.find("toggle-focus").unwrap();
         rt.pointer_down(x, y);
@@ -325,17 +323,12 @@ fn toasts_float_above_the_footer_and_close_early() {
         "toasts stack above the footer, newest nearest the bottom: {error_y} {info_y}"
     );
     assert!(rt.find("toast-searching").is_none());
-    // A long unbroken path wraps inside the card instead of pushing it
-    // off the window's right edge.
     let (rect, _) = rt.presented("toast-3").expect("the long error toast");
     assert!(
         rect[2] <= 430.0 && rect[0] + rect[2] <= 1200.0 - 8.0 && rect[3] > 40.0,
         "the long toast stays on-window and wraps: {rect:?}"
     );
 
-    // Searching… is state-bound: present exactly while a search is
-    // pending, a single instance above the event toasts, with no timer
-    // or close button of its own.
     rt.state.search_mut().query.text = "disk".into();
     rt.state.run_search();
     rt.frame(1.0 / 60.0);
@@ -366,7 +359,6 @@ fn toasts_float_above_the_footer_and_close_early() {
     assert!(rt.find("toast-2").is_none());
     assert!(rt.find("toast-1").is_some(), "the error toast is untouched");
 
-    // The close button dismisses the error toast early.
     let (x, y) = rt.find("toast-close-1").expect("the error close button");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -419,8 +411,6 @@ fn secondary_click_on_a_tree_row_copies_its_relative_and_absolute_path() {
     };
 
     settle(&mut rt);
-    // A folder row: the relative copy is the folder's own path, and the
-    // right-click does not change the current selection.
     secondary_click(&mut rt, "tree-src");
     assert!(
         rt.presented("tree-copy-relative").unwrap().0[3] >= 34.,
@@ -431,8 +421,6 @@ fn secondary_click_on_a_tree_row_copies_its_relative_and_absolute_path() {
         selection_before,
         "a secondary click does not select the row"
     );
-    // While the menu is open the target row keeps its hover highlight,
-    // even once the pointer has moved onto the menu itself.
     assert_wash_covers(&rt, "tree-context-target", "tree-src");
     let (mx, my) = rt.find("tree-copy-relative").expect("menu item");
     rt.pointer_move(mx, my);
@@ -453,7 +441,6 @@ fn secondary_click_on_a_tree_row_copies_its_relative_and_absolute_path() {
         "closing the menu hands the row back to plain hover"
     );
 
-    // Expand down to the file, then copy its absolute path.
     for key in ["tree-src", "tree-src/ui"] {
         let (x, y) = rt.find(key).expect("folder row");
         rt.pointer_down(x, y);
@@ -474,7 +461,6 @@ fn secondary_click_on_a_tree_row_copies_its_relative_and_absolute_path() {
     );
     assert!(rt.state.tree_context.is_none(), "choosing closes the menu");
 
-    // The file's relative copy, for completeness.
     secondary_click(&mut rt, "tree-src/ui/list.rs");
     choose(&mut rt, "tree-copy-relative");
     let copied = rt
@@ -498,8 +484,6 @@ fn secondary_click_on_a_commit_row_copies_its_full_sha() {
         .unwrap();
     assert_eq!(page.commits.len(), 1, "the fixture makes one commit");
     let expected = page.commits[0].id.to_hex();
-    // Cross-check against system Git: the copied value must be HEAD's
-    // complete OID, not the 8-character display form.
     let git_head = String::from_utf8(
         std::process::Command::new("git")
             .args(["rev-parse", "HEAD"])
@@ -533,8 +517,6 @@ fn secondary_click_on_a_commit_row_copies_its_full_sha() {
     let key = format!("commit-row-{expected}");
     assert!(rt.find(&key).is_some(), "the commit row draws");
 
-    // The Working Tree pseudo-row has no hash: right-clicking it opens no
-    // menu.
     let (x, y) = rt.find("back-to-work").expect("the Working Tree row");
     rt.secondary_down(x, y);
     rt.secondary_up(x, y);
@@ -547,9 +529,6 @@ fn secondary_click_on_a_commit_row_copies_its_full_sha() {
     );
     assert!(rt.find("commit-copy-sha").is_none());
 
-    // A commit row: the right-click opens the menu without selecting the
-    // commit (still on Working Tree), and choosing Copy SHA copies the
-    // full OID and closes the menu.
     let (x, y) = rt.find(&key).expect("the commit row");
     rt.secondary_down(x, y);
     rt.secondary_up(x, y);
@@ -564,8 +543,6 @@ fn secondary_click_on_a_commit_row_copies_its_full_sha() {
         "a secondary click does not select the commit"
     );
     assert!(rt.state.commit_context.is_some(), "the menu opened");
-    // The target commit row keeps its hover highlight while the menu is
-    // open, including after the pointer moves onto the menu.
     assert_wash_covers(&rt, "commit-context-target", &key);
     let (mx, my) = rt.find("commit-copy-sha").expect("Copy SHA item");
     rt.pointer_move(mx, my);
@@ -619,7 +596,6 @@ fn load_more_button_sits_below_the_last_row_and_hides_on_the_last_page() {
     let commit = page.commits[0].clone();
     let key = format!("commit-row-{}", commit.id.to_hex());
     let appended = format!("commit-row-{}", page.commits[1].id.to_hex());
-    // One row loaded of a two-commit total, with a next page pending.
     state.history.insert(
         id,
         gitto_core::HistoryPage {
@@ -659,8 +635,6 @@ fn load_more_button_sits_below_the_last_row_and_hides_on_the_last_page() {
         "pressing the button requests the next page"
     );
 
-    // The last page arrives appended, with no next page left. A fresh
-    // Runtime over the same state draws it from scratch.
     let mut state = rt.state;
     state.views.get_mut(&id).unwrap().history_loading = false;
     state.history.insert(
@@ -769,8 +743,6 @@ fn the_whole_diff_and_the_find_bar_draw() {
     rt.frame(1.0 / 60.0);
     assert!(rt.find("find-bar").is_some());
     assert!(rt.find("find-query").is_some());
-    // The query grows to fill the bar, so the count and controls keep one
-    // row instead of the placeholder crushing them into a narrow column.
     let (bar, _) = rt.presented("find-bar").unwrap();
     assert!(
         (bar[3] - 38.).abs() < 1.,
@@ -793,10 +765,6 @@ fn the_whole_diff_and_the_find_bar_draw() {
             rect[1] < bar[1] + bar[3] && rect[1] + rect[3] > bar[1],
             "{key} stays on the find-bar row: {rect:?} in {bar:?}"
         );
-        // Every child sits centred on the bar's midline, not at its top
-        // edge. (The harness exposes element boxes, not glyphs; the query
-        // field's internal text centring is covered by the real-window
-        // screenshot check.)
         let delta = (rect[1] + rect[3] / 2.) - (bar[1] + bar[3] / 2.);
         assert!(
             delta.abs() < 2.,
@@ -836,15 +804,10 @@ fn the_pane_filters_sit_centred_in_their_toolbars() {
             "{toolbar_key} hugs its content at SUBROW height: {toolbar:?}"
         );
         let (field, _) = rt.presented(filter_key).unwrap();
-        // The 7pt top padding in `filter_input` was measured for this h30
-        // field; changing the height without it would re-shift the glyphs.
         assert!(
             (field[3] - 30.).abs() < 1.,
             "{filter_key} keeps the h30 field: {field:?}"
         );
-        // The box sits centred in the toolbar. (The harness exposes element
-        // boxes, not glyphs; the glyphs' centring inside the box is covered
-        // by the screenshot check, as for the find query.)
         let delta = (field[1] + field[3] / 2.) - (toolbar[1] + toolbar[3] / 2.);
         assert!(
             delta.abs() < 2.,
@@ -857,9 +820,6 @@ fn the_pane_filters_sit_centred_in_their_toolbars() {
 fn the_search_query_keeps_the_h32_field_its_top_padding_was_measured_for() {
     let rt = overlay_runtime(State::open_search);
     let (field, _) = rt.presented("search-query").expect("the search query");
-    // The 8pt top padding in `search_panel` was measured for this h32
-    // field at the default 13pt UI font; changing the height without
-    // it would re-shift the glyphs to the top of the box.
     assert!(
         (field[3] - 32.).abs() < 1.,
         "search-query keeps the h32 field: {field:?}"
@@ -868,9 +828,6 @@ fn the_search_query_keeps_the_h32_field_its_top_padding_was_measured_for() {
         (field[2] - 660.).abs() < 1.,
         "search-query spans the panel width: {field:?}"
     );
-    // The box sits inside the panel. (The harness exposes element
-    // boxes, not glyphs; the glyphs' centring inside the box is
-    // covered by the screenshot check, as for the pane filters.)
     let (panel, _) = rt.presented("search").expect("the search panel");
     assert!(
         field[0] >= panel[0] - 1.
@@ -883,18 +840,12 @@ fn the_search_query_keeps_the_h32_field_its_top_padding_was_measured_for() {
 
 #[test]
 fn the_other_overlay_queries_keep_the_fields_their_top_padding_was_measured_for() {
-    // The 8pt top padding in `new_tab_panel` was measured for this h32
-    // field at the default 13pt UI font (the same baseline offset as
-    // the search query); changing the height without it would
-    // re-shift the glyphs to the top of the box.
     let rt = overlay_runtime(State::open_new_tab_overlay);
     let (field, _) = rt.presented("new-tab-query").expect("the new tab query");
     assert!(
         (field[3] - 32.).abs() < 1.,
         "new-tab-query keeps the h32 field: {field:?}"
     );
-    // The 8pt top padding in `revisions_panel` was measured for this
-    // h32 field at the default 13pt UI font.
     let rt = overlay_runtime(State::open_revisions);
     let (field, _) = rt.presented("revision-query").expect("the revision query");
     assert!(
@@ -916,7 +867,6 @@ fn the_other_overlay_queries_keep_the_fields_their_top_padding_was_measured_for(
 
 #[test]
 fn the_mode_button_and_floating_diff_tools_switch_the_content() {
-    // A single file is open: the Diff button belongs to that file's view.
     let (state, _id, _dir) = loaded_state(false, true);
     let mut rt = Runtime::new(
         state,
@@ -928,15 +878,10 @@ fn the_mode_button_and_floating_diff_tools_switch_the_content() {
         },
     );
     rt.frame(0.0);
-    // No Diff/File segment and no "File" button: one button, always
-    // labeled "Diff" (highlighted while the diff shows).
     assert!(rt.find("segment-diff").is_none());
     assert!(rt.find("segment-file").is_none());
     assert!(rt.find("mode-diff").is_some());
     assert!(rt.find("mode-file").is_none());
-    // Only the Unified/Split switch floats over the diff, both layouts
-    // shown side by side; wrap lives in Settings, and neither switch
-    // stays in the status bar.
     assert!(rt.find("diff-tools-unified").is_some());
     assert!(rt.find("diff-tools-split").is_some());
     assert!(rt.find("diff-tools-wrap").is_none());
@@ -981,9 +926,6 @@ fn the_mode_button_and_floating_diff_tools_switch_the_content() {
 
 #[test]
 fn the_diff_tools_have_one_pill_that_slides_behind_the_active_segment() {
-    // One pill (the indicator) sits behind the active segment in both
-    // themes; the inactive segment carries no fill of its own, and the
-    // pill travels between the segments instead of jumping.
     for system_dark in [false, true] {
         let (state, _id, _dir) = loaded_state(false, true);
         let mut rt = Runtime::new(
@@ -1070,8 +1012,6 @@ fn the_diff_tools_have_one_pill_that_slides_behind_the_active_segment() {
 
 #[test]
 fn the_diff_button_stays_out_of_the_overview_and_sits_left_of_find() {
-    // A single file is open: the Diff button draws, left of the find tool
-    // in the Content header.
     let (state, _id, _dir) = loaded_state(false, true);
     let mut rt = Runtime::new(
         state,
@@ -1083,8 +1023,6 @@ fn the_diff_button_stays_out_of_the_overview_and_sits_left_of_find() {
         },
     );
     rt.frame(0.0);
-    // The header's width gate reads the layout width, which the root's
-    // layout callback publishes after the first frame.
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
     }
@@ -1095,8 +1033,6 @@ fn the_diff_button_stays_out_of_the_overview_and_sits_left_of_find() {
         "the Diff button sits left of the find tool: {diff:?} vs {find:?}"
     );
 
-    // The overview (no file selected) keeps the find tool but carries no
-    // Diff button at all: it is not a resident control.
     let (state, _id, _dir) = loaded_state(false, false);
     let mut rt = Runtime::new(
         state,
@@ -1222,10 +1158,6 @@ fn the_image_comparison_draws_before_and_after() {
 
 #[test]
 fn folding_a_pane_slides_without_flashing() {
-    // Folding retargets the pane's slot width (to zero) and the
-    // slot springs: the pane body keeps its full width, clipped by the slot,
-    // Content slides to fill. Neighbours that end where
-    // they started (Commits when Changes folds) must not move at all.
     let panes = ["files-pane", "content-pane", "changes-pane", "commits-pane"];
     for (key, dock, folded) in [
         ("status-toggle-changes", "changes-dock", "changes-pane"),
@@ -1260,8 +1192,6 @@ fn folding_a_pane_slides_without_flashing() {
                 for (name, (want, _)) in panes.iter().zip(&before) {
                     let (rect, opacity) = rt.presented(name).unwrap();
                     if *name == folded {
-                        // The folding pane itself fades out at the tail of
-                        // the slide (and back in on open); nothing else may.
                         assert!(
                             (rect[2] - want[2]).abs() < 0.5,
                             "{key}: {name} width {} squashed from {}",
@@ -1323,7 +1253,6 @@ fn focus_toggle_is_icon_only_in_both_states() {
     for _ in 0..10 {
         rt.frame(1.0 / 60.0);
     }
-    // Collapsed: the expand icon tool, 28pt square like the other tools.
     assert!(
         rt.find_by_role("button", "Expand content").is_ok(),
         "collapsed: the button reads as Expand content"
@@ -1340,8 +1269,6 @@ fn focus_toggle_is_icon_only_in_both_states() {
     for _ in 0..40 {
         rt.frame(1.0 / 60.0);
     }
-    // Expanded: still the icon tool, now reading as the collapse action —
-    // never the old "Restore panes" text button.
     assert!(
         rt.find_by_role("button", "Collapse content").is_ok(),
         "expanded: the button reads as Collapse content"
@@ -1364,8 +1291,6 @@ fn focus_toggle_is_icon_only_in_both_states() {
 
 #[test]
 fn focus_mode_slides_without_flashing() {
-    // Focus Mode retargets every slot to width 0 on the same springs:
-    // side panes clip and fade away at the tail while Content grows over them.
     let panes = ["files-pane", "content-pane", "changes-pane", "commits-pane"];
     let docks = ["files-dock", "changes-dock", "commits-dock"];
     let mut rt = Runtime::new(
@@ -1427,9 +1352,6 @@ fn focus_mode_slides_without_flashing() {
 
 #[test]
 fn folding_a_right_pane_while_stacked_lands_without_flashing() {
-    // At narrow widths Changes and Commits stack vertically. Folding one
-    // flips the right split back to horizontal, remounting its subtree;
-    // that one transition lands at once instead of crossfading.
     let mut state = state_with_tabs();
     state.window_width = 930.0;
     let mut rt = Runtime::new(
@@ -1456,8 +1378,6 @@ fn folding_a_right_pane_while_stacked_lands_without_flashing() {
             rt.frame(1.0 / 60.0);
             for pane in ["content-pane", "changes-pane", "commits-pane"] {
                 let (_, opacity) = rt.presented(pane).unwrap();
-                // The stacked flip lands at once: opacity is only ever
-                // fully on or fully off, never partway through a fade.
                 assert!(
                     opacity < 0.01 || (opacity - 1.0).abs() < 0.01,
                     "{toggle} step {step}: {pane} opacity {opacity}"
@@ -1515,9 +1435,6 @@ fn tree_rows_carry_each_files_change_status() {
 
 #[test]
 fn untracked_changes_row_draws_the_empty_stage_check() {
-    // One staged, one unstaged and one untracked row: all three carry the
-    // 13x13 check in the same column at the row's right end. A conflicted
-    // row carries no check at all.
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     std::fs::write(root.join("unstaged.txt"), "one\n").unwrap();
@@ -1586,7 +1503,6 @@ fn untracked_changes_row_draws_the_empty_stage_check() {
         );
     }
 
-    // A conflicted row keeps no check column.
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     std::fs::write(root.join("f.txt"), "base\n").unwrap();
@@ -1651,9 +1567,6 @@ fn untracked_changes_row_draws_the_empty_stage_check() {
 
 #[test]
 fn the_footer_shows_the_displayed_files_size() {
-    // The harness exposes element boxes, not glyphs, so the size text itself
-    // is pinned through `active_file_size` (the value the footer formats)
-    // plus the keyed element's presence in the footer row.
     let (state, _id, _dir) = loaded_state(false, true);
     let mut rt = Runtime::new(
         state,
@@ -1672,7 +1585,6 @@ fn the_footer_shows_the_displayed_files_size() {
         Some("a.txt".to_owned()),
         "the fixture selects a.txt first"
     );
-    // a.txt on disk is "one\ntwo\nthree\n" (the new side of the pair).
     assert_eq!(rt.state.active_file_size(), Some(14));
     let (_, y) = rt
         .find("status-file-size")
@@ -1680,8 +1592,6 @@ fn the_footer_shows_the_displayed_files_size() {
     assert!(y > 700.0, "the file size sits in the footer, at y={y}");
     assert!(rt.find("statusbar").is_some());
 
-    // No single file (whole-comparison diff): no size, as there was no
-    // meaningful Ln value to mirror — the footer keeps the rest.
     let (state, _id, _dir) = loaded_state(false, false);
     let mut rt = Runtime::new(
         state,
@@ -1703,11 +1613,6 @@ fn the_footer_shows_the_displayed_files_size() {
 
 #[test]
 fn the_footer_centres_the_version_label_on_the_window() {
-    // The harness exposes element boxes, not glyphs (see the file-size test
-    // above), so the label's centre is pinned through its keyed element's
-    // box: it must sit at the window's centre however wide the footer's
-    // left and right contents are. The string itself is pinned by the
-    // `version_label` unit test in `status.rs`.
     let (state, _id, _dir) = loaded_state(false, false);
     let mut rt = Runtime::new(
         state,
@@ -1738,8 +1643,6 @@ fn the_footer_centres_the_version_label_on_the_window() {
         "the version label centres vertically in the 36pt footer: {rect:?}"
     );
 
-    // No tab open: the right side is empty and the left shows only the
-    // fallback name, yet the centre must not move.
     let state = State::new(Prefs::memory(), Arc::new(Shared::default()), None);
     let mut rt = Runtime::new(
         state,
@@ -1763,8 +1666,6 @@ fn the_footer_centres_the_version_label_on_the_window() {
 
 #[test]
 fn the_file_view_has_a_vertical_scroll_bar_like_the_diff() {
-    // A file far taller than the pane, opened in File mode (the default
-    // the Diff button switches away from).
     let committed: String = (1..=300).map(|line| format!("line {line}\n")).collect();
     let working = format!("{committed}line 301\n");
     let (mut state, _id, _dir) = loaded_state_with_texts(false, true, &committed, &working);
@@ -1823,8 +1724,6 @@ fn the_file_view_has_a_vertical_scroll_bar_like_the_diff() {
         "the thumb itself is 8pt thick inside the strip: thumb {:?}",
         thumb_el.rect
     );
-    // The shared Content-pane style: palette muted at 35% (light theme), not
-    // the kit's near-transparent border tokens.
     let expected = rune::Color::srgb(0x445975).alpha(0.35);
     assert!(
         (thumb_el.fill.r - expected.r).abs() < 0.01
@@ -1844,7 +1743,6 @@ fn the_file_view_has_a_vertical_scroll_bar_like_the_diff() {
         "the thumb starts at the top before scrolling: thumb {at_top:?}, track {track:?}"
     );
 
-    // Dragging the thumb scrolls the file, and the thumb follows.
     let (x, y) = (at_top[0] + at_top[2] / 2.0, at_top[1] + at_top[3] / 2.0);
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
@@ -1903,10 +1801,6 @@ fn the_wrapped_file_view_has_only_a_vertical_scroll_bar() {
 
 #[test]
 fn the_unwrapped_file_view_has_a_horizontal_scroll_bar_outside_the_code() {
-    // A file taller and wider than the pane, opened unwrapped in File mode.
-    // Neither bar may overlay the code: the vertical strip sits right of the
-    // viewport, the horizontal strip below it, starting at the line-number
-    // gutter's right edge, and the corner between them stays empty.
     let committed: String = (1..=300).map(|line| format!("line {line}\n")).collect();
     let working = format!("{committed}line 301 config: {}\n", "x".repeat(400));
     let (mut state, _id, _dir) = loaded_state_with_texts(false, true, &committed, &working);
@@ -1976,7 +1870,6 @@ fn the_unwrapped_file_view_has_a_horizontal_scroll_bar_outside_the_code() {
         "the bottom-right corner between the bars stays clear: v {vtrack:?}, h {htrack:?}"
     );
 
-    // Dragging the horizontal thumb scrolls sideways; the gutter stays pinned.
     let thumb = rt
         .elements()
         .into_iter()
@@ -2002,7 +1895,6 @@ fn the_unwrapped_file_view_has_a_horizontal_scroll_bar_outside_the_code() {
         (gutter_after[0] - body[0]).abs() < 1.0,
         "the gutter stays pinned to the left edge while scrolling sideways: gutter {gutter_after:?}, body {body:?}"
     );
-    // At the far right the code pane's right edge is exactly reachable.
     let (code_pane, _) = rt.presented("code-pane").unwrap();
     assert!(
         (code_pane[0] + code_pane[2] - (body[0] + body[2])).abs() < 4.0,
@@ -2012,15 +1904,10 @@ fn the_unwrapped_file_view_has_a_horizontal_scroll_bar_outside_the_code() {
 
 #[test]
 fn the_diff_view_scroll_bars_sit_outside_the_viewport_like_the_file_view() {
-    // Every line changed, so the diff overflows both axes in every mode.
     let committed: String = (1..=300).map(|line| format!("old line {line}\n")).collect();
     let working: String = (1..=300)
         .map(|line| format!("new line {line} config: {}\n", "x".repeat(400)))
         .collect();
-    // (wrap, split layout, drag the thumbs afterwards, dark theme thumb
-    // fill, single file — the last two cases are the whole-comparison
-    // overview, whose sticky file headers a lane inside the root would
-    // cover)
     for (wrap, split, drag, dark, single) in [
         (true, false, false, false, true),
         (true, true, false, false, true),
@@ -2067,9 +1954,6 @@ fn the_diff_view_scroll_bars_sit_outside_the_viewport_like_the_file_view() {
             vtrack[0] >= scroll[0] + scroll[2] - 1.0 && vtrack[2] >= 11.5,
             "{label}: vertical bar sits outside the diff viewport in a 12pt strip: track {vtrack:?}, scroll {scroll:?}"
         );
-        // The lane is a sibling right of the diff root: the root (and the
-        // sticky file header bounded by it) ends where the lane begins,
-        // and the track sits inside the lane.
         let (lane, _) = rt
             .presented("diff-v-bar-lane")
             .unwrap_or_else(|| panic!("{label}: the diff reserves a sibling lane"));
@@ -2092,11 +1976,6 @@ fn the_diff_view_scroll_bars_sit_outside_the_viewport_like_the_file_view() {
                 "{label}: the sticky file header does not cover the lane: sticky {sticky:?}, lane {lane:?}"
             );
         }
-        // The vertical track spans the whole viewport from the 4pt inset.
-        // The overview's sticky header no longer offsets its start: the
-        // track begins at the lane's top (inset 4), above the header's
-        // bottom, and a single file's bar starts at the same inset. Its
-        // bottom stops at the same 4pt inset in both cases.
         if single {
             assert!(
                 vtrack[1] <= scroll[1] + 10.0,
@@ -2122,8 +2001,6 @@ fn the_diff_view_scroll_bars_sit_outside_the_viewport_like_the_file_view() {
             vthumb[2] >= 7.5 && vtrack[3] > 20.0,
             "{label}: diff thumb is 8pt thick and the track sized: thumb {vthumb:?}, track {vtrack:?}"
         );
-        // The same ink as the file view (asserted there): palette muted at
-        // 35%, per theme.
         let expected = if dark {
             rune::Color::srgb(0xC1CDDE).alpha(0.35)
         } else {
@@ -2154,11 +2031,6 @@ fn the_diff_view_scroll_bars_sit_outside_the_viewport_like_the_file_view() {
             htrack[0] + htrack[2] <= vtrack[0] + 1.0 && vtrack[1] + vtrack[3] <= htrack[1] + 1.0,
             "{label}: the bottom-right corner between the bars stays clear: v {vtrack:?}, h {htrack:?}"
         );
-        // The horizontal track starts at the left line-number area's right
-        // edge: the sticky gutter in unified mode, the first number cell
-        // in split mode. (Kit's single-style bars cannot offset the two
-        // axes independently, so the diff mounts its own bars — see
-        // `diff_panel`.)
         let gutter_right = rt
             .elements()
             .into_iter()
@@ -2183,8 +2055,6 @@ fn the_diff_view_scroll_bars_sit_outside_the_viewport_like_the_file_view() {
             "{label}: the horizontal thumb itself is 8pt thick: {hthumb:?}"
         );
         if drag {
-            // Dragging either thumb scrolls the diff; the sticky line
-            // numbers stay pinned to the left edge.
             let rows_top = rt
                 .elements()
                 .into_iter()
@@ -2221,8 +2091,6 @@ fn the_diff_view_scroll_bars_sit_outside_the_viewport_like_the_file_view() {
                 "{label}: dragging the vertical thumb scrolls the diff: rows {rows_top} -> {rows_after}"
             );
             if !single {
-                // Scrolled into a file section, the sticky header shows;
-                // bounded by the root, it must stop at the lane's edge.
                 let sticky = rt
                     .elements()
                     .into_iter()
@@ -2281,11 +2149,6 @@ fn the_diff_view_scroll_bars_sit_outside_the_viewport_like_the_file_view() {
 
 #[test]
 fn expanding_and_collapsing_a_folder_animate_at_the_same_speed() {
-    // Opening used to land instantly (virtual rows mount settled with no
-    // explicit transition) while closing faded out and then collapsed on
-    // the growth stack's streaming spring, taking far longer. Both
-    // directions now run over the same moderate duration, and reversing
-    // mid-animation must still land exactly on the settled rows.
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     std::fs::create_dir_all(root.join("src")).unwrap();
@@ -2335,8 +2198,6 @@ fn expanding_and_collapsing_a_folder_animate_at_the_same_speed() {
     let closed_y = sibling(&rt).0[1];
     assert!(child(&rt).is_none(), "src starts collapsed");
 
-    // Open: the revealed rows fade/slide in over the shared duration
-    // instead of snapping to full opacity on the first frame.
     click_src(&mut rt);
     let mut open_steps = None;
     for step in 1..=60 {
@@ -2373,8 +2234,6 @@ fn expanding_and_collapsing_a_folder_animate_at_the_same_speed() {
         closed_y + 4.0 * 34.0
     );
 
-    // Close: the rows fade/collapse and the sibling below slides back up
-    // over about the same number of frames as the open took.
     click_src(&mut rt);
     let mut close_steps = None;
     for step in 1..=60 {
@@ -2399,8 +2258,6 @@ fn expanding_and_collapsing_a_folder_animate_at_the_same_speed() {
         "close took {close_steps} frames, open took {open_steps}"
     );
 
-    // Rapid toggling mid-animation reverses from the drawn state and
-    // lands exactly: no row stuck at an intermediate height or opacity.
     let settle_open = |rt: &mut Runtime<State>| {
         for _ in 0..60 {
             rt.frame(1.0 / 60.0);
@@ -2429,7 +2286,6 @@ fn expanding_and_collapsing_a_folder_animate_at_the_same_speed() {
             sibling(rt).0[1]
         );
     };
-    // Reverse a close mid-flight, back to open.
     click_src(&mut rt);
     settle_open(&mut rt);
     click_src(&mut rt);
@@ -2438,7 +2294,6 @@ fn expanding_and_collapsing_a_folder_animate_at_the_same_speed() {
     }
     click_src(&mut rt);
     settle_open(&mut rt);
-    // Reverse an open mid-flight, then open again.
     click_src(&mut rt);
     settle_closed(&mut rt);
     click_src(&mut rt);
@@ -2451,19 +2306,12 @@ fn expanding_and_collapsing_a_folder_animate_at_the_same_speed() {
     }
     click_src(&mut rt);
     settle_open(&mut rt);
-    // And a plain close still lands exactly.
     click_src(&mut rt);
     settle_closed(&mut rt);
 }
 
 #[test]
 fn collapse_all_and_expand_all_drive_every_folder_through_the_tree_animation() {
-    // Both toolbar tools act on the whole tree, not on the folders a
-    // filter happens to show: Collapse all clears the expanded set
-    // outright (a filtered view still shows its matches, because the
-    // filter auto-opens their ancestors), so Expand all fills the set
-    // with every directory in the tree. Clearing the filter afterwards
-    // is what reveals which scope each tool used.
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     for folder in ["src/ui", "docs/guide"] {
@@ -2527,8 +2375,6 @@ fn collapse_all_and_expand_all_drive_every_folder_through_the_tree_animation() {
         "every folder starts collapsed"
     );
 
-    // Expand all opens folders at every depth through the same fade the
-    // per-folder toggle uses, not an instant jump to settled rows.
     click_tool(&mut rt, "expand-tree");
     rt.frame(1.0 / 60.0);
     let (_, opacity) = deep(&rt).expect("list.rs mounts on expand all");
@@ -2551,7 +2397,6 @@ fn collapse_all_and_expand_all_drive_every_folder_through_the_tree_animation() {
     }
     assert!(nested(&rt).is_some(), "expand all reaches every folder");
 
-    // Collapse all closes every folder again through the same path.
     click_tool(&mut rt, "collapse-tree");
     settle(&mut rt);
     assert!(
@@ -2585,7 +2430,6 @@ fn collapse_all_and_expand_all_drive_every_folder_through_the_tree_animation() {
     );
     click_tool(&mut rt, "expand-tree");
     settle(&mut rt);
-    // The tool press moved focus; return to the field to clear it.
     let (fx, fy) = rt.find("tree-filter").expect("the filter field");
     click(&mut rt, fx, fy);
     for _ in 0.."list".len() {
@@ -2625,9 +2469,6 @@ fn click(rt: &mut Runtime<State>, x: f32, y: f32) {
     rt.frame(1.0 / 60.0);
 }
 
-/// Assert the context-menu target wash (`wash`) is presented covering the
-/// target row (`row`) edge to edge, so the row stays highlighted while the
-/// pointer is over the menu.
 fn assert_wash_covers(rt: &Runtime<State>, wash: &str, row: &str) {
     let (target, _) = rt
         .presented(wash)
@@ -2641,7 +2482,6 @@ fn assert_wash_covers(rt: &Runtime<State>, wash: &str, row: &str) {
     }
 }
 
-/// The fill alpha of the wash element `key` (0 when it carries no fill).
 fn wash_alpha(rt: &Runtime<State>, key: &str) -> f32 {
     rt.elements()
         .iter()
@@ -2649,8 +2489,6 @@ fn wash_alpha(rt: &Runtime<State>, key: &str) -> f32 {
         .map_or(0., |e| e.fill.a)
 }
 
-/// `(path, rect, target, exiting)` for every element under `subtree` whose
-/// text is exactly `text`, in `elements()` order.
 fn text_snapshots(
     rt: &Runtime<State>,
     subtree: &str,
@@ -2663,9 +2501,6 @@ fn text_snapshots(
         .collect()
 }
 
-/// Assert the row subtree's `text` element is settled in the very first
-/// frame after the menu opens: one copy, same path as `before`, presented
-/// rect on its target (no exiting ghost, no mid-flight rect).
 fn assert_content_settled(
     rt: &Runtime<State>,
     subtree: &str,
@@ -2718,7 +2553,6 @@ fn opening_a_tree_rows_context_menu_does_not_remount_its_content() {
     assert_content_settled(&rt, "tree-a.txt/", "a.txt", &before);
     assert_wash_covers(&rt, "tree-context-target", "tree-a.txt");
     assert!(wash_alpha(&rt, "tree-context-target") > 0., "wash paints");
-    // Closing hands the row back: the wash stops painting at once.
     rt.pointer_down(8.0, 792.0);
     rt.pointer_up(8.0, 792.0);
     for _ in 0..30 {
@@ -2804,7 +2638,6 @@ fn every_overlay_closes_on_an_outside_click_and_swallows_the_press_underneath() 
             rt.find("overlay-panel").is_some(),
             "{name}: the panel draws over the dimmed window"
         );
-        // A press on the scrim, far from the panel, closes it as a cancel.
         click(&mut rt, 8.0, 8.0);
         assert!(
             matches!(rt.state.overlay, Overlay::None),
@@ -2815,8 +2648,6 @@ fn every_overlay_closes_on_an_outside_click_and_swallows_the_press_underneath() 
             "{name}: the panel leaves"
         );
 
-        // A press landing on a toolbar button underneath is swallowed by
-        // the dismissal: "tab-new" would reopen New Tab if it got through.
         let mut rt = overlay_runtime(open);
         let (x, y) = rt.find("tab-new").expect("the new tab tool underneath");
         click(&mut rt, x, y);
@@ -2832,7 +2663,6 @@ fn every_overlay_closes_on_an_outside_click_and_swallows_the_press_underneath() 
 fn pressing_inside_a_panel_never_closes_it_and_a_drag_out_does_not_either() {
     let mut rt = overlay_runtime(State::open_new_tab_overlay);
     let (panel, _) = rt.presented("overlay-panel").expect("the panel");
-    // The panel's padding corner: inside the modal surface, on no control.
     let (inside_x, inside_y) = (panel[0] + 3.0, panel[1] + 3.0);
     click(&mut rt, inside_x, inside_y);
     assert!(
@@ -2840,7 +2670,6 @@ fn pressing_inside_a_panel_never_closes_it_and_a_drag_out_does_not_either() {
         "a press inside the panel leaves it open"
     );
 
-    // Pressing inside and releasing outside is not an outside click.
     rt.pointer_down(inside_x, inside_y);
     rt.pointer_move(8.0, 8.0);
     rt.frame(1.0 / 60.0);
@@ -2851,7 +2680,6 @@ fn pressing_inside_a_panel_never_closes_it_and_a_drag_out_does_not_either() {
         "dragging out of the panel does not dismiss it"
     );
 
-    // The query field still takes focus and text while the modal is up.
     let (x, y) = rt.find("new-tab-query").expect("the query field");
     click(&mut rt, x, y);
     rt.key(KeyEvent {
@@ -2866,7 +2694,6 @@ fn pressing_inside_a_panel_never_closes_it_and_a_drag_out_does_not_either() {
         _ => panic!("typing in the panel must not close it"),
     }
 
-    // Escape still dismisses the overlay with the field focused.
     rt.key(KeyEvent {
         key: Key::Escape,
         mods: Mods::NONE,
@@ -2877,7 +2704,6 @@ fn pressing_inside_a_panel_never_closes_it_and_a_drag_out_does_not_either() {
         "Escape dismisses the overlay even while its text field is focused"
     );
 
-    // Inside controls keep their behaviour: Close still closes.
     let mut rt = overlay_runtime(State::open_new_tab_overlay);
     let (x, y) = rt.find("new-tab-close").expect("the Close button");
     click(&mut rt, x, y);
@@ -2894,9 +2720,6 @@ fn every_overlay_panel_carries_its_close_button_at_the_bottom_right() {
         let (close, _) = rt
             .presented(key)
             .unwrap_or_else(|| panic!("{name} draws its Close button"));
-        // `overlay-panel` pads its content by 16 on every side and the
-        // panel's own footer is its last row, so the Close button's
-        // right and bottom edges sit 16pt inside the panel's.
         let right_gap = (panel[0] + panel[2]) - (close[0] + close[2]);
         let bottom_gap = (panel[1] + panel[3]) - (close[1] + close[3]);
         assert!(
@@ -2927,7 +2750,6 @@ fn every_overlay_panel_carries_its_close_button_at_the_bottom_right() {
         let mut rt = overlay_runtime(open);
         assert_close_at_bottom_right(&mut rt, name, key);
     }
-    // The two dialogs share `dialog_panel`.
     for (name, overlay) in [
         (
             "confirm worktree",
@@ -3041,8 +2863,6 @@ fn the_tab_context_menu_closes_on_an_outside_click_without_selecting() {
         rt.frame(1.0 / 60.0);
     }
     assert!(rt.find("tab-pin").is_some(), "the context menu draws");
-    // The pinned tab keeps its hover highlight while the menu is open,
-    // including after the pointer moves onto the menu.
     assert_wash_covers(&rt, "pin-context-target", "t-1");
     let (mx, my) = rt.find("tab-pin").expect("Unpin item");
     rt.pointer_move(mx, my);
@@ -3254,12 +3074,10 @@ fn glass_overlays_land_at_full_opacity_on_their_first_opening_frame() {
     for _ in 0..30 {
         rt.frame(1. / 60.);
     }
-    // Modal panel, opened by the Settings tool.
     let (x, y) = rt.find("settings").expect("settings button");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     assert_glass_lands_at_full_opacity(&mut rt, "overlay-panel", 18., menu_alpha);
-    // Close it so the toast is not under a modal.
     let (x, y) = rt.find("settings-close").expect("settings close");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -3267,13 +3085,11 @@ fn glass_overlays_land_at_full_opacity_on_their_first_opening_frame() {
         rt.frame(1. / 60.);
     }
     assert!(rt.presented("overlay-panel").is_none());
-    // Toast card: a bare notify plus a harmless handler click commits it.
     rt.state.notify_error("glass opener");
     let (x, y) = rt.find("diff-tools-split").expect("diff split segment");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     assert_glass_lands_at_full_opacity(&mut rt, "toast-1", 12., menu_alpha);
-    // Tree context menu (rune_kit's anchored surface lands instantly).
     let (x, y) = rt.find("tree-b.txt").expect("tree row");
     rt.secondary_down(x, y);
     rt.secondary_up(x, y);
@@ -3321,8 +3137,6 @@ fn diff_tools_land_at_full_opacity_on_their_first_frame() {
     for _ in 0..30 {
         rt.frame(1. / 60.);
     }
-    // The Diff button toggles Diff/File; leave and re-enter Diff so the
-    // tools mount after the first frame, as they do in the window.
     let (x, y) = rt.find("mode-diff").expect("Diff toggle");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -3336,8 +3150,6 @@ fn diff_tools_land_at_full_opacity_on_their_first_frame() {
     assert_glass_lands_at_full_opacity(&mut rt, "diff-tools", 12., menu_alpha);
 }
 
-/// The texts the Content pane (the Overview when nothing is selected)
-/// actually shows, read back from the presented tree.
 fn overview_texts(state: State) -> Vec<String> {
     let mut rt = Runtime::new(
         state,
@@ -3361,11 +3173,6 @@ fn overview_texts(state: State) -> Vec<String> {
 
 #[test]
 fn the_overview_empty_state_names_the_selection_not_the_changes() {
-    // No changes and nothing selected: a clean repository loaded with no
-    // selection (`load_view` with `None`), so the comparison is empty and
-    // no file is open. The Overview must say that no file is selected and
-    // scope the zero-change fact to the comparison in its subtitle; the
-    // bare "No changes" title belongs to the Changes pane alone.
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     std::fs::write(root.join("a.txt"), "one\n").unwrap();
@@ -3411,9 +3218,6 @@ fn the_overview_empty_state_names_the_selection_not_the_changes() {
          Changes pane's empty title: {texts:?}"
     );
 
-    // Changes exist but nothing is selected and no preview could be read:
-    // the loaded view's files are cleared to stand in for every whole-diff
-    // read having failed, which is the state the branch keys on.
     let (mut state, id, _dir) = loaded_state(false, false);
     state
         .views
@@ -3449,12 +3253,6 @@ fn the_overview_empty_state_names_the_selection_not_the_changes() {
 
 #[test]
 fn the_file_gutter_column_continues_below_the_last_line() {
-    // A short file in a tall window: the text ends long before the viewport
-    // bottom. The line-number column is a fixed element, so its tint and
-    // width must run the full height of the body (through the reserved
-    // bottom strip) even though the numbers end with the last line, in both
-    // wrap modes and themes. The kit gutter itself stays transparent; the
-    // column behind it carries the header tint exactly once.
     let committed: String = (1..=28).map(|line| format!("line {line}\n")).collect();
     let working = committed.replacen("line 28\n", "line 28 changed\n", 1);
     for wrap in [false, true] {
@@ -3525,9 +3323,6 @@ fn the_file_gutter_column_continues_below_the_last_line() {
                 "{label}: the kit gutter fill is transparent so the tint is laid once: {:?}",
                 gutter_fill
             );
-            // One border line, drawn by the fixed column alone: the kit
-            // gutter's right border is cleared, so nothing overlaps at the
-            // joint below the last line where the column's line continues.
             assert!(
                 matches!(column_border, Some(c) if c.a > 0.0),
                 "{label}: the fixed column draws the gutter border: {column_border:?}"
@@ -3542,9 +3337,6 @@ fn the_file_gutter_column_continues_below_the_last_line() {
 
 #[test]
 fn the_diff_strip_paints_in_the_normal_row_colour() {
-    // The diff root fill paints the reserved strips and the corner; it must
-    // be the normal (context) row colour — the opaque pane code colour —
-    // in both themes, so no band shows beside or below the rows.
     for dark in [false, true] {
         let (state, _id, _dir) = loaded_state(false, true);
         let mut rt = Runtime::new(
@@ -3591,12 +3383,6 @@ fn the_diff_strip_paints_in_the_normal_row_colour() {
 
 #[test]
 fn a_single_file_diff_has_no_fixed_gutter_column_and_starts_at_the_root() {
-    // The fixed gutter column is the file view's: a single continuous run
-    // of lines keeps that background strip below the last line, with the
-    // wrapped and unwrapped line-number lane built into it. A diff needs no
-    // such strip — its line numbers come from the kit's row gutters only —
-    // so a single file carries no fixed column and the rows start at the
-    // diff root's left edge, as they do in the whole-comparison overview.
     for wrap in [false, true] {
         let (mut state, _id, _dir) = loaded_state(false, true);
         state.settings.wrap = wrap;
@@ -3636,7 +3422,6 @@ fn a_single_file_diff_has_no_fixed_gutter_column_and_starts_at_the_root() {
             x("/rows"),
         );
     }
-    // The overview (no single file selected) keeps no fixed column.
     let (state, _id, _dir) = loaded_state(false, false);
     let mut rt = Runtime::new(
         state,
@@ -3659,15 +3444,6 @@ fn a_single_file_diff_has_no_fixed_gutter_column_and_starts_at_the_root() {
 
 #[test]
 fn the_file_gutter_is_five_digits_wide_and_grows_at_six() {
-    // The line-number column is five digits wide whatever the file (the
-    // kit measure for five `8` glyphs plus its symmetric padding), in both
-    // wrap modes, and widens to the six-digit measure only when the file's
-    // own numbers reach six digits. The fixed column and the kit gutter
-    // carry that same width, so the numbers never drift from the column.
-    // The six-digit case runs unwrapped only (the standalone gutter): the
-    // wrapped case above pins `gutter_digits(5)` wiring on 28 lines, and
-    // the expansion past five digits is the kit's own digit resolution,
-    // shared by both modes.
     for (lines, digits, wraps) in [
         (28usize, 5usize, [false, true].as_slice()),
         (100_000, 6, [false].as_slice()),
@@ -3718,13 +3494,6 @@ fn the_file_gutter_is_five_digits_wide_and_grows_at_six() {
 
 #[test]
 fn a_single_file_diff_gutter_is_the_kit_natural_width_and_rows_start_at_the_root() {
-    // A single file's diff keeps the kit's natural gutter measure for that
-    // file: no five-digit widening and no left padding on the root, so the
-    // rows start at the diff root's left edge with the code right after the
-    // row gutters, as in the overview. (The file view's five-digit minimum
-    // stays there; the diff has no fixed column to carry it.) The rows'
-    // left edge is fixed against the diff root, not compared with the
-    // overview's position.
     let measure = |committed: &str, working: &str| {
         let (state, _id, _dir) = loaded_state_with_texts(false, true, committed, working);
         let mut rt = Runtime::new(
@@ -3769,8 +3538,6 @@ fn a_single_file_diff_gutter_is_the_kit_natural_width_and_rows_start_at_the_root
     let short = measure(&committed28, &working28);
     for (label, measured) in [("three lines", &three), ("28 lines", &short)] {
         let (root, scroll, rows, gutter, code) = *measured;
-        // Short files share the same three-digit gutter, whichever one is
-        // selected: the gutter follows the file's own line numbers.
         assert!(
             (gutter[2] - three.3[2]).abs() < 1.0,
             "{label}: short files share the same natural gutter width: gutter {gutter:?} vs {three:?}"
@@ -3804,10 +3571,6 @@ fn a_single_file_diff_gutter_is_the_kit_natural_width_and_rows_start_at_the_root
 
 #[test]
 fn the_diff_follows_the_text_size_setting() {
-    // The diff draws code and line numbers in the same text style the file
-    // view uses, so the font-size setting moves both: row height and the
-    // gutter's measured width grow with it (the lane measure and the drawn
-    // font are the same face).
     let measure = |font_size: f32| {
         let (mut state, _id, _dir) = loaded_state(false, true);
         state.settings.font_size = font_size;

@@ -1,9 +1,3 @@
-//! Line diffing as a pure function over two [`SideContent`] values.
-//!
-//! The diff does not touch Git or the file system, so it can be tested
-//! directly. `similar` provides the line sequence alignment; the module only
-//! adds line numbers, hunks and the mapping rules from `docs/spec.md:57`.
-
 use similar::{Algorithm, DiffOp, capture_diff_slices};
 
 use crate::error::ReadFailure;
@@ -11,7 +5,6 @@ use crate::path::RepoPath;
 
 use super::content::{ContentState, SideContent};
 
-/// Kind of one diff line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineKind {
     Context,
@@ -19,21 +12,15 @@ pub enum LineKind {
     Added,
 }
 
-/// One line of a diff.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffLine {
     pub kind: LineKind,
-    /// 1-based line in the old version; `None` for added lines.
     pub old_line: Option<u32>,
-    /// 1-based line in the new version; `None` for deleted lines.
     pub new_line: Option<u32>,
-    /// Line text without the line terminator.
     pub text: Vec<u8>,
-    /// True when the version ends without a newline after this line.
     pub no_trailing_newline: bool,
 }
 
-/// A hunk of contiguous diff lines.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hunk {
     pub old_start: u32,
@@ -43,7 +30,6 @@ pub struct Hunk {
     pub lines: Vec<DiffLine>,
 }
 
-/// A full line diff.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineDiff {
     pub old_path: Option<RepoPath>,
@@ -53,18 +39,30 @@ pub struct LineDiff {
     pub deletions: u32,
     pub old_line_count: u32,
     pub new_line_count: u32,
-    /// Every line in order; hunks are a view over this.
     lines: Vec<DiffLine>,
 }
 
-/// One row of the split view.
+impl LineDiff {
+    pub fn empty(old_path: RepoPath, new_path: RepoPath) -> Self {
+        Self {
+            old_path: Some(old_path),
+            new_path: Some(new_path),
+            hunks: Vec::new(),
+            additions: 0,
+            deletions: 0,
+            old_line_count: 0,
+            new_line_count: 0,
+            lines: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffRow {
     pub old: Option<DiffLine>,
     pub new: Option<DiffLine>,
 }
 
-/// Diff options.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DiffOptions {
     pub context: u32,
@@ -76,7 +74,6 @@ impl Default for DiffOptions {
     }
 }
 
-/// Result of diffing two sides.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiffOutcome {
     Text(LineDiff),
@@ -89,14 +86,12 @@ pub enum DiffOutcome {
     },
 }
 
-/// Which side a problem came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiffSide {
     Old,
     New,
 }
 
-/// Why two versions cannot be shown as a line diff.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NonTextReason {
     Binary { side: DiffSide },
@@ -104,8 +99,6 @@ pub enum NonTextReason {
 }
 
 impl LineDiff {
-    /// Rows for the split (side-by-side) view: deleted lines are paired with
-    /// added lines in order, context lines are paired with themselves.
     pub fn rows(&self) -> impl Iterator<Item = DiffRow> + '_ {
         let mut rows = Vec::new();
         for hunk in &self.hunks {
@@ -129,8 +122,6 @@ impl LineDiff {
         rows.into_iter()
     }
 
-    /// Rebuilds the hunks with a different amount of context without re-reading
-    /// the file (`docs/spec.md:57`).
     pub fn with_context(&self, context: u32) -> LineDiff {
         LineDiff {
             old_path: self.old_path.clone(),
@@ -144,17 +135,12 @@ impl LineDiff {
         }
     }
 
-    /// All lines in order, ignoring hunk boundaries.
     pub fn lines(&self) -> &[DiffLine] {
         &self.lines
     }
 }
 
-/// Diffs two versions. Paths are taken from each version, so renames map
-/// deleted lines to the old path and added lines to the new path.
 pub fn line_diff(old: &SideContent, new: &SideContent, options: DiffOptions) -> DiffOutcome {
-    // Identical text: every line is context and no hunk can exist, so the
-    // alignment pass has nothing to contribute.
     if let (ContentState::Text { bytes: old_bytes }, ContentState::Text { bytes: new_bytes }) =
         (&old.state, &new.state)
         && old_bytes == new_bytes
@@ -183,7 +169,6 @@ pub fn line_diff(old: &SideContent, new: &SideContent, options: DiffOptions) -> 
         });
     }
 
-    // A submodule line is formatted at call time so [`LineKey`] can borrow.
     let mut old_submodule = String::new();
     let mut new_submodule = String::new();
     let Some(old_lines) = side_lines(&old.state, &mut old_submodule) else {
@@ -318,7 +303,6 @@ fn build_hunks(lines: &[DiffLine], context: u32) -> Vec<Hunk> {
     let mut new_seen = 0u32;
     let mut cursor = 0usize;
     for (start, end) in ranges {
-        // Count old and new lines in the gap before this hunk.
         while cursor < start {
             let line = &lines[cursor];
             if line.old_line.is_some() {
@@ -390,22 +374,18 @@ fn non_text(state: &ContentState, side: DiffSide) -> DiffOutcome {
         ContentState::TooLarge { size, .. } => DiffOutcome::NotText {
             reason: NonTextReason::TooLarge { side, size: *size },
         },
-        // `side_lines` only returns `None` for the cases above.
         _ => DiffOutcome::NotText {
             reason: NonTextReason::Binary { side },
         },
     }
 }
 
-/// Line text plus whether it was terminated, so a change of the final newline
-/// is reported like Git does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct LineKey<'a> {
     text: &'a [u8],
     ends_with_newline: bool,
 }
 
-/// Returns `None` when the content cannot be shown as lines.
 fn side_lines<'a>(state: &'a ContentState, submodule: &'a mut String) -> Option<Vec<LineKey<'a>>> {
     match state {
         ContentState::Absent => Some(Vec::new()),

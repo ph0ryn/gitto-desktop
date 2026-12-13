@@ -1,12 +1,7 @@
-//! The local IPC endpoint the launcher talks to.
-//!
 //! The wire format is shared with `gitto-launcher` and fixed by the contract:
 //! one connection carries one line request
 //! (`gitto-ipc 1 open <hex-path>` or `gitto-ipc 1 activate -`) and one line
-//! reply (`ok` or `err <code> [<hex-message>]`). The derivation of the socket
-//! path and the single-instance lock follow the launcher's Node: a second
-//! instance forwards `activate` to the running one and exits
-//! (`docs/architecture.md:25`).
+//! reply (`ok` or `err <code> [<hex-message>]`).
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -17,27 +12,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-/// Protocol prefix of every request line.
 pub const PROTOCOL: &str = "gitto-ipc 1";
-/// Largest request line, including the newline.
 pub const MAX_REQUEST_LINE: usize = 16 * 1024;
-/// Directory below the platform base directory.
 pub const SOCKET_DIR: &str = "gitto";
-/// Socket file name below [`SOCKET_DIR`].
 pub const SOCKET_FILE: &str = "ipc.sock";
-/// File whose lock marks the running instance.
 pub const LOCK_FILE: &str = "ipc.lock";
 
-/// A request the GUI accepted or forwarded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
-    /// Open this absolute directory; its repository is resolved by the GUI.
     Open(PathBuf),
-    /// Bring the running window to the front.
     Activate,
 }
 
-/// Why a request was refused; the wire code is sent to the launcher.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     UnsupportedVersion,
@@ -73,7 +59,6 @@ impl Refusal {
     }
 }
 
-/// A reply from the GUI.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reply {
     Ok,
@@ -98,7 +83,6 @@ impl Reply {
     }
 }
 
-/// Builds `gitto-ipc 1 open <hex-path>\n`.
 pub fn open_request(path: &Path) -> Vec<u8> {
     let mut line = format!("{PROTOCOL} open ").into_bytes();
     line.extend_from_slice(hex_encode(&path_bytes(path)).as_bytes());
@@ -106,12 +90,10 @@ pub fn open_request(path: &Path) -> Vec<u8> {
     line
 }
 
-/// Builds `gitto-ipc 1 activate -\n`.
 pub fn activate_request() -> Vec<u8> {
     format!("{PROTOCOL} activate -\n").into_bytes()
 }
 
-/// Parses a request line, with its trailing newline.
 pub fn parse_request(line: &[u8]) -> Result<Request, Refusal> {
     let line = line.strip_suffix(b"\n").ok_or(Refusal::BadRequest)?;
     let text = std::str::from_utf8(line).map_err(|_| Refusal::BadRequest)?;
@@ -147,7 +129,6 @@ pub fn parse_request(line: &[u8]) -> Result<Request, Refusal> {
     }
 }
 
-/// Parses a reply line, with its trailing newline.
 pub fn parse_reply(line: &[u8]) -> Option<Reply> {
     let line = line.strip_suffix(b"\n")?;
     if line == b"ok" {
@@ -169,7 +150,6 @@ pub fn parse_reply(line: &[u8]) -> Option<Reply> {
     Some(Reply::Err { code, message })
 }
 
-/// Lower-case hex.
 pub fn hex_encode(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut encoded = String::with_capacity(bytes.len() * 2);
@@ -180,7 +160,6 @@ pub fn hex_encode(bytes: &[u8]) -> String {
     encoded
 }
 
-/// Hex to bytes, accepting both cases.
 pub fn hex_decode(encoded: &str) -> Option<Vec<u8>> {
     let digits = encoded.as_bytes();
     if !digits.len().is_multiple_of(2) {
@@ -203,14 +182,12 @@ fn nibble(digit: u8) -> Option<u8> {
     }
 }
 
-/// Path bytes as they travel over the wire.
 #[cfg(unix)]
 pub fn path_bytes(path: &Path) -> std::borrow::Cow<'_, [u8]> {
     use std::os::unix::ffi::OsStrExt;
     std::borrow::Cow::Borrowed(path.as_os_str().as_bytes())
 }
 
-/// Path bytes as they travel over the wire.
 #[cfg(not(unix))]
 pub fn path_bytes(path: &Path) -> std::borrow::Cow<'_, [u8]> {
     std::borrow::Cow::Owned(path.to_string_lossy().into_owned().into_bytes())
@@ -252,7 +229,6 @@ pub fn socket_path(env: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, En
     Ok(path)
 }
 
-/// The socket path of this process.
 #[cfg(unix)]
 pub fn endpoint() -> Result<PathBuf, EndpointError> {
     socket_path(|name| std::env::var_os(name))
@@ -268,7 +244,6 @@ fn sun_path_capacity() -> usize {
     108
 }
 
-/// Failure deriving the endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EndpointError {
     MissingEnv(&'static str),
@@ -290,10 +265,8 @@ impl std::fmt::Display for EndpointError {
     }
 }
 
-/// Failure starting the server.
 #[derive(Debug)]
 pub enum ServerError {
-    /// Another instance holds the lock; this process should forward instead.
     AlreadyRunning,
     Endpoint(EndpointError),
     Io(std::io::Error),
@@ -315,7 +288,6 @@ impl From<std::io::Error> for ServerError {
     }
 }
 
-/// A running request server. Dropping it closes the socket.
 pub struct Server {
     endpoint: PathBuf,
     stop: Arc<AtomicBool>,
@@ -324,10 +296,6 @@ pub struct Server {
 }
 
 impl Server {
-    /// Binds the endpoint and starts accepting requests.
-    ///
-    /// `handler` runs on the accept thread and must return quickly: it hands
-    /// the request to the GUI and reports whether the request was accepted.
     pub fn start(
         handler: impl Fn(Request) -> Result<(), Refusal> + Send + 'static,
     ) -> Result<Server, ServerError> {
@@ -335,8 +303,6 @@ impl Server {
         Server::start_at(endpoint, handler)
     }
 
-    /// Like [`Server::start`], at an explicit socket path (tests, and the
-    /// headless verification runs).
     pub fn start_at(
         endpoint: PathBuf,
         handler: impl Fn(Request) -> Result<(), Refusal> + Send + 'static,
@@ -355,7 +321,6 @@ impl Server {
             Ok(()) => {}
             Err(_) => return Err(ServerError::AlreadyRunning),
         }
-        // The lock is ours, so a socket file here is left over from a crash.
         #[cfg(unix)]
         {
             use std::os::unix::net::UnixListener;
@@ -398,7 +363,6 @@ impl Server {
         &self.endpoint
     }
 
-    /// Stops accepting and removes the socket file.
     pub fn shutdown(mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(thread) = self.thread.take() {
@@ -485,8 +449,6 @@ fn read_line(stream: &mut std::os::unix::net::UnixStream) -> Result<Vec<u8>, Ref
     Ok(line)
 }
 
-/// Rejects requests that cannot be a browsable directory before they reach the
-/// window: missing paths, files, and directories outside any Git work tree.
 fn validate_directory(path: &Path) -> Result<(), Refusal> {
     let metadata = std::fs::metadata(path).map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => Refusal::NotADirectory,
@@ -513,7 +475,6 @@ fn has_git_ancestor(path: &Path) -> bool {
     false
 }
 
-/// Sends one request to a running instance and reads its reply.
 #[cfg(unix)]
 pub fn send(endpoint: &Path, line: &[u8]) -> std::io::Result<Reply> {
     use std::os::unix::net::UnixStream;

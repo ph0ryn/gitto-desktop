@@ -1,5 +1,3 @@
-//! The File Tree pane.
-
 use std::path::Path;
 
 use gitto_core::{ChangeStatus, RepoPath};
@@ -18,9 +16,6 @@ use super::super::widgets::{
 
 pub(in crate::ui) fn files_pane(state: &State, p: &Palette) -> El {
     let count = state.active_view().map_or(0, |v| v.tree.file_count);
-    // The selected change, resolved once per frame: the row builder below
-    // runs per visible row, and `selected_change_index` walks the whole
-    // change list for a `Selection::Path` selection.
     let selected_change = state.selected_change_index();
     let filter = filter_toolbar(
         "files-toolbar",
@@ -103,14 +98,8 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow, selected_change: Opt
     let is_dir = entry.is_dir;
     let unread = entry.unread;
     let path_display = entry.path.display();
-    // A secondary press opens the row's context menu without selecting it,
-    // the same rule the tab strip's menu follows (`chrome::tab_strip`).
     let menu_path = path.clone();
     let menu_worktree = state.tabs.active_tab().map(|tab| tab.worktree.clone());
-    // While this row's context menu is open, keep its hover highlight (see
-    // `context_target_wash`); the menu state carries the path and the
-    // worktree captured when it opened, so another tab's same-named row
-    // does not light up.
     let is_target = state
         .tree_context
         .as_ref()
@@ -155,8 +144,6 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow, selected_change: Opt
                 s.select_path(path.clone());
             }
         });
-    // Always mounted; `is_target` only toggles its fill (see
-    // `context_target_wash` for why inserting it on the press flashes).
     item = item.child(context_target_wash(
         "tree-context-target",
         p,
@@ -221,10 +208,6 @@ fn tree_row_el(state: &State, p: &Palette, entry: &TreeRow, selected_change: Opt
     item
 }
 
-/// The context menu for a File Tree row, built and dismissed exactly like
-/// the tab strip's (`chrome::tab_context_menu`): it opens at the press
-/// point, an outside click or Esc closes it through `on_close`, and
-/// choosing an item copies and closes. New actions for a row go here.
 pub(in crate::ui) fn tree_context_menu(state: &State, p: &Palette, layer: &mut Vec<El>) {
     if let Some((path, worktree, press)) = &state.tree_context {
         let relative = relative_copy_text(path);
@@ -253,28 +236,14 @@ pub(in crate::ui) fn tree_context_menu(state: &State, p: &Palette, layer: &mut V
     }
 }
 
-/// The relative copy text: the row's path as the tree rows themselves
-/// display it, relative to the worktree root (`RepoPath::display`).
 fn relative_copy_text(path: &RepoPath) -> String {
     path.display()
 }
 
-/// The absolute copy text: the worktree root joined with the row's path,
-/// for a folder the folder's own path and never its contents.
 fn absolute_copy_text(worktree: &Path, path: &RepoPath) -> String {
     worktree.join(path.to_path_buf()).display().to_string()
 }
 
-/// The status dot's colour for one change kind.
-///
-/// Every colour is a palette token the app already uses for that kind:
-/// `addition`/`deletion` are the +N/−N stat colours of the Changes pane,
-/// `muted` is the colour the diff view gives a Renamed/Copied status label,
-/// and `accent` is the modified colour the dot had for every kind before.
-/// Conflicted has no token of its own; it reuses `deletion`, the palette's
-/// danger colour for failures, as the state that needs attention. A
-/// type-only change is a modification of the file itself, so it keeps
-/// `accent` like `Modified`.
 pub(in crate::ui) fn status_dot_color(status: ChangeStatus, p: &Palette) -> Color {
     match status {
         ChangeStatus::Added | ChangeStatus::Untracked => p.addition,
@@ -284,9 +253,6 @@ pub(in crate::ui) fn status_dot_color(status: ChangeStatus, p: &Palette) -> Colo
     }
 }
 
-/// Folder open/close animation duration, both directions. 0.3 s is the pane
-/// slide convention this app already rides on: pane slots in `workspace`
-/// spring on the kit disclosure spring, the motion tokens' SETTLE (0.3 s).
 const TREE_ANIM: f32 = 0.3;
 
 #[cfg(test)]

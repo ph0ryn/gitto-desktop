@@ -1,18 +1,14 @@
-//! Reading Git objects (`cat-file`).
-
 use std::io::{BufRead, Read, Write};
 
 use super::repo::Oid;
 use super::{GitError, GitRunner};
 
-/// Result of `cat-file --batch-check` for one object.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ObjectCheck {
     Object { oid: Oid, kind: String, size: u64 },
     Missing,
 }
 
-/// Checks several object ids in one invocation.
 pub(crate) fn batch_check(runner: &GitRunner, ids: &[Oid]) -> Result<Vec<ObjectCheck>, GitError> {
     if ids.is_empty() {
         return Ok(Vec::new());
@@ -71,7 +67,6 @@ pub(crate) fn batch_check(runner: &GitRunner, ids: &[Oid]) -> Result<Vec<ObjectC
     Ok(checks)
 }
 
-/// Checks one object.
 pub(crate) fn object_check(runner: &GitRunner, id: Oid) -> Result<Option<(String, u64)>, GitError> {
     let mut checks = batch_check(runner, &[id])?;
     match checks.pop() {
@@ -81,31 +76,15 @@ pub(crate) fn object_check(runner: &GitRunner, id: Oid) -> Result<Option<(String
     }
 }
 
-/// One long-lived `cat-file --batch` child serving many blob reads.
-///
-/// Reading N blobs through one process replaces N `cat-file` invocations.
-/// The child starts lazily on the first query and is killed on drop. After
-/// [`BlobBatch::begin`] reports an object, exactly
-/// its bytes plus the trailing newline must be consumed ([`BlobBatch::take`],
-/// [`BlobBatch::end`]) before the next query; the next query resynchronises by
-/// draining any unconsumed rest, or by restarting the child when the rest is
-/// larger than [`MAX_DRAIN_BYTES`].
 pub(crate) struct BlobBatch {
     runner: GitRunner,
     child: Option<std::process::Child>,
     stdin: Option<std::process::ChildStdin>,
     stdout: Option<std::io::BufReader<std::process::ChildStdout>>,
-    /// Bytes of the current object not yet consumed; 0 when between objects.
     remaining: u64,
-    /// A blob header was read and its trailing newline is still owed.
     in_object: bool,
 }
 
-/// Unconsumed bytes above which the child is killed instead of drained.
-///
-/// Draining exists only to keep the pipe in step for a cheap next query; for a
-/// huge blob the restart is far cheaper than reading and discarding hundreds
-/// of megabytes.
 const MAX_DRAIN_BYTES: u64 = 256 * 1024;
 
 impl BlobBatch {
@@ -168,8 +147,6 @@ impl BlobBatch {
         self.query(id, true)
     }
 
-    /// Starts reading one object: `Ok(Some(size))` for a blob whose bytes
-    /// follow, `Ok(None)` when the object is missing locally.
     pub(crate) fn begin(&mut self, id: Oid) -> Result<Option<u64>, GitError> {
         self.query(id, false)
     }
@@ -197,8 +174,6 @@ impl BlobBatch {
         spec: &str,
         info: bool,
     ) -> Result<Option<(Oid, String, u64)>, GitError> {
-        // Finish the previous object before touching the child: draining a
-        // large rest kills it, so the restart below has to come afterwards.
         if self.in_object {
             self.end_inner()?;
         }
@@ -256,7 +231,6 @@ impl BlobBatch {
         Ok(Some((oid, kind.to_owned(), size)))
     }
 
-    /// Reads exactly `count` bytes of the current object.
     pub(crate) fn take(&mut self, count: usize) -> Result<Vec<u8>, GitError> {
         match self.take_inner(count) {
             Ok(bytes) => Ok(bytes),
@@ -280,7 +254,6 @@ impl BlobBatch {
         Ok(bytes)
     }
 
-    /// Consumes the rest of the current object and its trailing newline.
     pub(crate) fn end(&mut self) -> Result<(), GitError> {
         match self.end_inner() {
             Ok(()) => Ok(()),
@@ -295,8 +268,6 @@ impl BlobBatch {
         if !self.in_object {
             return Ok(());
         }
-        // Draining a huge rest would read and discard it only to keep the pipe
-        // in step; restarting the child at the next query is far cheaper.
         if self.remaining > MAX_DRAIN_BYTES {
             self.kill_child();
             return Ok(());

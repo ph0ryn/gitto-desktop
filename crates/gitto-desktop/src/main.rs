@@ -1,10 +1,3 @@
-//! gitto desktop entry point.
-//!
-//! The window owns the IPC endpoint: the first instance binds it, and a second
-//! instance forwards `activate` and exits. Directory arguments on the command
-//! line are not accepted; the launcher never passes them, and Rune's headless
-//! flags (`--snap`, `--tree`, `--script`) keep working.
-
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
@@ -17,32 +10,12 @@ use rune::{App, AppSpec, Waker};
 
 const APP_ID: &str = "dev.gitto.gitto";
 
-fn headless() -> bool {
-    std::env::args().skip(1).any(|argument| {
-        matches!(
-            argument.as_str(),
-            "--snap"
-                | "--tree"
-                | "--script"
-                | "--trace"
-                | "--strip"
-                | "--video"
-                | "--html"
-                | "--help"
-                | "-h"
-                | "--version"
-        ) || argument.starts_with("--snap=")
-            || argument.starts_with("--scene")
-    })
-}
-
 fn main() {
-    let headless = headless();
+    let headless = rune::is_headless();
     let shared = Arc::new(Shared::default());
     let server = match app::start_server(Arc::clone(&shared), headless) {
         Ok(server) => server,
         Err(ipc::ServerError::AlreadyRunning) => {
-            // A window already owns the endpoint: bring it forward and stop.
             if !app::forward_activate() {
                 eprintln!("gitto: another window is running but did not answer");
                 std::process::exit(1);

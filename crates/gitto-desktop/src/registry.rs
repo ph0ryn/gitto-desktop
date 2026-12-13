@@ -1,33 +1,19 @@
-//! Repository registrations and the decision of what an open request does.
-//!
-//! A registration owns one repository, identified by its shared Git directory,
-//! and the working directory the user chose to browse. Opening the same
-//! repository again resolves to an existing registration, and switching its
-//! working directory needs confirmation while a tab is open on the old one
-//! (`docs/spec.md:7-17`).
-
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// One registered repository.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Registration {
     pub id: u64,
-    /// Directory name shown in the tab and the registration list.
     pub name: String,
-    /// Shared Git directory; two worktrees of one repository share it.
     pub repository: PathBuf,
-    /// Working directory this registration browses.
     pub worktree: PathBuf,
     #[serde(default)]
     pub pinned: bool,
-    /// Monotonic use counter, newest highest.
     #[serde(default)]
     pub last_opened: u64,
 }
 
-/// The registered repositories, in registration order.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Registry {
     #[serde(default)]
@@ -55,8 +41,6 @@ impl Registry {
             .find(|entry| entry.repository == repository)
     }
 
-    /// Registers a repository, or refreshes the worktree of the existing one.
-    /// Returns the registration id and whether it was new.
     pub fn register(&mut self, repository: &Path, worktree: &Path, now: u64) -> (u64, bool) {
         if let Some(entry) = self
             .entries
@@ -81,7 +65,6 @@ impl Registry {
         (id, true)
     }
 
-    /// Points a registration at another working directory and marks it used.
     pub fn set_worktree(&mut self, id: u64, worktree: &Path, now: u64) {
         if let Some(entry) = self.get_mut(id) {
             entry.worktree = worktree.to_path_buf();
@@ -113,14 +96,11 @@ impl Registry {
         self.entries.insert(positions[to], entry);
     }
 
-    /// Removes a registration. The repository on disk is untouched.
     pub fn remove(&mut self, id: u64) -> Option<Registration> {
         let index = self.entries.iter().position(|entry| entry.id == id)?;
         Some(self.entries.remove(index))
     }
 
-    /// Registrations ordered as the New Tab list shows them: pinned first, then
-    /// most recently used.
     pub fn ordered(&self) -> Vec<&Registration> {
         let mut ordered: Vec<&Registration> = self.entries.iter().collect();
         ordered.sort_by(|a, b| {
@@ -133,7 +113,6 @@ impl Registry {
     }
 }
 
-/// Directory name used as the display name.
 fn display_name(worktree: &Path) -> String {
     worktree
         .file_name()
@@ -142,22 +121,19 @@ fn display_name(worktree: &Path) -> String {
         .unwrap_or_else(|| worktree.display().to_string())
 }
 
-/// What an open request should do after the path resolved to a repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OpenPlan {
-    /// The repository already has an open tab at the requested worktree.
-    Focus { tab: u64 },
-    /// The repository is registered and closed: reopen at the requested worktree.
+    Focus {
+        tab: u64,
+    },
     Reopen {
         registration: u64,
         worktree: PathBuf,
     },
-    /// A repository that is not registered yet.
     Create {
         repository: PathBuf,
         worktree: PathBuf,
     },
-    /// The repository is open at another working directory (`docs/spec.md:14`).
     SwitchWorktree {
         tab: u64,
         registration: u64,
@@ -166,9 +142,6 @@ pub enum OpenPlan {
     },
 }
 
-/// Decides what opening `worktree` of `repository` does.
-///
-/// `open_tab` is the tab currently showing this repository, with its worktree.
 pub fn plan_open(
     registry: &Registry,
     open_tab: Option<(u64, PathBuf)>,

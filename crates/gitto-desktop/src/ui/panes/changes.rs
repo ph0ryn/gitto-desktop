@@ -1,5 +1,3 @@
-//! The Changes pane.
-
 use rune::{El, ScrollSpec, col, el, icon, row, text};
 use rune_kit::glyphs as g;
 
@@ -9,8 +7,6 @@ use crate::settings::CHANGES_WIDTH;
 use super::super::theme::{Palette, TREE_INDENT, TREE_ROW, badge_font, small, strong, ui_font};
 use super::super::widgets::{file_symbol, folder_symbol, pane_header};
 
-// Keep the same row mounted when folding a preceding folder. The same
-// path can appear in both the index and the working tree.
 fn change_key(state: &State, item: &ChangeItem) -> String {
     match item {
         ChangeItem::Group { label, .. } => format!("group-{label}"),
@@ -53,9 +49,6 @@ pub(in crate::ui) fn changes_pane(state: &State, p: &Palette) -> El {
         })
         .unwrap_or((0, 0, 0));
     let changes = state.change_items();
-    // The selected change, resolved once per frame: the row builder below
-    // runs per visible row, and `selected_change_index` walks the whole
-    // change list for a `Selection::Path` selection.
     let selected_change = state.selected_change_index();
     pane = pane.child(pane_header(state, p, "Changes", count));
     if count > 0
@@ -244,7 +237,6 @@ fn change_row(
     if selected {
         item = item.fill(p.selection);
     } else if current && state.active_selection().is_none() {
-        // The file the whole diff is scrolled to (`ui.md`, "ペイン間の同期").
         item = item.fill(p.accent.alpha(0.10));
     }
     if (change.new_path.is_some() || change.old_path.is_some()) && !selected {

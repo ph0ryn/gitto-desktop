@@ -1,8 +1,3 @@
-//! Shared test fixtures: temporary repositories built with the system `git`.
-//!
-//! Expectations are always derived from Git's own output for the same
-//! repository, never from hand-written constants (`docs/verification.md:7`).
-
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
@@ -13,7 +8,6 @@ use std::process::Command;
 use gitto_core::Repository;
 use tempfile::TempDir;
 
-/// A temporary repository with a configured identity.
 pub struct TestRepo {
     dir: TempDir,
 }
@@ -61,12 +55,10 @@ impl TestRepo {
         panic!("symlinks are only used on unix in these tests");
     }
 
-    /// Runs Git and returns stdout.
     pub fn run(&self, args: &[&str]) -> String {
         git(self.path(), args)
     }
 
-    /// Runs Git, returning success and both output streams.
     pub fn try_run(&self, args: &[&str]) -> (bool, String, String) {
         run_raw(self.path(), args)
     }
@@ -89,7 +81,6 @@ impl TestRepo {
             .expect("valid object name")
     }
 
-    /// Snapshot of the metadata a read must not modify.
     pub fn snapshot(&self) -> BTreeMap<String, Vec<u8>> {
         metadata_snapshot(self.path())
     }
@@ -123,7 +114,6 @@ pub fn run_raw(dir: &Path, args: &[&str]) -> (bool, String, String) {
     )
 }
 
-/// Content hash snapshot of `.git/index`, refs, HEAD and packed-refs.
 pub fn metadata_snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
     let git_dir = root.join(".git");
     let mut snapshot = BTreeMap::new();
@@ -156,7 +146,6 @@ fn collect_files(directory: &Path, base: &Path, snapshot: &mut BTreeMap<String, 
     }
 }
 
-/// Lines of one side of `git diff --numstat` keyed by path.
 pub fn numstat(root: &Path, args: &[&str]) -> BTreeMap<String, (u32, u32)> {
     let mut command = vec!["diff", "--numstat", "-M"];
     command.extend_from_slice(args);
@@ -173,7 +162,6 @@ pub fn numstat(root: &Path, args: &[&str]) -> BTreeMap<String, (u32, u32)> {
     result
 }
 
-/// Bytes of a file as Git sees it in one revision.
 pub fn show(root: &Path, revision: &str, path: &str) -> Vec<u8> {
     let output = Command::new("git")
         .arg("-C")
@@ -194,7 +182,6 @@ pub fn temp_path(name: &str) -> PathBuf {
     dir.keep().join(name)
 }
 
-/// Creates a scratch directory outside a repository.
 pub fn outside_dir() -> TempDir {
     tempfile::tempdir().expect("temporary directory")
 }

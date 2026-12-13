@@ -1,10 +1,3 @@
-//! Window state: registrations, tabs, panes, settings, overlays and the
-//! background reads that feed them.
-//!
-//! The view only draws this state. Commands are applied here, after which the
-//! view runs again; Git and file reading happen on the worker
-//! (`docs/architecture.md:34-53`).
-
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -35,7 +28,6 @@ use crate::registry::{OpenPlan, Registry, plan_open};
 use crate::session::{ConflictSide, Navigation, SourceMode, Tabs, Ticket, VersionSide, ViewPoint};
 use crate::settings::{DiffLayout, PaneLayout, Settings};
 
-/// Requests the IPC server queued for the window, and how to wake it.
 #[derive(Default)]
 pub struct Shared {
     pub requests: Mutex<VecDeque<Request>>,
@@ -86,7 +78,6 @@ impl RevisionPicker {
     }
 }
 
-/// The overlay above the panes.
 #[derive(Default)]
 pub enum Overlay {
     #[default]
@@ -96,26 +87,21 @@ pub enum Overlay {
     },
     Revisions(Box<RevisionPicker>),
     Settings,
-    /// Two endpoints chosen by hand (`docs/spec.md:49`).
     Compare {
         draft: Box<CompareDraft>,
     },
-    /// Search the browsed version's whole content (`docs/spec.md:63`).
     Search,
-    /// A repository is open at another working directory (`docs/spec.md:14`).
     ConfirmWorktree {
         tab: u64,
         registration: u64,
         current: PathBuf,
         candidate: PathBuf,
     },
-    /// A registered repository could not be found (`docs/spec.md:15`).
     MissingRepository {
         registration: u64,
     },
 }
 
-/// Which control chose one endpoint of Compare.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CompareKind {
     #[default]
@@ -128,10 +114,8 @@ pub enum CompareKind {
     Empty,
 }
 
-/// One side of the Compare overlay.
 pub struct CompareSide {
     pub kind: CompareKind,
-    /// Branch or tag name, when the kind needs one.
     pub name: TextEdit,
     pub commit: Option<gitto_core::Oid>,
 }
@@ -186,7 +170,6 @@ impl CompareSide {
         })
     }
 
-    /// Why this side cannot be used yet, in the user's terms.
     pub fn reason(&self) -> Option<String> {
         match self.kind {
             CompareKind::Branch if self.name.text.trim().is_empty() => {
@@ -202,8 +185,6 @@ impl CompareSide {
         }
     }
 
-    /// Whether the endpoint will resolve to a commit, which the common-ancestor
-    /// mode needs (`CompareMode::FromMergeBase`).
     pub fn is_commitish(&self) -> bool {
         matches!(
             self.kind,
@@ -228,7 +209,6 @@ impl CompareSide {
     }
 }
 
-/// The Compare overlay's choices before they become a request.
 pub struct CompareDraft {
     pub from: CompareSide,
     pub to: CompareSide,
@@ -254,7 +234,6 @@ impl Default for CompareDraft {
 }
 
 impl CompareDraft {
-    /// The request this draft makes, or the reason it cannot be made.
     pub fn request(&self) -> Result<CompareSpec, String> {
         let from = self
             .from
@@ -277,22 +256,15 @@ impl CompareDraft {
     }
 }
 
-/// Seconds an info toast stays up before it dismisses itself.
 pub const INFO_TOAST_SECS: f64 = 4.0;
-/// Seconds an error toast stays up before it dismisses itself. Errors get
-/// longer so they stay readable; they still auto-dismiss.
 pub const ERROR_TOAST_SECS: f64 = 8.0;
 
-/// How a toast is styled: errors in the deletion colour, infos neutral.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToastSeverity {
     Info,
     Error,
 }
 
-/// One transient message shown as a toast. `expires_at` is on the frame
-/// clock (`poll`'s seconds since start); the toast leaves when the clock
-/// passes it, or earlier when dismissed by its close button.
 pub struct Toast {
     pub id: u64,
     pub severity: ToastSeverity,
@@ -300,17 +272,13 @@ pub struct Toast {
     pub expires_at: f64,
 }
 
-/// One match of the Content pane's find bar.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FindMatch {
-    /// Index in the diff model; 0 in the File view.
     pub file: usize,
     pub line: u32,
-    /// The match sits on the removed side of the diff.
     pub old_side: bool,
 }
 
-/// The in-content find bar (`docs/spec.md:63`, `ui.md`: FindBar はヘッダー下).
 #[derive(Default)]
 pub struct FindBar {
     pub open: bool,
@@ -319,7 +287,6 @@ pub struct FindBar {
     pub current: usize,
 }
 
-/// The whole-version search and its last results.
 #[derive(Default)]
 pub struct SearchState {
     pub query: TextEdit,
@@ -328,7 +295,6 @@ pub struct SearchState {
     pub failure: Option<String>,
 }
 
-/// One window command reachable from the keyboard (`ui.md`, "Settings").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shortcut {
     NewTab,
@@ -348,19 +314,13 @@ pub enum Shortcut {
     Dismiss,
 }
 
-/// One binding and how Settings lists it.
 pub struct ShortcutBinding {
     pub shortcut: Shortcut,
     pub chord: rune::Chord,
-    /// The chord written for the user, with the platform's modifier names.
     pub keys: &'static str,
     pub label: &'static str,
 }
 
-/// The window's keyboard bindings.
-///
-/// Parts that handle their own keys (the diff's cursor, text fields) see them
-/// first, so these never compete with typing.
 pub fn shortcut_bindings() -> Vec<ShortcutBinding> {
     [
         (Shortcut::NewTab, "mod+t", "New tab"),
@@ -401,28 +361,18 @@ pub fn shortcut_bindings() -> Vec<ShortcutBinding> {
     .collect()
 }
 
-/// One side of an image comparison, as far as it can be shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ImageState {
-    /// The version does not contain the path.
     Missing,
-    /// A text file with no bytes.
     Empty,
-    /// Omitted by a read limit.
     TooLarge { size: u64 },
-    /// The version exists but could not be read.
     Unreadable(String),
-    /// Binary content in a format the app does not preview.
     Unsupported,
-    /// Not a binary image (text shown as a diff instead).
     NotAnImage,
-    /// A supported image ready for preview; the decoded handle lives on [`ImagePair`].
     Image,
 }
 
-/// Both sides of the image shown in Content.
 pub struct ImagePair {
-    /// The stamp of the content this pair was decoded from.
     pub stamp: ReadStamp,
     pub old: ImageState,
     pub new: ImageState,
@@ -430,26 +380,19 @@ pub struct ImagePair {
     pub new_image: Option<rune::Image>,
 }
 
-/// One tab's loaded data.
 #[derive(Default)]
 pub struct TabData {
     pub view: Option<LoadedView>,
     pub loading: bool,
-    /// This tab's Content pane model, built from its own view (`docs/architecture.md:34`).
     pub diff: DiffState,
-    /// Which change each diff file came from, for the Changes follow row.
     pub diff_changes: Vec<usize>,
-    /// What this tab's diff was built from.
     pub diff_signature: Option<DiffSignature>,
-    /// The conflict version the user chose for this tab (`docs/spec.md:47`).
     pub conflict: Option<ConflictSide>,
-    /// A history page after the first is being read.
     pub history_loading: bool,
     diff_loading: bool,
 }
 
 impl TabData {
-    /// A tab whose first read has already finished.
     pub fn loaded(view: LoadedView) -> TabData {
         TabData {
             view: Some(view),
@@ -458,7 +401,6 @@ impl TabData {
     }
 }
 
-/// The whole window.
 pub struct State {
     pub registry: Registry,
     pub tabs: Tabs,
@@ -474,61 +416,34 @@ pub struct State {
     pub tree_filter: TextEdit,
     pub commit_filter: TextEdit,
     pub commit_for_file: bool,
-    /// Transient notices and errors, shown as toasts above the footer.
     pub toasts: Vec<Toast>,
     next_toast: u64,
-    /// The frame clock: seconds since start, as last reported by `poll`.
     clock: f64,
     waker: Option<Waker>,
     pub overlay: Overlay,
     pub settings_category: usize,
-    /// The model used while no tab is open.
     empty_diff: DiffState,
-    /// The change row the visible diff file maps to, per tab.
     pub visible_change: HashMap<u64, usize>,
-    /// The Changes list should scroll to the visible diff's row.
     follow_change: bool,
-    /// The File view's layout handle, for restoring a line after a load or wrap toggle.
     pub code_layout: CodeLayoutHandle,
-    /// The Content pane's find bar.
     pub find: FindBar,
     find_query: String,
-    /// The whole-version search, kept per tab (`docs/architecture.md:34`).
     pub searches: HashMap<u64, SearchState>,
     empty_search: SearchState,
-    /// Decoded before/after images of the selected file.
     pub images: HashMap<u64, ImagePair>,
     pub image_cache: Option<rune::ImageCache>,
-    /// The Content pane must be laid out again on the next poll: a settings
-    /// change (wrap, diff layout) or a mode switch rebuilds it with the new
-    /// mode and puts the reading position back.
     pending_restore: bool,
-    /// The File view's anchor captured before a wrap toggle, restored once the
-    /// new layout settles (`docs/spec.md:84`).
     pending_anchor: Option<SourceAnchor>,
     anchor_wait: u8,
-    /// Where the last rebuild intended to put the reading position.
     pub(crate) restore_target: Option<RestoreTarget>,
-    /// The File view was asked for a whole comparison before its view loaded.
     pending_file_selection: bool,
-    /// The rebuilt diff's first visible rows have not been marked read yet.
     mark_visible_now: bool,
-    /// The displayed view came from an explicit selection or open, so rows on
-    /// screen may be marked read (`docs/spec.md:67-70`). A watcher refresh or a
-    /// tab-return recheck clears it until the user selects again.
     pub(crate) mark_reads: bool,
-    /// The next loaded view marks the rows it shows.
     mark_on_load: bool,
-    /// The window's keyboard bindings, also listed in Settings.
     pub shortcuts: Vec<ShortcutBinding>,
     pub drag: rune_kit::shell::TabDragState,
     pub tab_context: Option<(u64, rune::PointerPress)>,
-    /// The File Tree row the context menu is open for, with the worktree root
-    /// captured when it opened, so the absolute copy does not depend on the
-    /// tab still being active when an item is chosen.
     pub tree_context: Option<(RepoPath, PathBuf, rune::PointerPress)>,
-    /// The Commits row the context menu is open for, carrying its full OID
-    /// hex captured when it opened (never the truncated display form).
     pub commit_context: Option<(String, rune::PointerPress)>,
     pub window_width: f32,
     pub want_folder_pick: bool,
@@ -537,28 +452,19 @@ pub struct State {
     pub server: Option<Server>,
     pub watcher: Option<(Watcher, std::sync::mpsc::Receiver<WatchEvent>)>,
     pub watch_registration: Option<u64>,
-    /// The working directory the running watcher watches.
     pub watch_worktree: Option<PathBuf>,
-    /// The last point of every closed tab, restored on reopen (`docs/spec.md:12`).
     pub closed_points: HashMap<u64, StoredClosedTab>,
     pub backend: Backend,
     prefs: Prefs,
     limits: ReadLimits,
     dropped_frames: u64,
-    /// When the session was first marked as needing a save. Positions move
-    /// every frame while the user reads, so the write is deferred.
     session_dirty: Option<Instant>,
-    /// When the read records were first marked as needing a save.
     reads_dirty: Option<Instant>,
-    /// The pane rows the last frame built, with the state they came from.
     derived: RefCell<DerivedRows>,
-    /// The window's one toast timer, started by the first toast.
     toast_timer: Option<std::sync::mpsc::Sender<Instant>>,
 }
 
 impl State {
-    /// Loads settings, the registry and the session. `server` is the running
-    /// IPC endpoint, if this instance owns it.
     pub fn new(prefs: Prefs, shared: Arc<Shared>, server: Option<Server>) -> State {
         let settings = Settings::load(&prefs);
         let registry: Registry = prefs.get(crate::persist::REGISTRY_KEY).unwrap_or_default();
@@ -639,7 +545,6 @@ impl State {
         state
     }
 
-    /// Gives the background readers and the IPC queue a waker.
     pub fn setup(&mut self, waker: Waker) {
         self.waker = Some(waker.clone());
         self.backend.set_waker(waker.clone());
@@ -649,14 +554,10 @@ impl State {
         }
     }
 
-    // ----- toasts ---------------------------------------------------------------
-
-    /// Shows an info notice as a toast.
     pub fn notify_info(&mut self, text: impl Into<String>) {
         self.push_toast(ToastSeverity::Info, text.into());
     }
 
-    /// Shows an error as a toast.
     pub fn notify_error(&mut self, text: impl Into<String>) {
         self.push_toast(ToastSeverity::Error, text.into());
     }
@@ -666,9 +567,6 @@ impl State {
             ToastSeverity::Info => INFO_TOAST_SECS,
             ToastSeverity::Error => ERROR_TOAST_SECS,
         };
-        // The footer held one message, so the same notice repeated (a
-        // watcher reload failing the same way) must not stack copies:
-        // refresh the live one's deadline instead.
         if let Some(existing) = self
             .toasts
             .iter_mut()
@@ -688,14 +586,11 @@ impl State {
         self.schedule_toast_wake();
     }
 
-    /// Removes one toast (its close button); expiry is handled by `poll`.
     pub fn dismiss_toast(&mut self, id: u64) {
         self.toasts.retain(|toast| toast.id != id);
-        // The timer fired for the earliest notice: the rest need it again.
         self.schedule_toast_wake();
     }
 
-    /// Drops every toast whose deadline the frame clock has passed.
     fn expire_toasts(&mut self) -> bool {
         let before = self.toasts.len();
         let clock = self.clock;
@@ -703,11 +598,6 @@ impl State {
         self.toasts.len() != before
     }
 
-    /// Wakes the window when the earliest toast expires, so an idle window
-    /// still dismisses it on time; `poll` then removes it.
-    ///
-    /// One timer thread serves the window and is re-armed by every notice, so
-    /// a burst of toasts no longer spawns a sleeping thread each.
     fn schedule_toast_wake(&mut self) {
         let Some(waker) = self.waker.clone() else {
             return;
@@ -727,27 +617,21 @@ impl State {
             self.toast_timer = Some(timer);
             return;
         }
-        // No timer yet (or its thread is gone): start one.
         let timer = start_toast_timer(waker);
         let _ = timer.send(deadline);
         self.toast_timer = Some(timer);
     }
 
-    /// Applies background answers and queued requests before input routes.
     pub fn poll(&mut self, seconds: f64, tx: &mut Tx) -> bool {
         self.clock = seconds;
         self.flush_persistence();
         let mut changed = false;
         if self.expire_toasts() {
             changed = true;
-            // The timer fired for the notice that just went; the rest need it
-            // armed again.
             self.schedule_toast_wake();
         }
         for request in self.shared.drain() {
             match request {
-                // A fresh activation clears stale info notices, as the
-                // footer message slot was cleared; errors stay until expiry.
                 Request::Activate => {
                     self.toasts
                         .retain(|toast| toast.severity != ToastSeverity::Info);
@@ -890,7 +774,6 @@ impl State {
                     |item| matches!(item, ChangeItem::Change { index, .. } if *index == change),
                 )
             {
-                // Keep the Changes current row in view without touching history.
                 tx.scroll_to_instant("changes-list", 0.0, row as f32 * 30.0);
             }
         }
@@ -939,8 +822,6 @@ impl State {
                         return true;
                     }
                 };
-                // A working file can change between the initial stamp check
-                // and the user scrolling to this page.
                 let tab = self.tabs.get(ticket.tab).unwrap();
                 for (index, file) in &page.files {
                     view.read_rows[*index] = tab.reads.is_read(&file.key, &file.stamp);
@@ -968,7 +849,6 @@ impl State {
                     return false;
                 };
                 if tab.generation != ticket.generation || self.tabs.active() != Some(ticket.tab) {
-                    // An answer for an older request or a sleeping tab: drop it.
                     self.dropped_frames += 1;
                     return false;
                 }
@@ -1006,8 +886,6 @@ impl State {
                         if let Some(tab) = self.tabs.get_mut(ticket.tab) {
                             tab.failure = Some(error.clone());
                         }
-                        // A failed read never marks what it could not show
-                        // (`docs/spec.md:67-70`).
                         self.mark_reads = false;
                         self.mark_on_load = false;
                         self.notify_error(error);
@@ -1024,14 +902,10 @@ impl State {
                     return false;
                 };
                 if tab.generation != ticket.generation || self.tabs.active() != Some(ticket.tab) {
-                    // An answer for an older selection or a sleeping tab
-                    // (`docs/architecture.md:51`).
                     self.dropped_frames += 1;
                     return false;
                 }
                 let mode = tab.point().mode;
-                // Only a selection the user made may turn rows read
-                // (`docs/spec.md:67-70`).
                 let explicit = self.mark_reads;
                 match result {
                     Ok(file) => {
@@ -1048,8 +922,6 @@ impl State {
                         };
                         view.file = Some(file);
                         view.file_error = None;
-                        // The view now shows one file: the whole comparison's
-                        // copies belong to the previous selection.
                         view.files.clear();
                         view.file_failures.clear();
                         if explicit
@@ -1065,8 +937,6 @@ impl State {
                             }
                             self.persist_reads();
                         } else if explicit && mode == SourceMode::File {
-                            // Showing a working file whole marks the version on
-                            // disk read (`docs/spec.md:68`).
                             self.request_full_text_reads(ticket.tab);
                         }
                         self.rebuild_content(ticket.tab, Some(tx));
@@ -1083,8 +953,6 @@ impl State {
                             view.files.clear();
                             view.file_failures.clear();
                         }
-                        // A failed read never marks what it could not show
-                        // (`docs/spec.md:67-70`).
                         self.mark_reads = false;
                         self.mark_on_load = false;
                         self.notify_error(error);
@@ -1136,8 +1004,6 @@ impl State {
                         }
                     }
                     Err(error) => {
-                        // A failed read never marks what it could not show
-                        // (`docs/spec.md:67-70`).
                         failure = Some(error);
                     }
                 }
@@ -1165,8 +1031,6 @@ impl State {
         }
     }
 
-    /// Keeps a finished search only when it still belongs to the selected tab
-    /// and to the request that tab is waiting for (`docs/architecture.md:51`).
     fn apply_search(
         &mut self,
         ticket: Ticket,
@@ -1187,8 +1051,6 @@ impl State {
         {
             return false;
         }
-        // Landing the outcome ends the pending state, so the Searching…
-        // indicator leaves with this commit, superseded by its toast.
         let (text, is_error) = match &result {
             Ok(results) => (format!("{} matches", results.hits.len()), false),
             Err(error) => (error.clone(), true),
@@ -1215,8 +1077,6 @@ impl State {
         true
     }
 
-    /// Replaces the history of offset 0 and appends later pages
-    /// (`docs/spec.md:74`).
     fn apply_history(
         &mut self,
         tab: u64,
@@ -1246,10 +1106,6 @@ impl State {
         }
     }
 
-    // ----- images ---------------------------------------------------------------
-
-    /// Decodes the selected file's binary sides for the image comparison
-    /// (`docs/spec.md:59`).
     pub(crate) fn load_images(&mut self, tab_id: u64) {
         let Some(file) = self
             .views
@@ -1260,8 +1116,6 @@ impl State {
             self.images.remove(&tab_id);
             return;
         };
-        // The stamp decides a cache hit before anything is cloned out of the
-        // loaded file: a frame that shows the same sides does no work at all.
         let stamp = file.stamp.clone();
         if self
             .images
@@ -1300,14 +1154,10 @@ impl State {
         self.images.insert(tab_id, pair);
     }
 
-    /// The images of the active tab's selected file, if it was read.
     pub fn active_image_pair(&self) -> Option<&ImagePair> {
         self.images.get(&self.tabs.active()?)
     }
 
-    // ----- opening repositories -------------------------------------------------
-
-    /// Opens a directory: the closest repository containing it.
     pub fn open_path(&mut self, path: &Path) {
         match Repository::discover(path) {
             Ok(repo) => {
@@ -1328,7 +1178,6 @@ impl State {
                 self.apply_plan(plan);
             }
             Err(error) => {
-                // A registration that pointed here keeps its place with a way out.
                 if let Some(entry) = self
                     .registry
                     .entries()
@@ -1383,8 +1232,6 @@ impl State {
         }
     }
 
-    /// The point a closed tab left behind, when it was closed at this working
-    /// directory (`docs/spec.md:12`).
     fn stored_tab(&self, registration: u64, worktree: &Path) -> Option<StoredTab> {
         let closed = self.closed_points.get(&registration)?;
         if closed.worktree != worktree {
@@ -1442,20 +1289,15 @@ impl State {
         self.reload_explicit(id);
     }
 
-    /// Re-reads a tab's current point. Bumps the generation so older answers
-    /// are dropped.
     pub fn reload(&mut self, tab_id: u64) {
         self.reload_for(tab_id, false);
     }
 
-    /// Re-reads after the user explicitly chose what to show: the rows it
-    /// displays may become read.
     pub(crate) fn reload_explicit(&mut self, tab_id: u64) {
         self.reload_for(tab_id, true);
     }
 
     fn reload_for(&mut self, tab_id: u64, mark_reads: bool) {
-        // A sleeping tab keeps what it shows; only the selected tab reads.
         if self.tabs.active() != Some(tab_id) {
             return;
         }
@@ -1495,9 +1337,6 @@ impl State {
                 cancel: gitto_core::CancelToken::new(),
             },
         );
-        // A search this tab already ran is re-checked against its own version.
-        // The resolved scope is recomputed so an old revision from another
-        // working directory is never searched again (`docs/spec.md:63`).
         let request = self.searches.get(&tab_id).and_then(|search| {
             search.request.as_ref().map(|old| SearchRequest {
                 scope: self.search_scope_for(tab_id),
@@ -1527,22 +1366,11 @@ impl State {
         self.request_history(tab_id);
     }
 
-    /// Reads only the selected file of the view a tab already shows.
-    ///
-    /// Selecting a file used to list every change, rebuild the file tree,
-    /// re-walk the read records and re-request the history, although none of
-    /// that depends on which file is selected. When the tab already holds the
-    /// comparison it is on, a selection reads its own file and leaves the rest
-    /// of the view alone (`docs/architecture.md:45`).
-    ///
-    /// Returns false when there is nothing to keep, so the caller falls back to
-    /// a whole-view read.
     fn reload_file_only(&mut self, tab_id: u64, explicit: bool) -> bool {
         if self.tabs.active() != Some(tab_id) {
             return false;
         }
         let Some(selection) = self.selection.get(&tab_id).cloned() else {
-            // No selection is the whole comparison: that view must be read.
             return false;
         };
         let Some(tab) = self.tabs.get(tab_id) else {
@@ -1558,7 +1386,6 @@ impl State {
             return false;
         };
         if !comparison_matches(view, &point.request) {
-            // The shown view belongs to another comparison: read that one.
             return false;
         }
         let comparison = view.comparison.clone();
@@ -1566,8 +1393,6 @@ impl State {
         let change = match &selection {
             Selection::Change(id) => match change_index(&comparison, &view.changes, id) {
                 Some(index) => view.changes.changes.get(index).cloned(),
-                // The change the selection names is gone; the whole view has
-                // to say so.
                 None => return false,
             },
             Selection::Path(path) => view
@@ -1600,15 +1425,9 @@ impl State {
             selection,
             self.limits.clone(),
             conflict,
-            // The Content pane builds its diff from the contents
-            // (`rune_kit::diff::FileDiff::between_with`), so aligning the lines
-            // here would be work nobody reads.
             false,
             gitto_core::CancelToken::new(),
         );
-        // A per-file history is the only list a file selection changes; the
-        // whole-version list and a running search stay as they are
-        // (`docs/spec.md:74`).
         if self.commit_for_file {
             self.request_history(tab_id);
         }
@@ -1619,8 +1438,6 @@ impl State {
         self.request_history_page(tab_id, 0);
     }
 
-    /// Reads one page of a tab's history. `offset` 0 is the first page; later
-    /// pages append (`docs/spec.md:74`).
     fn request_history_page(&mut self, tab_id: u64, offset: usize) {
         let Some(tab) = self.tabs.get_mut(tab_id) else {
             return;
@@ -1640,8 +1457,6 @@ impl State {
         } else {
             None
         };
-        // The list keeps the anchor it was opened with; selecting a commit does
-        // not re-root it (`docs/spec.md:74`).
         let from = tab.history_from.clone();
         self.backend.request_history(
             Ticket {
@@ -1659,8 +1474,6 @@ impl State {
         );
     }
 
-    /// Appends the next hundred commits when the list reached its end
-    /// (`docs/spec.md:74`).
     pub fn load_more_history(&mut self) {
         let Some(id) = self.tabs.active() else {
             return;
@@ -1680,9 +1493,6 @@ impl State {
         self.request_history_page(id, next);
     }
 
-    // ----- commands -------------------------------------------------------------
-
-    /// Selects a change row from the Changes pane.
     pub fn select_change(&mut self, index: usize) {
         let Some(tab) = self.tabs.active() else {
             return;
@@ -1713,7 +1523,6 @@ impl State {
         self.persist_session();
     }
 
-    /// Selects a path from the tree or a breadcrumb.
     pub fn select_path(&mut self, path: RepoPath) {
         let Some(tab) = self.tabs.active() else {
             return;
@@ -1738,7 +1547,6 @@ impl State {
         self.persist_session();
     }
 
-    /// Switches the Content pane between Diff and File.
     pub fn set_mode(&mut self, mode: SourceMode) {
         let Some(id) = self.tabs.active() else {
             return;
@@ -1746,7 +1554,6 @@ impl State {
         if self.tabs.get(id).map(|tab| tab.point().mode) == Some(mode) {
             return;
         }
-        // A deleted line keeps the version it came from (`docs/spec.md:57`).
         let cursor = self.active_diff().cursor();
         let from_old_side = cursor.is_some_and(|cursor| cursor.at.side == Side::Old);
         if let Some(tab) = self.tabs.get_mut(id) {
@@ -1766,7 +1573,6 @@ impl State {
             tab.navigation.record(next);
         }
         let tab = self.tabs.active().unwrap();
-        // Whether the File view now has a file to show.
         let mut selected = false;
         if mode == SourceMode::File {
             match self.file_target(tab, from_old_side) {
@@ -1786,33 +1592,23 @@ impl State {
                 }
                 None => {
                     if !self.selection.contains_key(&tab) {
-                        // The whole view has not loaded yet; pick a file once it has.
                         self.pending_file_selection = true;
                     }
                 }
             }
         }
         if self.file_is_loaded(tab) {
-            // Everything the pane needs is already read, so the switch is
-            // local and waits on no Git call (`docs/architecture.md:45`).
             match mode {
                 SourceMode::Diff => {
-                    // The retained model still matches its signature, so the
-                    // rebuild has to be asked for: the pane scrolls back to the
-                    // line it was reading (`docs/spec.md:57`).
                     if let Some(data) = self.views.get_mut(&tab) {
                         data.diff_signature = None;
                     }
                     self.pending_restore = true;
                 }
                 SourceMode::File => {
-                    // Showing a working file whole marks the version on disk
-                    // read (`docs/spec.md:68`).
                     if selected {
                         self.request_full_text_reads(tab);
                     }
-                    // The model is built when the pane shows it; only where the
-                    // File view reads from is restored (`docs/spec.md:57`).
                     self.pending_restore = true;
                 }
             }
@@ -1822,7 +1618,6 @@ impl State {
         self.persist_session();
     }
 
-    /// Whether the shown view already holds the file the tab's selection names.
     fn file_is_loaded(&self, tab_id: u64) -> bool {
         let Some(tab) = self.tabs.get(tab_id) else {
             return false;
@@ -1853,15 +1648,12 @@ impl State {
                 change.new_path.as_ref() == Some(path) || change.old_path.as_ref() == Some(path)
             }) {
                 Some(change) => (change.old_path.as_ref(), change.new_path.as_ref()),
-                // A path the comparison does not change is read as both sides.
                 None => (Some(path), Some(path)),
             },
         };
         file.key.old_path.as_ref() == old_path && file.key.new_path.as_ref() == new_path
     }
 
-    /// The file and version the File view should show: the diff cursor's line
-    /// when it sits on one, else the selected file (`docs/spec.md:57`).
     fn file_target(
         &self,
         tab: u64,
@@ -1929,7 +1721,6 @@ impl State {
         }
     }
 
-    /// Navigates to another comparison in the active tab.
     pub fn navigate(&mut self, request: ViewRequest) {
         let Some(id) = self.tabs.active() else {
             return;
@@ -1951,8 +1742,6 @@ impl State {
             tab.navigation.record(next);
         }
         self.selection.remove(&id);
-        // A comparison that cannot be resolved must say so, not keep showing the
-        // previous view under the new range.
         if matches!(request, ViewRequest::Compare(_) | ViewRequest::Revision(_)) {
             self.views.remove(&id);
             self.images.remove(&id);
@@ -2001,7 +1790,6 @@ impl State {
         self.persist_session();
     }
 
-    /// Records the visible line of the Content pane without adding history.
     pub fn note_line(&mut self, line: u32) {
         let Some(id) = self.tabs.active() else {
             return;
@@ -2010,7 +1798,6 @@ impl State {
             return;
         };
         if tab.point().line == line {
-            // A frame that did not move the position writes nothing.
             return;
         }
         let mut next = tab.point().clone();
@@ -2019,7 +1806,6 @@ impl State {
         self.mark_session_dirty();
     }
 
-    /// Closes a tab. The registration stays (`docs/spec.md:19`).
     pub fn close_tab(&mut self, id: u64) {
         if let Some(tab) = self.tabs.get(id) {
             let closed = StoredClosedTab {
@@ -2060,9 +1846,6 @@ impl State {
 
     pub fn activate_tab(&mut self, id: u64) {
         if self.tabs.active() == Some(id) {
-            // Already on screen: no watcher to restart and no read to redo. A
-            // tab that is picked again still marks no row read until the user
-            // selects (`docs/spec.md:69`).
             self.mark_reads = false;
             self.mark_on_load = false;
             return;
@@ -2083,11 +1866,6 @@ impl State {
         self.persist_session();
     }
 
-    /// Releases re-fetchable display data for every non-active tab.
-    ///
-    /// Reading positions, navigation history, selections, expanded folders,
-    /// folded change groups, conflict side choices, and search queries stay
-    /// intact so returning to a tab restores its exact place on reload.
     fn evict_dormant_tabs(&mut self) {
         let active = self.tabs.active();
         self.views.retain(|id, data| {
@@ -2116,7 +1894,6 @@ impl State {
         });
     }
 
-    /// Selects the tab of a registration, as the tab strip's string keys address it.
     pub fn activate_registration(&mut self, registration: u64) {
         if let Some(tab) = self.tabs.tab_of_registration(registration) {
             let id = tab.id;
@@ -2124,7 +1901,6 @@ impl State {
         }
     }
 
-    /// Closes the tab of a registration, from the tab strip.
     pub fn close_registration(&mut self, registration: u64) {
         if let Some(tab) = self.tabs.tab_of_registration(registration) {
             let id = tab.id;
@@ -2132,8 +1908,6 @@ impl State {
         }
     }
 
-    /// Applies a drag reorder from the tab strip and saves the new order
-    /// (`docs/spec.md:38`, `docs/spec.md:84`).
     pub fn reorder_tab(&mut self, registration: &str, from: usize, to: usize) {
         let Ok(registration) = registration.parse::<u64>() else {
             return;
@@ -2152,8 +1926,6 @@ impl State {
         self.persist_session();
     }
 
-    /// Unregisters a repository: its tab and browsing records go, the
-    /// repository on disk stays (`docs/spec.md:19`).
     pub fn unregister(&mut self, registration: u64) {
         let active_before = self.tabs.active();
         let tabs: Vec<u64> = self
@@ -2205,7 +1977,6 @@ impl State {
         self.persist_all();
     }
 
-    /// Confirms switching a tab to another working directory.
     pub fn confirm_worktree(&mut self) {
         if let Overlay::ConfirmWorktree {
             tab,
@@ -2230,7 +2001,6 @@ impl State {
         }
     }
 
-    /// Shows the folder picker and opens the chosen directory.
     pub fn pick_folder(&mut self, tx: &mut Tx) {
         tx.open_folder(
             rune::FileDialogOptions {
@@ -2257,22 +2027,15 @@ impl State {
             return;
         };
         let worktree = entry.worktree.clone();
-        // The registration id survives a working-directory switch, so the
-        // watcher is restarted when the directory it watches changes
-        // (`docs/spec.md:17`).
         if self.watch_registration == Some(registration)
             && self.watch_worktree.as_deref() == Some(worktree.as_path())
         {
             return;
         }
-        // Stopping the old watcher joins its debounce thread, which may be
-        // waiting out a window: a tab switch must not wait for it.
         self.stop_watch();
         let Ok(repo) = Repository::discover(&worktree) else {
             return;
         };
-        // The watcher wakes the window itself, so a change lands on the frame
-        // it is reported instead of on the next poll.
         let waker = self.waker.clone().map(|waker| {
             let wake = move || waker();
             Box::new(wake) as Box<dyn Fn() + Send + 'static>
@@ -2289,7 +2052,6 @@ impl State {
         }
     }
 
-    /// Stops the running watcher without waiting for its debounce thread.
     fn stop_watch(&mut self) {
         if let Some((watcher, _)) = self.watcher.take() {
             discard_watcher(watcher);
@@ -2298,10 +2060,7 @@ impl State {
         self.watch_worktree = None;
     }
 
-    /// Asks the worker for the read marks a whole working file produces.
     fn request_full_text_reads(&mut self, tab_id: u64) {
-        // Showing an old version is not reading the file on disk
-        // (`docs/spec.md:68`).
         if self
             .tabs
             .get(tab_id)
@@ -2341,11 +2100,7 @@ impl State {
         );
     }
 
-    /// The read records of one registration, memory first, then the saved ones.
     fn stored_records(&self, registration: u64) -> Vec<StoredRead> {
-        // A read is identified by its key, so the saved list is filtered
-        // against the tabs' own records in one pass instead of comparing every
-        // pair of records.
         let mut keys: HashSet<ReadKey> = HashSet::new();
         let mut records: Vec<StoredRead> = Vec::new();
         for tab in self.tabs.entries() {
@@ -2377,9 +2132,6 @@ impl State {
     fn persist_reads(&mut self) {
         self.reads_dirty = None;
         let mut records: Vec<StoredRead> = Vec::new();
-        // Identity includes both paths: a deletion has only its old path, and
-        // two reads of the same new path from different old paths are
-        // different records.
         let mut seen: HashSet<ReadKey> = HashSet::new();
         for tab in self.tabs.entries() {
             for (key, stamp) in tab.reads.records() {
@@ -2401,8 +2153,6 @@ impl State {
         self.reads.records = records;
         let _ = self.reads.save(&mut self.prefs);
     }
-
-    // ----- persistence ----------------------------------------------------------
 
     pub fn persist_session(&mut self) {
         self.session_dirty = None;
@@ -2438,23 +2188,14 @@ impl State {
         }
     }
 
-    /// Notes that the session changed; `poll` writes it once the debounce
-    /// passes.
-    ///
-    /// The reading position moves every frame while the user reads, and a
-    /// session snapshot costs more than the move itself, so a steady scroll
-    /// must not write one per frame.
     fn mark_session_dirty(&mut self) {
         self.session_dirty.get_or_insert_with(Instant::now);
     }
 
-    /// Notes that the read records changed; `poll` writes them once the
-    /// debounce passes.
     fn mark_reads_dirty(&mut self) {
         self.reads_dirty.get_or_insert_with(Instant::now);
     }
 
-    /// Writes the saves the debounce deferred and that are now due.
     fn flush_persistence(&mut self) {
         if self.session_dirty.is_some_and(persist_due) {
             self.persist_session();
@@ -2476,14 +2217,12 @@ impl State {
         self.persist_session();
     }
 
-    /// Saves appearance changes and applies them immediately.
     pub fn save_settings(&mut self) {
         let _ = self.settings.save(&mut self.prefs);
         self.pending_restore = true;
         self.persist_session();
     }
 
-    /// Turns wrapping on or off, keeping the File view's anchored line in place.
     pub fn toggle_wrap(&mut self) {
         if self.tabs.active_tab().map(|tab| tab.point().mode) == Some(SourceMode::File) {
             self.pending_anchor = self.code_layout.read_anchor();
@@ -2540,7 +2279,6 @@ impl State {
             let id = tab.id;
             self.tabs.activate(id);
         }
-        // Only the selected tab reads; the others restore when they are picked.
         if let Some(active) = self.tabs.active() {
             let registration = self.tabs.get(active).map(|tab| tab.registration);
             if let Some(registration) = registration {
@@ -2552,8 +2290,6 @@ impl State {
         }
     }
 
-    // ----- helpers for the view -------------------------------------------------
-
     pub fn tab_data(&self, id: u64) -> Option<&TabData> {
         self.views.get(&id)
     }
@@ -2562,7 +2298,6 @@ impl State {
         self.views.get_mut(&id)
     }
 
-    /// The selected tab's own diff model.
     pub fn active_diff(&self) -> &DiffState {
         self.tabs
             .active()
@@ -2578,7 +2313,6 @@ impl State {
         &mut self.views.entry(id).or_default().diff
     }
 
-    /// Which change each diff file of the selected tab came from.
     pub fn diff_changes(&self) -> &[usize] {
         self.tabs
             .active()
@@ -2587,7 +2321,6 @@ impl State {
             .unwrap_or_default()
     }
 
-    /// The selected tab's search state.
     pub fn search(&self) -> &SearchState {
         self.tabs
             .active()
@@ -2602,16 +2335,11 @@ impl State {
         self.searches.entry(id).or_default()
     }
 
-    /// Whether the selected tab's search is still running: a request is in
-    /// flight and no outcome has landed for it yet. Shown as a state-bound
-    /// toast (never a timer): present exactly while pending, and the
-    /// outcome removes it by landing results or a failure.
     pub fn searching(&self) -> bool {
         let search = self.search();
         search.request.is_some() && search.results.is_none() && search.failure.is_none()
     }
 
-    /// The change row the selection names in the selected tab's current view.
     pub fn selected_change_index(&self) -> Option<usize> {
         let id = self.tabs.active()?;
         let view = self.active_view()?;
@@ -2623,7 +2351,6 @@ impl State {
         }
     }
 
-    /// The index of the change a selection names in one tab's view.
     fn change_index_of(&self, tab_id: u64, selection: &Selection) -> Option<usize> {
         let view = self.views.get(&tab_id)?.view.as_ref()?;
         match selection {
@@ -2641,12 +2368,6 @@ impl State {
             .and_then(|data| data.view.as_ref())
     }
 
-    /// Byte size of the single file the Content pane shows, if any.
-    ///
-    /// Mirrors the File view's side choice (`file_side` with `New`): the new
-    /// side, or the old side of a deletion. `None` when no single file is
-    /// displayed (whole-comparison diff, before load, a failure), when the
-    /// displayed side is absent, or when it has no byte size (a submodule).
     pub fn active_file_size(&self) -> Option<u64> {
         let file = self.active_view()?.file.as_ref()?;
         content_size(&file_side(file, VersionSide::New).state)
@@ -2662,7 +2383,6 @@ impl State {
             .unwrap_or(false)
     }
 
-    /// Whether a tree row is unread: a changed path with no read change row.
     pub fn tree_unread(&self, path: &RepoPath) -> bool {
         let Some(view) = self.active_view() else {
             return false;
@@ -2677,7 +2397,6 @@ impl State {
         false
     }
 
-    /// The flattened rows of the file tree, respecting expansion.
     pub fn tree_rows(&self) -> Vec<TreeRow> {
         let Some(tab) = self.tabs.active() else {
             return Vec::new();
@@ -2714,7 +2433,6 @@ impl State {
             .unwrap_or_default()
     }
 
-    /// Expands the folders above a path so the File Tree shows it.
     fn reveal(&mut self, tab: u64, path: &RepoPath) {
         let mut parent = path.parent();
         let expanded = self.expanded.entry(tab).or_default();
@@ -2750,7 +2468,6 @@ impl State {
             .unwrap_or_default()
     }
 
-    /// The selected tab's loaded history, newest first.
     pub fn commits(&self) -> &[gitto_core::CommitInfo] {
         self.tabs
             .active()
@@ -2759,8 +2476,6 @@ impl State {
             .unwrap_or_default()
     }
 
-    /// Exact commit total for the active tab's endpoint and path, even
-    /// when only the first pages are loaded.
     pub fn commit_count(&self) -> usize {
         self.history_for_active().map_or(0, |page| page.total)
     }
@@ -2771,7 +2486,6 @@ impl State {
             .unwrap_or_default()
     }
 
-    /// The Changes list with its group headers (`docs/spec.md:63`).
     pub fn change_items(&self) -> Vec<ChangeItem> {
         let Some(view) = self.active_view() else {
             return Vec::new();
@@ -2823,7 +2537,6 @@ impl State {
         }
     }
 
-    /// The comparison's human name for the status bar.
     pub fn comparison_label(&self) -> String {
         let Some(tab) = self.tabs.active_tab() else {
             return String::new();
@@ -2871,7 +2584,6 @@ impl State {
             .collect()
     }
 
-    /// Installs the `gitto` launcher next to the app (`docs/spec.md:23`).
     pub fn install_launcher(&mut self) {
         let Ok(executable) = std::env::current_exe() else {
             self.notify_error("could not find the running app");
@@ -2899,8 +2611,6 @@ impl State {
             Err(error) => self.notify_error(error),
         }
     }
-
-    // ----- commands used by the view -------------------------------------------
 
     pub fn open_revisions(&mut self) {
         if let Some(picker) = self.revision_picker() {
@@ -3042,7 +2752,6 @@ impl State {
         }
     }
 
-    /// The name field of one side, for the text input's edit handler.
     pub fn compare_name_mut(&mut self, from: bool) -> &mut TextEdit {
         let Overlay::Compare { draft } = &mut self.overlay else {
             unreachable!("the Compare name field is only edited in its overlay");
@@ -3078,7 +2787,6 @@ impl State {
         }
     }
 
-    /// Swaps the two sides, keeping their names and commits with them.
     pub fn compare_swap(&mut self) {
         if let Some(draft) = self.compare_draft_mut() {
             draft.picker = None;
@@ -3086,8 +2794,6 @@ impl State {
         }
     }
 
-    /// Opens the comparison the draft describes; the core resolves it and its
-    /// error is shown when it cannot be resolved (`docs/spec.md:49`).
     pub fn compare_submit(&mut self) {
         let Some(draft) = self.compare_draft() else {
             return;
@@ -3107,9 +2813,6 @@ impl State {
         self.overlay = Overlay::None;
     }
 
-    // ----- find in the open content -------------------------------------------
-
-    /// Opens the find bar for the open content and searches what is loaded.
     pub fn open_find(&mut self) {
         self.find.open = true;
         self.find.current = 0;
@@ -3125,7 +2828,6 @@ impl State {
         self.active_diff_mut().set_selection(None);
     }
 
-    /// The current match's line, for the File view's line highlight.
     pub fn find_current_line(&self) -> Option<u32> {
         if !self.find.open {
             return None;
@@ -3133,8 +2835,6 @@ impl State {
         self.find.matches.get(self.find.current).map(|m| m.line)
     }
 
-    // With no selection the pane shows a diff even if the next selected
-    // file will open in File mode.
     fn find_mode(&self) -> Option<SourceMode> {
         let tab = self.tabs.active_tab()?;
         Some(if self.selection.contains_key(&tab.id) {
@@ -3144,8 +2844,6 @@ impl State {
         })
     }
 
-    /// Re-finds in the content now loaded; called on every query or content change
-    /// (`docs/spec.md:63`: content changes re-check the matches).
     pub fn recompute_find(&mut self) {
         let query = self.find.query.text.to_lowercase();
         let mut matches = Vec::new();
@@ -3216,7 +2914,6 @@ impl State {
         if mode == Some(SourceMode::Diff)
             && let Some(found) = self.find.matches.get(self.find.current).cloned()
         {
-            // Highlight the current match's line until the user moves to another.
             let side = if found.old_side { Side::Old } else { Side::New };
             self.active_diff_mut().set_selection(Some(LineRange::line(
                 found.file,
@@ -3225,7 +2922,6 @@ impl State {
         }
     }
 
-    /// Moves to the next or previous match, wrapping around.
     pub fn find_next(&mut self, forward: bool, tx: &mut Tx) {
         let len = self.find.matches.len();
         if len == 0 {
@@ -3258,13 +2954,10 @@ impl State {
         }
     }
 
-    // ----- whole-version search ------------------------------------------------
-
     pub fn open_search(&mut self) {
         self.overlay = Overlay::Search;
     }
 
-    /// The conflict versions that exist for the open file (`docs/spec.md:47`).
     pub fn conflict_sides(&self) -> Vec<(ConflictSide, &'static str, bool)> {
         let Some(conflicts) = self
             .active_view()
@@ -3300,7 +2993,6 @@ impl State {
         .collect()
     }
 
-    /// Reads one side of a conflicted file (`docs/spec.md:47`).
     pub fn set_conflict_side(&mut self, side: ConflictSide) {
         let Some(id) = self.tabs.active() else {
             return;
@@ -3322,7 +3014,6 @@ impl State {
         self.reload_explicit(id);
     }
 
-    /// The command a key event makes, if any.
     pub fn shortcut_for(&self, event: &KeyEvent) -> Option<Shortcut> {
         self.shortcuts
             .iter()
@@ -3330,7 +3021,6 @@ impl State {
             .map(|binding| binding.shortcut)
     }
 
-    /// Selects the next or previous tab, wrapping.
     pub fn cycle_tab(&mut self, forward: bool) {
         let Some(active) = self.tabs.active() else {
             return;
@@ -3351,7 +3041,6 @@ impl State {
         self.activate_tab(id);
     }
 
-    /// Which version one tab's search runs against.
     fn search_scope_for(&self, tab_id: u64) -> SearchScope {
         match self.tabs.get(tab_id).map(|tab| tab.point().request.clone()) {
             Some(ViewRequest::Commit(oid)) => SearchScope::Revision(oid),
@@ -3370,8 +3059,6 @@ impl State {
         }
     }
 
-    /// Runs the search over the browsed version and keeps the request so a
-    /// content change can re-check it.
     pub fn run_search(&mut self) {
         let query = self.search().query.text.trim().to_owned();
         if query.is_empty() {
@@ -3409,7 +3096,6 @@ impl State {
             .request_search(ticket, &worktree, request, self.limits.clone());
     }
 
-    /// A match can be outside the diff, so open the full file.
     pub fn open_search_hit(&mut self, path: RepoPath, line: u32) {
         let Some(id) = self.tabs.active() else {
             return;
@@ -3461,7 +3147,6 @@ impl State {
         if stacked {
             layout.visibility.commits = false;
         }
-        // Folded panes take no space; the footer icons reopen them.
         let widths = layout.widths(self.window_width);
         (widths, stacked)
     }
@@ -3477,12 +3162,6 @@ impl State {
         }
     }
 
-    /// Expands every folder in the active tree. This mirrors
-    /// [`Self::collapse_all`]'s scope: both rewrite the tab's whole
-    /// expanded set, so neither is limited to the rows a filter shows.
-    /// Under an active filter the visible rows barely change (matching
-    /// folders auto-open either way); the difference surfaces when the
-    /// filter clears.
     pub fn expand_all(&mut self) {
         let Some(tab) = self.tabs.active() else {
             return;
@@ -3506,11 +3185,9 @@ impl State {
     }
 
     pub fn focus_tree_filter(&mut self) {
-        // The filter field is always visible; clearing it restores the whole tree.
         self.tree_filter = TextEdit::default();
     }
 
-    /// Divider drags convert a ratio back into the points the user chose.
     pub fn set_files_ratio(&mut self, ratio: f32) {
         if self.layout.focus || !self.layout.visibility.files {
             return;
@@ -3576,18 +3253,9 @@ impl State {
         self.persist_session();
     }
 
-    // ----- diff model -----------------------------------------------------------
-
-    /// Settles the Content pane after a read.
-    ///
-    /// A pane showing a file never draws the diff model, so building it would
-    /// be work nobody reads: only the File view's reading position is settled
-    /// here, and the model is built when the pane switches to Diff.
     fn rebuild_content(&mut self, tab_id: u64, tx: Option<&mut Tx>) {
         let mode = self.tabs.get(tab_id).map(|tab| tab.point().mode);
         if mode == Some(SourceMode::File) && self.selection.contains_key(&tab_id) {
-            // A File pane's read marks come from opening the whole file
-            // (`docs/spec.md:68`), never from the rows a rebuild would show.
             self.mark_on_load = false;
             let point = self.tabs.get(tab_id).map(|tab| tab.point().clone());
             if let Some(point) = point {
@@ -3598,9 +3266,6 @@ impl State {
         self.rebuild_diff(tab_id, tx);
     }
 
-    /// Builds the Content pane's diff from the loaded view: every file of the
-    /// whole comparison in one scroll, or the selected file alone
-    /// (`ui.md`, "Content"; `docs/spec.md:57`).
     pub fn rebuild_diff(&mut self, tab_id: u64, tx: Option<&mut Tx>) {
         let Some(tab) = self.tabs.get(tab_id) else {
             return;
@@ -3663,9 +3328,6 @@ impl State {
             data.diff.show_only(if single { Some(0) } else { None });
             data.diff_signature = Some(signature);
         }
-        // Only a load the user asked for may turn the rows it shows read; a
-        // watcher refresh leaves them unread until the next selection
-        // (`docs/spec.md:69`).
         self.mark_visible_now = self.mark_on_load;
         self.mark_on_load = false;
         if self.tabs.active() == Some(tab_id) {
@@ -3676,8 +3338,6 @@ impl State {
         }
     }
 
-    /// Returns to the saved line after a load, a tab switch or a wrap toggle
-    /// (`docs/spec.md:84`).
     fn restore_position(
         &mut self,
         single: bool,
@@ -3723,7 +3383,6 @@ impl State {
         }
     }
 
-    /// Which diff file shows `path`'s change, for the saved diff position.
     pub fn diff_file_for_path(&self, path: Option<&RepoPath>) -> Option<usize> {
         let path = path?;
         let view = self.active_view()?;
@@ -3734,8 +3393,6 @@ impl State {
         })
     }
 
-    /// Records which change row the diff's visible file maps to, without adding
-    /// history or moving focus (`ui.md`, "ペイン間の同期").
     pub fn note_visible_file(&mut self, file: usize) {
         let Some(id) = self.tabs.active() else {
             return;
@@ -3751,7 +3408,6 @@ impl State {
         }
     }
 
-    /// The line the visible diff starts at, kept for the session position.
     fn note_diff_position(&mut self, change: usize, line: u32) -> bool {
         let Some(id) = self.tabs.active() else {
             return false;
@@ -3801,8 +3457,6 @@ impl State {
         {
             return;
         }
-        // Find needs the entire comparison. One streamed pass avoids
-        // repeatedly rebuilding and searching the same prefix.
         let end = if self.find.open && !self.find.query.text.is_empty() {
             view.changes.changes.len()
         } else {
@@ -3822,8 +3476,6 @@ impl State {
         );
     }
 
-    /// Marks the files whose diff rows are on screen read, and follows the
-    /// current file in Changes (`docs/spec.md:63`, `docs/spec.md:67`).
     pub fn mark_visible_diff(&mut self, range: std::ops::Range<usize>) -> bool {
         if !range.is_empty()
             && range.end.saturating_add(range.len()) >= self.active_diff().row_count()
@@ -3881,8 +3533,6 @@ impl State {
             changed = true;
         }
         if !self.mark_reads {
-            // The view was refreshed by the watcher or on tab return; showing it
-            // again is not reading it (`docs/spec.md:69`).
             return changed;
         }
         let mut marks: Vec<(gitto_core::ReadKey, gitto_core::ReadStamp, usize)> = Vec::new();
@@ -3969,7 +3619,6 @@ impl State {
         self.close_overlay();
     }
 
-    /// Sets up a pending relocate target after the folder picker answered.
     fn finish_relocate(&mut self, path: &Path) {
         let Some(registration) = self.relocate.take() else {
             return;
@@ -4015,8 +3664,6 @@ impl State {
 
 impl Drop for State {
     fn drop(&mut self) {
-        // The window is going away: write what the debounce still holds, so a
-        // position moved just before closing is not lost.
         if self.session_dirty.is_some() {
             self.persist_session();
         }
@@ -4026,7 +3673,6 @@ impl Drop for State {
     }
 }
 
-/// What a diff was built from; the model is rebuilt only when one of these changes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct DiffSignature {
     tab: u64,
@@ -4038,8 +3684,6 @@ pub struct DiffSignature {
 }
 
 impl DiffSignature {
-    /// Whether two signatures describe the same underlying diff files, differing
-    /// only in display options (`layout`, `wrap`).
     fn same_source(&self, other: &DiffSignature) -> bool {
         self.tab == other.tab
             && self.generation == other.generation
@@ -4048,7 +3692,6 @@ impl DiffSignature {
     }
 }
 
-/// Preserve interaction with the existing prefix when Rune reindexes rows.
 fn append_diffs(diff: &mut DiffState, page: Vec<FileDiff>) {
     let cursor = diff.cursor();
     let selection = diff.selection();
@@ -4106,14 +3749,12 @@ fn append_diffs(diff: &mut DiffState, page: Vec<FileDiff>) {
     diff.set_selection(selection);
 }
 
-/// Where a rebuilt Content pane should scroll to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RestoreTarget {
     Diff { file: usize, line: u32 },
     File { line: u32 },
 }
 
-/// The change a selection points at, for the diff header and read rows.
 fn change_for_selection<'a>(
     view: &'a LoadedView,
     selection: Option<&Selection>,
@@ -4129,8 +3770,6 @@ fn change_for_selection<'a>(
     }
 }
 
-/// The version of a file the Content pane shows as text: the new side, or the
-/// old side of a deletion.
 pub(crate) fn file_side(file: &LoadedFile, side: VersionSide) -> &gitto_core::SideContent {
     match side {
         VersionSide::Old => &file.view.old,
@@ -4145,12 +3784,6 @@ fn file_side_text(file: &LoadedFile, side: VersionSide) -> Option<&str> {
     crate::load::side_text(file_side(file, side))
 }
 
-/// Byte size of one loaded version, as shown in the footer.
-///
-/// Text, binary and too-large versions carry their true size
-/// (`ContentState::Binary`/`TooLarge` record it even when the bytes were
-/// not kept); a symlink's size is its target string. An absent or
-/// unreadable version, and a submodule (a commit, not bytes), have none.
 pub(crate) fn content_size(state: &gitto_core::ContentState) -> Option<u64> {
     use gitto_core::ContentState;
     match state {
@@ -4163,8 +3796,6 @@ pub(crate) fn content_size(state: &gitto_core::ContentState) -> Option<u64> {
     }
 }
 
-/// Classifies one side of an image comparison without decoding it
-/// (`docs/spec.md:59`: 空・サイズ超過・バイナリ・失敗を区別する).
 pub fn image_state(path: &str, content: &gitto_core::ContentState) -> ImageState {
     use gitto_core::ContentState;
     match content {
@@ -4182,7 +3813,6 @@ pub fn image_state(path: &str, content: &gitto_core::ContentState) -> ImageState
     }
 }
 
-/// Why an image side is not drawn, in the user's terms.
 pub fn image_state_label(state: &ImageState) -> Option<String> {
     match state {
         ImageState::Missing => Some("This side has no file.".to_owned()),
@@ -4198,16 +3828,11 @@ pub fn image_state_label(state: &ImageState) -> Option<String> {
     }
 }
 
-/// Extensions the image viewer can try, matching the decoders Rune ships.
 const IMAGE_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tif", "tiff", "avif", "heic", "heif",
     "jxl", "exr", "svg", "svgz", "ktx2",
 ];
 
-/// Whether the path names an image and the bytes look like one.
-///
-/// The extension decides, with a magic-number fallback so a renamed image still
-/// previews while arbitrary binaries stay "no preview".
 fn is_image(path: &str, bytes: &[u8]) -> bool {
     let extension = path
         .rsplit_once('.')
@@ -4233,7 +3858,6 @@ fn image_magic(bytes: &[u8]) -> bool {
         }
 }
 
-/// One endpoint as the status bar and the Compare overlay name it.
 pub fn endpoint_label(endpoint: &Endpoint) -> String {
     match endpoint {
         Endpoint::Head => "HEAD".to_owned(),
@@ -4246,7 +3870,6 @@ pub fn endpoint_label(endpoint: &Endpoint) -> String {
     }
 }
 
-/// One row of the Changes pane.
 #[derive(Clone)]
 pub enum ChangeItem {
     Folder {
@@ -4266,8 +3889,6 @@ pub enum ChangeItem {
     },
 }
 
-/// One directory of the Changes tree: the folders and files directly under
-/// it, with `unread` propagated from every descendant file.
 struct ChangeFolder {
     path: RepoPath,
     folders: BTreeMap<RepoPath, ChangeFolder>,
@@ -4348,28 +3969,16 @@ fn push_change_folder(
     }));
 }
 
-/// One visible row of the file tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TreeRow {
     pub path: RepoPath,
     pub name: String,
     pub depth: usize,
     pub is_dir: bool,
-    /// The change kind the row's status dot takes its colour from, if the
-    /// path changed at all. See `mark_status` for how a mark that carries
-    /// several kinds (staged and unstaged, or a whole folder) reduces to one.
     pub status: Option<ChangeStatus>,
     pub unread: bool,
 }
 
-/// The one status a tree row's dot shows for a node's mark.
-///
-/// A mark can hold a staged and an unstaged status at once (a file staged
-/// then edited again), and a folder's mark merges its descendants'
-/// (`gitto-core` keeps the first status seen in each slot). The dot shows,
-/// in order: a conflict, then the unstaged status — index against disk, the
-/// side the tree itself displays — then the staged one. `None` exactly when
-/// the mark is not changed, so who shows a dot is unchanged.
 fn mark_status(mark: Option<&ChangeMark>) -> Option<ChangeStatus> {
     let mark = mark?;
     if mark.conflicted {
@@ -4388,30 +3997,16 @@ fn folders_first<'a>(
         .chain(nodes.filter(|n| n.kind != NodeKind::Directory))
 }
 
-/// What one pass over the tree collects for the row builder.
-///
-/// The rows used to walk every subtree for every folder row and scan the whole
-/// change list for every file row; these sets are filled by one visit per node
-/// and one visit per changed path instead.
 #[derive(Default)]
 struct TreeWalk<'a> {
-    /// Changed paths whose change row is not read.
     unread_paths: HashSet<&'a RepoPath>,
-    /// Folders with an unread descendant.
     unread_folders: HashSet<&'a RepoPath>,
-    /// Folders whose own path or a descendant matches the filter.
     matched_folders: HashSet<&'a RepoPath>,
-    /// Files whose path matches the filter.
     matched_files: HashSet<&'a RepoPath>,
 }
 
-/// Fills `walk` bottom-up: every node is visited once.
-///
-/// Returns whether the subtree holds an unread change and whether the filter
-/// matches the node or one of its descendants.
 fn widen_tree<'a>(node: &'a TreeNode, query: &str, walk: &mut TreeWalk<'a>) -> (bool, bool) {
     let is_dir = node.kind == NodeKind::Directory;
-    // Only a filter needs the lowercase paths; an empty one matches everything.
     let mut matches = !query.is_empty() && node.path.display().to_lowercase().contains(query);
     let mut unread = !is_dir && walk.unread_paths.contains(&node.path);
     if is_dir {
@@ -4432,7 +4027,6 @@ fn widen_tree<'a>(node: &'a TreeNode, query: &str, walk: &mut TreeWalk<'a>) -> (
     (unread, matches)
 }
 
-/// Pushes the rows of one node and, when it is open, of its children.
 fn push_tree_rows<'a>(
     rows: &mut Vec<TreeRow>,
     node: &'a TreeNode,
@@ -4456,7 +4050,6 @@ fn push_tree_rows<'a>(
             status: mark_status(node.mark.as_ref()),
             unread: walk.unread_folders.contains(&node.path),
         });
-        // A filter opens the folders that lead to a match.
         if expanded.contains(&node.path) || (filtered && matched) {
             for child in folders_first(node.children.iter()) {
                 push_tree_rows(rows, child, depth + 1, expanded, query, walk);
@@ -4477,7 +4070,6 @@ fn push_tree_rows<'a>(
     }
 }
 
-/// The flattened rows of a loaded view, respecting expansion.
 fn build_tree_rows(view: &LoadedView, expanded: &BTreeSet<RepoPath>, query: &str) -> Vec<TreeRow> {
     let mut walk = TreeWalk::default();
     for (index, change) in view.changes.changes.iter().enumerate() {
@@ -4501,8 +4093,6 @@ fn build_tree_rows(view: &LoadedView, expanded: &BTreeSet<RepoPath>, query: &str
     rows
 }
 
-/// The Changes list of a loaded view with its group headers
-/// (`docs/spec.md:63`).
 fn build_change_items(
     view: &LoadedView,
     tab: u64,
@@ -4585,7 +4175,6 @@ fn build_change_items(
     items
 }
 
-/// What a tree row list was built from; an unchanged frame reuses the rows.
 struct TreeInputs {
     tab: u64,
     generation: u64,
@@ -4611,7 +4200,6 @@ impl TreeInputs {
     }
 }
 
-/// What a Changes list was built from; an unchanged frame reuses the rows.
 struct ChangeInputs {
     tab: u64,
     generation: u64,
@@ -4640,7 +4228,6 @@ impl ChangeInputs {
     }
 }
 
-/// The pane rows the last frame built, with the state they were built from.
 #[derive(Default)]
 struct DerivedRows {
     tree: Option<(TreeInputs, Vec<TreeRow>)>,
@@ -4654,11 +4241,8 @@ fn now_seconds() -> u64 {
         .unwrap_or(0)
 }
 
-/// How long a high-frequency change (a reading position, a pane divider) waits
-/// before the session is written.
 const PERSIST_DEBOUNCE: Duration = Duration::from_millis(500);
 
-/// Whether a save requested at `at` has waited out [`PERSIST_DEBOUNCE`].
 fn persist_due(at: Instant) -> bool {
     at.elapsed() >= PERSIST_DEBOUNCE
 }
@@ -4674,10 +4258,6 @@ fn watch_matters(event: &WatchEvent, request: &ViewRequest) -> bool {
         && !event.signal.git_metadata)
 }
 
-/// Whether a loaded view was read for the comparison the tab is on.
-///
-/// A revision is resolved into a comparison of its endpoint with itself, so it
-/// is the same comparison a direct Compare of that endpoint with itself reads.
 fn comparison_matches(view: &LoadedView, request: &ViewRequest) -> bool {
     match request {
         ViewRequest::WorkingTree => view.comparison.kind == ComparisonKind::WorkingTree,
@@ -4700,18 +4280,12 @@ fn comparison_matches(view: &LoadedView, request: &ViewRequest) -> bool {
     }
 }
 
-/// Drops a watcher off the UI thread: its `Drop` stops the file events and
-/// joins the debounce thread, which may be waiting out a window.
 fn discard_watcher(watcher: Watcher) {
     let _ = std::thread::Builder::new()
         .name("gitto-watch-stop".to_owned())
         .spawn(move || drop(watcher));
 }
 
-/// Starts the window's one toast timer and returns the handle that re-arms it.
-///
-/// The thread waits for the next deadline, wakes the window once it passes and
-/// waits again; it ends when the window drops the handle.
 fn start_toast_timer(waker: Waker) -> std::sync::mpsc::Sender<Instant> {
     use std::sync::mpsc::RecvTimeoutError;
     let (deadline_tx, deadline_rx) = std::sync::mpsc::channel::<Instant>();
@@ -4720,7 +4294,6 @@ fn start_toast_timer(waker: Waker) -> std::sync::mpsc::Sender<Instant> {
         .spawn(move || {
             while let Ok(mut deadline) = deadline_rx.recv() {
                 loop {
-                    // A newer notice pushes the deadline; the latest one wins.
                     while let Ok(next) = deadline_rx.try_recv() {
                         deadline = next;
                     }
@@ -4740,12 +4313,6 @@ fn start_toast_timer(waker: Waker) -> std::sync::mpsc::Sender<Instant> {
     deadline_tx
 }
 
-/// Links `bin/gitto` to this app's launcher without ever replacing a file the
-/// user put there (`docs/spec.md:23`).
-///
-/// Only a symbolic link to the same launcher (the previous install) may be
-/// replaced. The new link is created beside the destination and renamed over it,
-/// so a failed install leaves the old entry in place.
 #[cfg(unix)]
 fn install_launcher_link(launcher: &Path, bin: &Path) -> Result<PathBuf, String> {
     if !launcher.is_file() {
@@ -4800,18 +4367,23 @@ fn install_launcher_link(_launcher: &Path, _bin: &Path) -> Result<PathBuf, Strin
     Err("installing the gitto launcher is only supported on Unix".to_string())
 }
 
-/// A commit time as a UTC calendar date, without a date crate.
 pub fn format_time(at: i64) -> String {
-    let days = at.div_euclid(86_400);
-    let seconds = at.rem_euclid(86_400);
-    // Howard Hinnant's civil-from-days algorithm.
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    const SECONDS_PER_DAY: i64 = 86_400;
+    const DAYS_FROM_CIVIL_TO_UNIX_EPOCH: i64 = 719_468;
+    const DAYS_PER_ERA: i64 = 146_097;
+    const DAYS_PER_4_YEARS: i64 = 1_460;
+    const DAYS_PER_CENTURY: i64 = 36_524;
+    const ERA_LAST_DAY: i64 = 146_096;
+    const DAYS_PER_5_MONTHS: i64 = 153;
+    let days = at.div_euclid(SECONDS_PER_DAY);
+    let seconds = at.rem_euclid(SECONDS_PER_DAY);
+    let z = days + DAYS_FROM_CIVIL_TO_UNIX_EPOCH;
+    let era = z.div_euclid(DAYS_PER_ERA);
+    let doe = z.rem_euclid(DAYS_PER_ERA);
+    let yoe = (doe - doe / DAYS_PER_4_YEARS + doe / DAYS_PER_CENTURY - doe / ERA_LAST_DAY) / 365;
     let year = yoe + era * 400;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
+    let mp = (5 * doy + 2) / DAYS_PER_5_MONTHS;
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = if month <= 2 { year + 1 } else { year };
@@ -4822,8 +4394,6 @@ pub fn format_time(at: i64) -> String {
     )
 }
 
-/// The window's keyboard handling: keys the focused part left unhandled
-/// (`crates/rune/README.md`, "Key routing").
 pub fn handle_key(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(shortcut) = state.shortcut_for(event) else {
         return false;
@@ -4905,8 +4475,6 @@ pub fn handle_key(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-/// Runs the IPC server for this process, or reports that another instance owns
-/// the endpoint. `Ok(None)` means a window without IPC (headless tooling).
 pub fn start_server(
     shared: Arc<Shared>,
     headless: bool,
@@ -4921,7 +4489,6 @@ pub fn start_server(
     Server::start(handler).map(Some)
 }
 
-/// Forwards `activate` to a running window and returns whether it was accepted.
 pub fn forward_activate() -> bool {
     let Ok(endpoint) = ipc::endpoint() else {
         return false;
@@ -5234,7 +4801,6 @@ mod tests {
             point.line_file.as_ref().map(RepoPath::display),
             Some("src/main.rs".to_owned())
         );
-        // The next save writes the same position back.
         let mut state = state;
         state.persist_session();
         let saved = SessionSnapshot::load(&state.prefs);
@@ -5360,7 +4926,6 @@ mod tests {
             order
         );
         assert!(saved.iter().map(|(order, _)| *order).eq(0..3));
-        // A reorder naming a tab that is not at `from` is ignored.
         state.reorder_tab(&before[2].to_string(), 0, 2);
         assert_eq!(
             state
@@ -5451,8 +5016,6 @@ mod tests {
                 "C0:top.rs",
             ]
         );
-        // Every ancestor folder stays unread while one descendant is unread,
-        // and returns to read once the last unread descendant is read.
         let deep = {
             let view = state.views.get_mut(&id).unwrap().view.as_mut().unwrap();
             view.read_rows.fill(true);
@@ -5490,7 +5053,6 @@ mod tests {
             outline(&state)[1..4],
             ["F0:src:read", "F1:src/ui:read", "F2:src/ui/panes:read"]
         );
-        // Folding a folder folds its whole subtree, not just its direct files.
         state
             .folded_changes
             .insert((id, "Tracked", RepoPath::parse(b"src/ui").unwrap()));
@@ -5517,7 +5079,6 @@ mod tests {
         );
         assert_eq!(state.active_diff().files().len(), changes);
         assert_eq!(state.active_diff().mode(), DiffMode::Unified);
-        // The view was opened by the user, so its visible rows may be marked read.
         state.mark_reads = true;
         assert!(state.mark_visible_diff(0..2));
         assert_eq!(state.visible_change.get(&id), Some(&0));
@@ -5552,7 +5113,6 @@ mod tests {
         assert_eq!(state.diff_file_for_path(Some(&path)), Some(1));
         let path = RepoPath::parse(b"a.txt").unwrap();
         assert_eq!(state.diff_file_for_path(Some(&path)), Some(0));
-        // The saved position names the file and line in the whole diff.
         let mut point = state.tabs.get(id).unwrap().point().clone();
         point.line = 2;
         point.line_file = Some(RepoPath::parse(b"b.txt").unwrap());
@@ -5619,8 +5179,6 @@ mod tests {
         assert_eq!(state.restore_target, Some(RestoreTarget::File { line: 2 }));
     }
 
-    /// Reads the active tab's current view again, as a finished background read
-    /// would, and rebuilds the diff.
     fn load_into_state(state: &mut State, id: u64) {
         let registration = state.tabs.get(id).unwrap().registration;
         let worktree = state.tabs.get(id).unwrap().worktree.clone();
@@ -5665,7 +5223,6 @@ mod tests {
     #[test]
     fn a_watcher_refresh_marks_no_rows_and_keeps_unchanged_ones_read() {
         let (mut state, id, dir) = state_with_file_view(false);
-        // An explicit selection marks what the diff shows.
         state.reload_explicit(id);
         load_into_state(&mut state, id);
         let rows = state.active_diff().row_count();
@@ -5674,8 +5231,6 @@ mod tests {
         let a = change_index(&state, "a.txt");
         assert!(state.active_view().unwrap().read_rows[a]);
 
-        // Returning to the tab re-checks it (`docs/verification.md` 既読 3);
-        // unchanged content keeps its stored stamp.
         state.activate_tab(id);
         assert!(!state.mark_reads);
         load_into_state(&mut state, id);
@@ -5684,8 +5239,6 @@ mod tests {
             "a tab return keeps an unchanged comparison read"
         );
 
-        // A watcher refresh with unchanged content keeps the stored stamp, so
-        // the row stays read even though the refresh may not mark.
         state.reload(id);
         assert!(!state.mark_reads);
         load_into_state(&mut state, id);
@@ -5694,8 +5247,6 @@ mod tests {
         assert!(!state.mark_reads);
         assert!(state.active_view().unwrap().read_rows[a]);
 
-        // Changed content loses its stamp: the watcher refresh leaves it unread,
-        // and showing it again marks nothing (`docs/spec.md:69`).
         std::fs::write(dir.path().join("a.txt"), "one\ntwo\nthree\nfour\n").unwrap();
         state.reload(id);
         load_into_state(&mut state, id);
@@ -5714,7 +5265,6 @@ mod tests {
             "an automatic refresh does not mark its rows"
         );
 
-        // Selecting again marks it read.
         state.reload_explicit(id);
         load_into_state(&mut state, id);
         state.mark_visible_diff(0..state.active_diff().row_count());
@@ -5731,7 +5281,6 @@ mod tests {
         assert!(!state.mark_reads && !state.mark_on_load);
         state.reload_explicit(id);
         assert!(state.mark_reads && state.mark_on_load);
-        // Returning to a tab re-checks it, without marking anything.
         state.activate_tab(id);
         assert!(!state.mark_reads && !state.mark_on_load);
     }
@@ -5874,7 +5423,6 @@ mod tests {
         state.recompute_find();
         assert!(state.find.matches.is_empty());
         assert_eq!(state.find_current_line(), None);
-        // The File view searches the text it shows, not the diff rows.
         let mut point = state.tabs.get(id).unwrap().point().clone();
         point.mode = SourceMode::File;
         state
@@ -6154,10 +5702,8 @@ mod tests {
             unstaged,
             conflicted,
         };
-        // No mark, or an empty one, is exactly "not changed".
         assert_eq!(mark_status(None), None);
         assert_eq!(mark_status(Some(&mark(None, None, false))), None);
-        // Conflict outranks both slots; unstaged outranks staged.
         assert_eq!(
             mark_status(Some(&mark(
                 Some(ChangeStatus::Added),
@@ -6182,7 +5728,6 @@ mod tests {
             mark_status(Some(&mark(None, Some(ChangeStatus::Untracked), false))),
             Some(ChangeStatus::Untracked)
         );
-        // The reduction must not change who counts as changed.
         let kinds = [
             None,
             Some(ChangeStatus::Added),
@@ -6248,7 +5793,6 @@ mod tests {
             Some("b.txt".to_owned())
         );
 
-        // A new file sorts before the selected one, shifting every index.
         std::fs::write(dir.path().join("0.txt"), "first\n").unwrap();
         let view = crate::load::load_view(
             registration,
@@ -6424,12 +5968,10 @@ mod tests {
             Some("only-b.txt")
         );
 
-        // Switching back evicts the second tab and never borrows its rows.
         state.activate_tab(first_id);
         assert!(!state.views.contains_key(&second_id));
         assert!(state.active_diff().files().is_empty());
 
-        // Reloading restores the first tab's own diff.
         load_into_state(&mut state, first_id);
         assert_eq!(
             state.active_diff().files()[0].new_path.as_deref(),
@@ -6462,8 +6004,6 @@ mod tests {
         );
         assert!(!state.active_diff().files()[0].hunks.is_empty());
 
-        // Toggling diff layout and wrap reuses the built DiffState without
-        // needing raw bytes back in `view.files`.
         state.settings.diff_layout = DiffLayout::Split;
         state.rebuild_diff(id, None);
         assert_eq!(state.active_diff().mode(), DiffMode::Split);
@@ -6654,7 +6194,6 @@ mod tests {
         std::fs::remove_file(&link).unwrap();
         assert_eq!(install_launcher_link(&launcher, &bin).unwrap(), link);
         assert_eq!(std::fs::read_link(&link).unwrap(), launcher);
-        // A second install replaces only its own link.
         assert_eq!(install_launcher_link(&launcher, &bin).unwrap(), link);
         assert_eq!(std::fs::read_link(&link).unwrap(), launcher);
     }
@@ -6821,7 +6360,6 @@ mod tests {
         assert_eq!(state.tabs.get(id).unwrap().point().side, VersionSide::Old);
     }
 
-    /// Applies background answers until `done` holds, as `poll` would.
     fn settle_reads(state: &mut State, done: impl Fn(&State) -> bool) -> bool {
         let mut tx = rune::Tx::default();
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -6958,7 +6496,6 @@ mod tests {
             state.active_view().unwrap().read_rows[index],
             "an explicit selection marks its change row read"
         );
-        // The mode switch needs no read: the file is already held.
         let generation = state.tabs.get(id).unwrap().generation;
         state.set_mode(SourceMode::File);
         assert_eq!(state.tabs.get(id).unwrap().point().mode, SourceMode::File);
@@ -7029,7 +6566,6 @@ mod tests {
             1,
             "nothing is written yet"
         );
-        // Before the debounce elapses the save is still deferred.
         state.flush_persistence();
         assert!(state.session_dirty.is_some());
         std::thread::sleep(PERSIST_DEBOUNCE + Duration::from_millis(100));

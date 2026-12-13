@@ -1,9 +1,3 @@
-//! Resolved and per-file versions.
-//!
-//! A [`Comparison`](super::compare::Comparison) resolves the two ends of a view
-//! once; a [`VersionPair`] narrows that to the two versions of one path,
-//! including renames, deletions and conflict stages.
-
 use std::fs;
 
 use crate::git::GitError;
@@ -14,24 +8,17 @@ use crate::path::RepoPath;
 use super::changes::{ChangeRow, ChangeStatus, FileChange};
 use super::compare::{Comparison, ComparisonKind, ResolveError};
 
-/// What the user selected, before it is resolved for one update.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Endpoint {
-    /// Follows `HEAD`.
     Head,
-    /// Follows `refs/heads/<name>`.
     Branch(String),
-    /// Follows `refs/tags/<name>`.
     Tag(String),
-    /// A fixed commit chosen from history.
     Commit(Oid),
     Index,
     Worktree,
-    /// No version (before the first commit, or no parent).
     Empty,
 }
 
-/// An endpoint after resolution. The value is fixed for one update.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ResolvedEnd {
     Commit(Oid),
@@ -40,16 +27,11 @@ pub enum ResolvedEnd {
     Empty,
 }
 
-/// Index stage number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IndexStage {
-    /// Stage 0.
     Merged,
-    /// Stage 1: common ancestor.
     Base,
-    /// Stage 2: ours.
     Ours,
-    /// Stage 3: theirs.
     Theirs,
 }
 
@@ -74,24 +56,12 @@ impl IndexStage {
     }
 }
 
-/// A concrete version of one path.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum VersionRef {
-    Commit {
-        commit: Oid,
-        path: RepoPath,
-    },
-    Index {
-        stage: IndexStage,
-        path: RepoPath,
-    },
-    Worktree {
-        path: RepoPath,
-    },
-    /// The version does not contain the path (deleted side, first commit).
-    Empty {
-        path: RepoPath,
-    },
+    Commit { commit: Oid, path: RepoPath },
+    Index { stage: IndexStage, path: RepoPath },
+    Worktree { path: RepoPath },
+    Empty { path: RepoPath },
 }
 
 impl VersionRef {
@@ -105,14 +75,12 @@ impl VersionRef {
     }
 }
 
-/// The two versions of one file that a diff compares.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VersionPair {
     pub old: VersionRef,
     pub new: VersionRef,
 }
 
-/// All versions that exist for a conflicted path (`docs/spec.md:47`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConflictVersions {
     pub base: Option<VersionRef>,
@@ -121,17 +89,14 @@ pub struct ConflictVersions {
     pub worktree: Option<VersionRef>,
 }
 
-/// Per-file resolution result, including rename information.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileVersions {
     pub pair: VersionPair,
-    /// Present only while the path is unmerged.
     pub conflicts: Option<ConflictVersions>,
     pub old_path: Option<RepoPath>,
     pub new_path: Option<RepoPath>,
 }
 
-/// Failure to resolve the versions of a path.
 #[derive(Debug, thiserror::Error)]
 pub enum VersionError {
     #[error("path is outside the work tree root")]
@@ -145,10 +110,6 @@ pub enum VersionError {
 }
 
 impl Repository {
-    /// Resolves the pair of versions for a change row.
-    ///
-    /// A partially staged file yields two rows: the staged row points at
-    /// HEAD..index, the unstaged row at index..worktree (`docs/spec.md:63`).
     pub fn change_versions(
         &self,
         comparison: &Comparison,
@@ -182,7 +143,6 @@ impl Repository {
         })
     }
 
-    /// Resolves the pair of versions of a path taken from the tree or search.
     pub fn path_versions(
         &self,
         comparison: &Comparison,
@@ -191,11 +151,6 @@ impl Repository {
         self.path_versions_with_conflicts(comparison, path, true)
     }
 
-    /// Resolves the pair of versions of a path whose row already told the
-    /// caller whether the path is unmerged.
-    ///
-    /// A row known to be conflict-free skips the `git ls-files` lookup that
-    /// [`Self::path_versions`] has to make on its own.
     pub fn path_versions_with_conflicts(
         &self,
         comparison: &Comparison,
@@ -237,7 +192,6 @@ impl Repository {
     ) -> Result<FileVersions, VersionError> {
         let conflicts = match self.index_conflicts(old_path)? {
             Some(conflicts) => Some(conflicts),
-            // A rename can move the conflict record; the same path cannot.
             None if old_path == new_path => None,
             None => self.index_conflicts(new_path).ok().flatten(),
         };
@@ -297,8 +251,6 @@ fn worktree_exists(repository: &Repository, path: &RepoPath) -> Option<VersionRe
         .map(|_| VersionRef::Worktree { path: path.clone() })
 }
 
-/// Default visible pair for a conflict: ours (stage 2) against the worktree,
-/// or base (stage 1) against the worktree when ours is missing.
 fn default_conflict_pair(path: &RepoPath, conflicts: &ConflictVersions) -> VersionPair {
     let old = conflicts
         .ours
@@ -327,11 +279,6 @@ fn version_for(end: ResolvedEnd, path: &RepoPath) -> VersionRef {
     }
 }
 
-/// The ends of a single change row.
-///
-/// Working tree rows are narrower than the view: a staged row compares HEAD to
-/// the index, an unstaged row compares the index to the working tree. Untracked
-/// rows compare the empty tree to the working tree.
 fn row_ends(comparison: &Comparison, change: &FileChange) -> (ResolvedEnd, ResolvedEnd) {
     if comparison.kind == ComparisonKind::WorkingTree {
         match change.row {

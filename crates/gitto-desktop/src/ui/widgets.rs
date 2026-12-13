@@ -1,5 +1,3 @@
-//! Small widgets shared by the window chrome, panes and overlays.
-
 use rune::{Color, El, TextStyle, col, el, icon, row, text};
 use rune_kit::glyphs as g;
 
@@ -7,7 +5,6 @@ use crate::app::State;
 
 use super::theme::{HEADER, Palette, SUBROW, heading, menu_kit, small, ui_font};
 
-/// A lit upper edge distinguishes controls from flat labels and counts.
 pub(super) fn button(key: impl Into<String>, label: &str, p: &Palette) -> El {
     rune_kit::headless::Button::new(row().key(key.into()))
         .label(label)
@@ -53,7 +50,6 @@ pub(super) fn context_target_wash(key: &'static str, p: &Palette, radius: f32, a
         .a11y_hidden()
 }
 
-/// Share the glass surface and interaction colours across all context menus.
 pub(super) fn context_menu(layer: &mut Vec<El>, p: &Palette, menu: rune_kit::Menu) {
     let kit = menu_kit(p);
     menu.padding(6.)
@@ -79,11 +75,6 @@ pub(super) fn text_button(key: impl Into<String>, label: &str, p: &Palette) -> E
     )
 }
 
-/// The footer every modal overlay panel ends with: its Close button at
-/// the panel's bottom-right corner, in the shared action-button style.
-/// Panels with their own actions (Compare, the dialogs, Search) keep
-/// those buttons in their footer row and place this same Close beside
-/// them; the button itself always closes the overlay.
 pub(super) fn close_footer(button_key: &str, p: &Palette) -> El {
     row()
         .w_full()
@@ -91,7 +82,6 @@ pub(super) fn close_footer(button_key: &str, p: &Palette) -> El {
         .child(action_button(button_key, "Close", p, State::close_overlay))
 }
 
-/// A button that sizes to its label, for dialog actions.
 pub(super) fn action_button(
     key: impl Into<String>,
     label: &str,
@@ -110,9 +100,6 @@ pub(super) fn action_button(
         )
 }
 
-// ----- pane filters ------------------------------------------------------------
-
-/// Text editing lives in the input. The toolbar wraps it and the search icon in one field.
 pub(super) fn filter_input<F>(
     state: &State,
     p: &Palette,
@@ -142,8 +129,6 @@ where
         .on_edit(on_edit)
 }
 
-/// The toolbar row a `filter_input` sits in: search glyph, the field, then
-/// whatever trailing tool the caller adds (`.child(...)`).
 pub(super) fn filter_toolbar(key: &str, p: &Palette, input: El) -> El {
     row()
         .key(key.to_owned())
@@ -168,8 +153,6 @@ pub(super) fn filter_toolbar(key: &str, p: &Palette, input: El) -> El {
         )
 }
 
-// ----- panes -------------------------------------------------------------------
-
 pub(super) fn header_row(key: &str) -> El {
     row()
         .key(key.to_owned())
@@ -180,8 +163,6 @@ pub(super) fn header_row(key: &str) -> El {
         .center_y()
 }
 
-/// A pane's header row: title and item count. Panes open and close from
-/// the footer icons, so the header carries no collapse button.
 pub(super) fn pane_header(state: &State, p: &Palette, title: &str, count: usize) -> El {
     header_row(&format!("header-{}", title.to_lowercase()))
         .child(

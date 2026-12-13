@@ -1,5 +1,3 @@
-//! Desktop workspace, repository tabs and browsing panes.
-
 use rune::{Cx, El, SystemMaterial, col, el};
 
 use crate::app::State;
@@ -32,7 +30,6 @@ pub fn base_titlebar() -> rune::Titlebar {
     window_titlebar()
 }
 
-/// The window view.
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     let opaque = cx.system_reduced_transparency();
     let p = palette(&state.settings, cx.system_dark(), opaque);
@@ -47,7 +44,6 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
                 }
             });
 
-    // One material plane behind everything; it takes no input.
     let material = el()
         .key("material-plane")
         .absolute(0.0, 0.0)
@@ -84,8 +80,6 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     if let Some(overlay) = overlay(state, &p) {
         root = root.child(overlay);
     }
-    // Toasts sit above modal overlays too: an error raised inside Settings
-    // (installing the launcher) must stay visible over its scrim.
     if let Some(toasts) = toast_stack(state, &p) {
         root = root.child(toasts);
     }

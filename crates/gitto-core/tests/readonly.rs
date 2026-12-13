@@ -139,8 +139,6 @@ fn external_diff_textconv_and_fsmonitor_are_not_run() {
     repo.run(&["add", ".gitattributes"]);
     repo.run(&["commit", "-q", "-m", "attributes"]);
 
-    // Configure the hooks after the fixture's own Git calls so the marker
-    // files can only be produced by reads.
     repo.config("diff.external", diff_script.to_str().unwrap());
     repo.config("diff.texconv.textconv", textconv_script.to_str().unwrap());
     repo.config("core.fsmonitor", fsmonitor_script.to_str().unwrap());

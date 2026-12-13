@@ -1,12 +1,9 @@
-//! Repository discovery and identity.
-
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::{GitError, GitRunner};
 
-/// Object hash format of a repository.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjectFormat {
     Sha1,
@@ -14,7 +11,6 @@ pub enum ObjectFormat {
 }
 
 impl ObjectFormat {
-    /// Number of characters in the hexadecimal form.
     pub fn hex_len(self) -> usize {
         match self {
             ObjectFormat::Sha1 => 40,
@@ -31,16 +27,12 @@ impl ObjectFormat {
     }
 }
 
-/// An object name (commit, tree, blob) in either hash format.
-///
-/// Stored inline so resolved versions stay `Copy` and cheap to compare.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Oid {
     bytes: [u8; 32],
     len: u8,
 }
 
-/// Failure to parse an object name.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum OidError {
     #[error("object name has an unsupported length: {0}")]
@@ -69,7 +61,6 @@ impl Oid {
         })
     }
 
-    /// Parses raw hexadecimal bytes, as produced by Git's `-z` output.
     pub(crate) fn from_hex_bytes(hex: &[u8]) -> Result<Self, OidError> {
         let text = std::str::from_utf8(hex).map_err(|_| OidError::NotHex)?;
         Self::from_hex(text)
@@ -124,7 +115,6 @@ impl RepositoryId {
     }
 }
 
-/// Why a path could not be opened as a repository.
 #[derive(Debug, thiserror::Error)]
 pub enum DiscoverError {
     #[error("invalid path: {path} ({reason})")]
@@ -161,10 +151,6 @@ impl fmt::Display for InvalidPathReason {
     }
 }
 
-/// A repository rooted at one working directory.
-///
-/// The repository is the boundary for all reads: paths handed to it are
-/// relative to [`Repository::worktree`] and never leave it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Repository {
     worktree: PathBuf,
@@ -280,7 +266,6 @@ impl Repository {
         })
     }
 
-    /// Normalized absolute working directory.
     pub fn worktree(&self) -> &Path {
         &self.worktree
     }
@@ -290,7 +275,6 @@ impl Repository {
         &self.git_dir
     }
 
-    /// Shared Git directory of the repository.
     pub fn common_dir(&self) -> &Path {
         &self.common_dir
     }
@@ -303,7 +287,6 @@ impl Repository {
         self.object_format
     }
 
-    /// Runner bound to this repository's working directory.
     pub(crate) fn runner(&self) -> GitRunner {
         GitRunner::new(&self.worktree)
     }

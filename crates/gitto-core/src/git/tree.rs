@@ -1,5 +1,3 @@
-//! Enumerating trees, the index and the working tree.
-
 use crate::browse::content::FileMode;
 use crate::path::RepoPath;
 
@@ -7,7 +5,6 @@ use super::repo::Oid;
 use super::{GitError, GitRunner, nul_records};
 use std::ffi::OsStr;
 
-/// One file (or submodule) of a tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TreeEntry {
     pub path: RepoPath,
@@ -15,7 +12,6 @@ pub(crate) struct TreeEntry {
     pub oid: Oid,
 }
 
-/// One index entry, including conflict stages.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct IndexEntry {
     pub path: RepoPath,
@@ -24,13 +20,11 @@ pub(crate) struct IndexEntry {
     pub stage: u8,
 }
 
-/// Lists the blobs and submodules of a commit tree.
 pub(crate) fn ls_tree(runner: &GitRunner, commit: Oid) -> Result<Vec<TreeEntry>, GitError> {
     let stdout = runner.run_ok(&["ls-tree", "-r", "-z", &commit.to_hex()])?;
     parse_tree_entries(&stdout)
 }
 
-/// Looks up one path in a commit tree.
 pub(crate) fn ls_tree_path(
     runner: &GitRunner,
     commit: Oid,
@@ -56,13 +50,11 @@ pub(crate) fn ls_tree_path(
     Ok(entries.into_iter().next())
 }
 
-/// Lists the index, including unmerged stages.
 pub(crate) fn ls_index(runner: &GitRunner) -> Result<Vec<IndexEntry>, GitError> {
     let stdout = runner.run_ok(&["ls-files", "-s", "-z"])?;
     parse_index_entries(&stdout)
 }
 
-/// Looks up one path in the index.
 pub(crate) fn ls_index_path(
     runner: &GitRunner,
     path: &RepoPath,
@@ -72,7 +64,6 @@ pub(crate) fn ls_index_path(
     Ok(entries.into_iter().find(|entry| entry.stage == stage))
 }
 
-/// Looks up every index stage recorded for one path.
 pub(crate) fn ls_index_entries_path(
     runner: &GitRunner,
     path: &RepoPath,
@@ -170,18 +161,11 @@ fn parse_index_entries(stdout: &[u8]) -> Result<Vec<IndexEntry>, GitError> {
     Ok(entries)
 }
 
-/// Paths of tracked files plus untracked files that are not ignored.
-///
-/// This is the set the working tree view may read (`docs/spec.md:76`).
 pub(crate) fn list_worktree_paths(runner: &GitRunner) -> Result<Vec<RepoPath>, GitError> {
     let stdout = runner.run_ok(&["ls-files", "-z", "-co", "--exclude-standard"])?;
     parse_paths(&stdout)
 }
 
-/// Paths of untracked files that are not ignored (`docs/spec.md:76`).
-///
-/// This is the set a change list adds as untracked rows; it is much cheaper
-/// than `git status`, which also diffs every tracked path.
 pub(crate) fn list_untracked_paths(runner: &GitRunner) -> Result<Vec<RepoPath>, GitError> {
     let stdout = runner.run_ok(&["ls-files", "--others", "--exclude-standard", "-z"])?;
     parse_paths(&stdout)

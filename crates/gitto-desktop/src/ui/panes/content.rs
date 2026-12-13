@@ -1,5 +1,3 @@
-//! The Content pane: file text, diffs and image comparison.
-
 use super::super::theme::{Palette, SUBROW, code_font, neutral_kit, small, strong, ui_font};
 use super::super::widgets::{button, empty_hint, header_row, text_notice, tool};
 use crate::app::State;
@@ -79,9 +77,6 @@ pub(in crate::ui) fn content_pane(state: &State, p: &Palette) -> El {
     } else {
         crumb = crumb.child(text("Overview").font(strong(state)).color(p.text));
     }
-    // One button, not a Diff/File switch: the File view is the default, so
-    // the button only ever says "Diff" and is highlighted while the diff
-    // shows (`docs/spec.md:57`).
     let diff_active = mode == SourceMode::Diff;
     let mode_button = mode_button(state, p, diff_active, |s| {
         let next = if s.tabs.active_tab().map(|tab| tab.point().mode) == Some(SourceMode::Diff) {
@@ -91,9 +86,6 @@ pub(in crate::ui) fn content_pane(state: &State, p: &Palette) -> El {
         };
         s.set_mode(next);
     });
-    // Icon-only in both states: the glyph and the accessible name swap
-    // with Focus Mode, and the expanded state keeps the selection fill
-    // the old text button carried.
     let expand = if state.layout.focus {
         tool("toggle-focus", "Collapse content", &COLLAPSE, p)
             .checked(true)
@@ -104,17 +96,10 @@ pub(in crate::ui) fn content_pane(state: &State, p: &Palette) -> El {
             .on_press(|s: &mut State| s.toggle_focus())
     };
     header = header.child(crumb);
-    // The Diff button switches the shown file between its text and its
-    // diff (`docs/spec.md:57`, `SourceMode` in `session.rs`), so it draws
-    // only while a file is open — exactly when the crumb above shows a
-    // path instead of "Overview". In the overview there is no file to
-    // switch, and the button is absent rather than resident.
     if path.is_some() {
         header = header.child(mode_button);
     }
     if state.viewer_layout().0.content >= 550. {
-        // Highlighted like the Diff button while the find bar is open
-        // (`mode_button` above): selection fill plus the checked state.
         let find_tool = tool("find-content", "Find in content", &g::SEARCH, p)
             .checked(state.find.open)
             .fill(if state.find.open {
@@ -151,7 +136,6 @@ fn navigation_button(tool: El, enabled: bool, action: fn(&mut State)) -> El {
     }
 }
 
-/// The in-content search, inserted under the Content header (`ui.md`: FindBar).
 fn find_bar(state: &State, p: &Palette) -> El {
     let count = if state.find.matches.is_empty() {
         "No matches".to_owned()
@@ -172,10 +156,6 @@ fn find_bar(state: &State, p: &Palette) -> El {
                 .key("find-query")
                 .label("Find in the open content")
                 .placeholder("Find in the open content", p.muted)
-                // Centre the glyphs inside the fixed-height field, as the
-                // pane filters do (`files.rs`, `commits.rs`): the row's
-                // `center_y` centres the field box, but a text input draws
-                // its text at the top of the box without top padding.
                 .pt(7.)
                 .color(p.text)
                 // Grow to fill the row, like the pane filter inputs; without
@@ -211,9 +191,6 @@ fn find_bar(state: &State, p: &Palette) -> El {
         )
 }
 
-/// The header's Diff button: always labeled "Diff", highlighted only while
-/// the diff shows; the File view is the unhighlighted default
-/// (`docs/spec.md:57`).
 fn mode_button(
     state: &State,
     p: &Palette,
@@ -239,8 +216,6 @@ fn mode_button(
         )
 }
 
-/// Whether the body is showing a text diff (a file's or the whole
-/// comparison's), which is when the floating diff tools apply.
 fn showing_diff(state: &State) -> bool {
     let Some(tab) = state.tabs.active_tab() else {
         return false;
@@ -257,23 +232,11 @@ fn showing_diff(state: &State) -> bool {
     }
 }
 
-/// The Unified/Split switch floating at the content's bottom-right while
-/// a text diff shows: both layouts side by side, the active one
-/// highlighted (`docs/spec.md:57`). Line wrapping lives in Settings. The
-/// highlight is a single pill behind the active segment — the inactive
-/// segment is plain text on the track — and the pill slides to the newly
-/// active segment on the kit control spring, the same sliding indicator
-/// `rune_kit::SegmentedControl` uses.
 fn diff_tools(state: &State, p: &Palette) -> Option<El> {
     if !showing_diff(state) {
         return None;
     }
     let split = state.settings.diff_layout == DiffLayout::Split;
-    // Track geometry shared by the segments and the indicator, so the
-    // pill lands exactly on the active segment: segment widths are fixed
-    // to their measured label widths (plus the segments' own x padding),
-    // and the pill's x is the track padding plus every segment before the
-    // active one, with the track gaps between them.
     const TRACK_PAD: f32 = 3.0;
     const TRACK_GAP: f32 = 2.0;
     const SEG_H: f32 = 24.0;
@@ -296,8 +259,6 @@ fn diff_tools(state: &State, p: &Palette) -> Option<El> {
             .radius(16.)
             .fill(p.menu)
             .backdrop_blur(12.0)
-            // No presence fade: it would dilute the backdrop blur with the
-            // sharp diff behind the tools (see `overlays::scrim`).
             .transition(rune::Transition::none())
             .border(1.0, p.border)
             .shadow(6.0, 12.0, Color::BLACK.alpha(0.20))
@@ -332,9 +293,6 @@ fn diff_tools(state: &State, p: &Palette) -> Option<El> {
     )
 }
 
-/// One side of the floating Unified/Split switch: plain text on the
-/// track (no pill of its own in either state); the switch's single
-/// indicator pill shows behind the active side.
 fn layout_segment(
     state: &State,
     p: &Palette,
@@ -381,17 +339,8 @@ fn content_body(state: &State, p: &Palette, mode: SourceMode) -> El {
     let Some(view) = state.active_view() else {
         return empty_hint(state, p, "Loading…", "Reading the repository");
     };
-    // With no file selected the whole comparison shows as a diff in either
-    // mode; the File default only governs which view a selected file opens in.
     if view.file.is_none() {
         if view.files.is_empty() {
-            // Nothing is selected, so the title names the selection, never
-            // the comparison's change count: "No changes" is the Changes
-            // pane's own empty title (`changes.rs`), and borrowing it here
-            // reads as if the Overview were that pane. A genuinely empty
-            // comparison is scoped to itself in the subtitle instead; with
-            // changes present but no file read, the missing preview is the
-            // fact to state.
             let (title, body) = if view.changes.changes.is_empty() {
                 (
                     "No file selected",
@@ -426,22 +375,12 @@ fn content_body(state: &State, p: &Palette, mode: SourceMode) -> El {
     }
 }
 
-/// Minimum width of the line-number gutter, in digits: the column is five
-/// digits wide whatever the file, with the kit's symmetric 10 pt padding on
-/// each side of the digit lane, and the numbers right-aligned inside it
-/// (the kit draws them `Align::End` across the lane, so short numbers end
-/// at the same right edge as long ones). Only a file whose numbers reach
-/// six digits widens the column, by exactly the extra digit.
 const MIN_GUTTER_DIGITS: usize = 5;
 
 fn decimal_digits(n: usize) -> usize {
     (n.max(1).ilog10() as usize) + 1
 }
 
-/// The file view's gutter width for `line_count` lines: the kit measure for
-/// at least [`MIN_GUTTER_DIGITS`] digits (the measured width of that many
-/// `8` glyphs plus 2x10 pt of padding), wider only when the line count
-/// itself needs more digits.
 fn file_gutter_w(line_count: usize, style: TextStyle) -> f32 {
     rune_kit::code_editor::gutter_width_for_digits(
         decimal_digits(line_count).max(MIN_GUTTER_DIGITS),
@@ -464,16 +403,6 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
     let path = side.version.path().display();
     let language = rune_kit::syntax::lang_for_path(&path).map(str::to_owned);
     let wrap = state.settings.wrap;
-    // The pane supplies the reading surface. The kit gutter's own fill is
-    // transparent: the gutter column behind the code (`file-gutter-column`
-    // below) carries the header tint over the full height of the body, so
-    // the column (tint and right border) continues below the last line
-    // instead of ending with the text, and through the bottom scroll-bar
-    // strip under the gutter. The kit gutter's right border is cleared too
-    // (`border_muted` paints nothing else in a plain code view): the fixed
-    // column draws the one border line at full height, so at the last line
-    // the line is extended, not joined by a second element's overlapping
-    // border at its joint.
     let mut kit = neutral_kit(p);
     kit.c.layer_01 = Color::TRANSPARENT;
     let gutter_border = kit.c.border_muted;
@@ -483,9 +412,6 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
     let active_line = state
         .find_current_line()
         .map(|line| line.saturating_sub(1) as usize);
-    // One line-start scan per frame feeds every consumer: the gutter width's
-    // line count below, the kit code view and the standalone gutter each
-    // otherwise re-scan `content` for the same table.
     let line_starts = rune_kit::code_editor::source_line_starts(content);
     let line_count = line_starts.len();
     let view = rune_kit::CodeView::new(content)
@@ -525,9 +451,6 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
             .active_line(active_line)
             .build(&kit)
             .sticky_left(0.0);
-        // The code root is `w_full`, so it takes the row's inner width; reserving the
-        // gutter's width again on the right keeps gutter + code exactly filling the
-        // row, so the code's right padding ends the scrollable width (not cut short).
         row()
             .key("file-code")
             .pr(gutter_w)
@@ -562,15 +485,7 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
         let horizontal = vertical.horizontal().track_offset(gutter_w, 0.0);
         body.scroll_bars_xy_styled(vertical, horizontal).pb(strip)
     };
-    // Sized as a row child that takes the width the lane leaves: the kit
-    // wrapper's built `w_full` would claim the row's whole width.
     let body = body.w(0.0).min_w(0.0).grow(1.0).h_full();
-    // The gutter column as a fixed element behind the code: full body height
-    // (including the reserved bottom strip), header tint over the pane, with
-    // the gutter's right border. The kit gutter above it is transparent, so
-    // the tint is laid once; the numbers still scroll and stick with the
-    // code, only the column behind them stays. Over the rest of the strips
-    // the pane's code background shows, matching the rows.
     col()
         .key("file-body-wrap")
         .w_full()
@@ -593,11 +508,6 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
                 .grow(1.0)
                 .min_h(0.0)
                 .child(body)
-                // The vertical bar's lane: a bare sibling strip with no
-                // decoration of its own, reserving the kit track's room
-                // beside the viewport. Inert, so the overflowing track
-                // the kit draws over it (inside the wrapper to its left)
-                // stays the hit target there.
                 .child(
                     el().key("file-v-bar-lane")
                         .w(strip)
@@ -632,8 +542,6 @@ mod gutter_tests {
 
     #[test]
     fn the_file_gutter_is_five_digits_wide_until_the_numbers_need_more() {
-        // The style only sets the scale: equal digit counts measure equal,
-        // and six digits measure wider than five, whatever the metrics are.
         let style = TextStyle::new(13.0, 400.0).mono();
         let five = file_gutter_w(28, style);
         assert_eq!(five, file_gutter_w(9_999, style));

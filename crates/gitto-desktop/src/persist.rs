@@ -1,10 +1,3 @@
-//! Persisted session, registrations and read records.
-//!
-//! Everything is kept in the app's own `Prefs` store. Only positions, choices
-//! and content digests are saved; source text is never written
-//! (`docs/architecture.md:61`). Restoring a tab does not run Git: the view is
-//! re-read when the tab becomes active.
-
 use std::path::PathBuf;
 
 use gitto_core::browse::read_state::{ContentDigest, Presence, ReadKey, ReadStamp, SideStamp};
@@ -18,14 +11,10 @@ use serde::{Deserialize, Serialize};
 use crate::session::{SourceMode, VersionSide};
 use crate::settings::PaneLayout;
 
-/// Preference key of the session snapshot.
 pub const SESSION_KEY: &str = "session";
-/// Preference key of the registrations.
 pub const REGISTRY_KEY: &str = "registrations";
-/// Preference key of the read records.
 pub const READS_KEY: &str = "reads";
 
-/// A view request in a serializable form.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StoredView {
     WorkingTree,
@@ -43,7 +32,6 @@ pub enum StoredView {
     },
 }
 
-/// An endpoint in a serializable form.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StoredEndpoint {
     Head,
@@ -55,7 +43,6 @@ pub enum StoredEndpoint {
     Empty,
 }
 
-/// Compare mode in a serializable form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StoredCompareMode {
     Direct,
@@ -138,7 +125,6 @@ impl StoredView {
     }
 }
 
-/// One tab to restore.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StoredTab {
     pub registration: u64,
@@ -146,7 +132,6 @@ pub struct StoredTab {
     pub title: String,
     #[serde(default)]
     pub pinned: bool,
-    /// Position in the tab strip.
     #[serde(default)]
     pub order: u32,
     pub view: StoredView,
@@ -158,13 +143,10 @@ pub struct StoredTab {
     pub side: VersionSide,
     #[serde(default)]
     pub line: u32,
-    /// The file a whole-comparison line belongs to, when `line` is a diff row.
     #[serde(default)]
     pub line_file: Option<String>,
 }
 
-/// The last point of a closed tab, kept so reopening restores it
-/// (`docs/spec.md:12`, `docs/spec.md:84`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StoredClosedTab {
     pub registration: u64,
@@ -182,13 +164,10 @@ pub struct StoredClosedTab {
     pub line_file: Option<String>,
 }
 
-/// The saved window: tab order, points, layout and appearance.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionSnapshot {
     #[serde(default)]
     pub tabs: Vec<StoredTab>,
-    /// Points of tabs the user closed. The registrations stay, so opening one
-    /// again returns to where it was.
     #[serde(default)]
     pub closed: Vec<StoredClosedTab>,
     #[serde(default)]
@@ -207,7 +186,6 @@ impl SessionSnapshot {
     }
 }
 
-/// One persisted read record, with the digests of what was on screen.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredRead {
     pub registration: u64,
@@ -219,7 +197,6 @@ pub struct StoredRead {
     pub new: StoredSide,
 }
 
-/// Comparison identity in a serializable form.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StoredComparison {
     WorkingTree,
@@ -236,7 +213,6 @@ pub enum StoredComparison {
     },
 }
 
-/// A resolved end in a serializable form.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StoredResolved {
     Commit(String),
@@ -245,12 +221,10 @@ pub enum StoredResolved {
     Empty,
 }
 
-/// One side of a read stamp.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredSide {
     pub present: bool,
     pub mode: Option<String>,
-    /// Lower-case hex of the BLAKE3 digest of the displayed bytes.
     pub digest: Option<String>,
 }
 
@@ -272,7 +246,6 @@ fn hex(bytes: &[u8]) -> String {
     text
 }
 
-/// The record of one read comparison, keyed by what identifies it.
 pub fn stored_read(key: &ReadKey, stamp: &ReadStamp) -> StoredRead {
     StoredRead {
         registration: key.registration.0,
@@ -332,7 +305,6 @@ impl StoredRead {
         ))
     }
 
-    /// The stamp recorded on screen, compared byte-for-byte with a fresh read.
     pub fn matches(&self, stamp: &ReadStamp) -> bool {
         side_matches(&self.old, &stamp.old) && side_matches(&self.new, &stamp.new)
     }
@@ -353,7 +325,6 @@ fn side_matches(stored: &StoredSide, stamp: &SideStamp) -> bool {
     stored.present == present && mode_matches && digest_matches
 }
 
-/// Compares lower-case hex text against the digest bytes without allocating.
 fn digest_matches(stored: &str, digest: &[u8; 32]) -> bool {
     let text = stored.as_bytes();
     if text.len() != digest.len() * 2 {
@@ -367,7 +338,6 @@ fn digest_matches(stored: &str, digest: &[u8; 32]) -> bool {
     })
 }
 
-/// A lower-case hex digit, matching what `hex` writes.
 fn hex_nibble(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),
@@ -413,7 +383,6 @@ impl StoredResolved {
     }
 }
 
-/// Every persisted read record.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredReads {
     #[serde(default)]
@@ -429,19 +398,16 @@ impl StoredReads {
         prefs.set(READS_KEY, self)
     }
 
-    /// The records that still exist after unregistering a repository.
     pub fn forget_registration(&mut self, registration: u64) {
         self.records
             .retain(|record| record.registration != registration);
     }
 }
 
-/// Mode text back to a mode, for tests and future schema migrations.
 pub fn mode_from_octal(text: &str) -> Option<FileMode> {
     FileMode::from_octal(text)
 }
 
-/// Digest text back to bytes, if a caller needs the raw digest.
 pub fn digest_bytes(digest: &ContentDigest) -> [u8; 32] {
     *digest.as_bytes()
 }

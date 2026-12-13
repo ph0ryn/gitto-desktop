@@ -1,11 +1,3 @@
-//! System Git access.
-//!
-//! Every Git call in `gitto-core` goes through [`GitRunner`], which centralizes
-//! the read-only guarantees from `docs/architecture.md`: no optional locks, no
-//! lazy fetch, no external diff, no textconv, no pager, no fsmonitor hook.
-//! Calling out to the system `git` keeps `.gitignore`, attributes, rename
-//! detection and merge-base semantics identical to what the user sees.
-
 pub(crate) mod blob;
 pub(crate) mod diffstat;
 pub(crate) mod grep;
@@ -25,7 +17,6 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
-/// Failure of the Git subprocess itself.
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
     #[error("git executable could not be started: {0}")]
@@ -44,7 +35,6 @@ impl GitError {
     }
 }
 
-/// Raw result of one Git invocation.
 #[derive(Clone, Debug)]
 pub(crate) struct GitOutput {
     pub stdout: Vec<u8>,
@@ -58,15 +48,12 @@ impl GitOutput {
     }
 }
 
-/// Runs Git commands read-only in a fixed working directory.
 #[derive(Clone, Debug)]
 pub(crate) struct GitRunner {
     cwd: PathBuf,
 }
 
-/// Configuration forced on every invocation.
 const FORCED_CONFIG: &[(&str, &str)] = &[
-    // Never refresh the index stat cache or take optional locks.
     ("core.fsmonitor", "false"),
     // Never read into submodules (outside the registered root).
     ("submodule.recurse", "false"),
@@ -80,7 +67,6 @@ const FORCED_CONFIG: &[(&str, &str)] = &[
     ("advice.detachedHead", "false"),
 ];
 
-/// Environment variables that would redirect Git away from the discovered repo.
 const REMOVED_ENV: &[&str] = &[
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -128,7 +114,6 @@ impl GitRunner {
         command
     }
 
-    /// Runs Git and returns its output whatever the exit status.
     pub(crate) fn run(&self, args: &[&str]) -> Result<GitOutput, GitError> {
         self.run_os(&args.iter().map(OsStr::new).collect::<Vec<_>>())
     }
@@ -148,7 +133,6 @@ impl GitRunner {
         })
     }
 
-    /// Runs Git with bytes on standard input.
     pub(crate) fn run_with_stdin(
         &self,
         args: &[&str],
@@ -175,7 +159,6 @@ impl GitRunner {
         })
     }
 
-    /// Runs Git and maps a non-zero exit status to [`GitError::Failed`].
     pub(crate) fn run_ok(&self, args: &[&str]) -> Result<Vec<u8>, GitError> {
         let output = self.run(args)?;
         if output.success() {
@@ -209,7 +192,6 @@ fn supports_no_lazy_fetch() -> bool {
     })
 }
 
-/// Splits NUL-separated output into records.
 pub(crate) fn nul_records(bytes: &[u8]) -> Vec<&[u8]> {
     if bytes.is_empty() {
         return Vec::new();

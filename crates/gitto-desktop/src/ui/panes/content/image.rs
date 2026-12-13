@@ -3,8 +3,6 @@ use crate::ui::theme::{Palette, small, strong};
 use crate::ui::widgets::text_notice;
 use rune::{El, col, el, row, text};
 
-/// Images before and after, side by side at the same magnification
-/// (`docs/spec.md:59`, `ui.md`: 変更前後を同じ倍率で並べる).
 pub(super) fn image_panel(state: &State, p: &Palette, compare: bool) -> El {
     let Some(pair) = state.active_image_pair() else {
         return text_notice(state, p, "The binary content is not available.");
@@ -34,7 +32,6 @@ pub(super) fn image_panel(state: &State, p: &Palette, compare: bool) -> El {
     row
 }
 
-/// One magnification for both sides, so their pixels stay comparable.
 fn image_scale(state: &State, compare: bool, pair: &ImagePair) -> f32 {
     let sizes = [pair.old_image.as_ref(), pair.new_image.as_ref()]
         .into_iter()

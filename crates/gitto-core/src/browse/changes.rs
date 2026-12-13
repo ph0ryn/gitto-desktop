@@ -1,5 +1,3 @@
-//! The change list of a comparison.
-
 use std::collections::HashMap;
 use std::fs;
 use std::io::{ErrorKind, Read};
@@ -17,7 +15,6 @@ use crate::path::RepoPath;
 
 use super::compare::{Comparison, ComparisonKind};
 
-/// How a path changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChangeStatus {
     Added,
@@ -30,20 +27,13 @@ pub enum ChangeStatus {
     Conflicted,
 }
 
-/// Which comparison row a change belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChangeRow {
-    /// HEAD to index; shown with a check mark (`docs/spec.md:42`).
     Staged,
-    /// Index to disk; shown without a check mark (`docs/spec.md:43`).
     Unstaged,
-    /// Not split into staged and unstaged rows: conflicted, commit and
-    /// Compare changes, and untracked files (whose empty check the pane
-    /// still draws; see `stage_check`).
     Single,
 }
 
-/// One line of the Changes pane.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileChange {
     pub old_path: Option<RepoPath>,
@@ -60,7 +50,6 @@ pub struct FileChange {
     pub new_mode: Option<FileMode>,
 }
 
-/// All changes of one comparison, with totals.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChangeList {
     pub comparison: Comparison,
@@ -71,7 +60,6 @@ pub struct ChangeList {
     pub truncated: bool,
 }
 
-/// Failure reading a change list.
 #[derive(Debug, thiserror::Error)]
 pub enum ChangesError {
     #[error(transparent)]
@@ -83,7 +71,6 @@ pub enum ChangesError {
 }
 
 impl Repository {
-    /// Builds the change list for a resolved comparison.
     pub fn changes(
         &self,
         comparison: &Comparison,
@@ -116,7 +103,6 @@ impl Repository {
         );
         let want_conflicts = matches!(kind, ComparisonKind::WorkingTree);
 
-        // Only tracked rows with a change on this side consume numstat.
         let tracked = || {
             entries.iter().filter(|entry| {
                 matches!(
@@ -128,9 +114,6 @@ impl Repository {
         let want_staged_stats = want_staged && tracked().any(|entry| entry.index_status != b'.');
         let want_unstaged_stats =
             want_unstaged && tracked().any(|entry| entry.worktree_status != b'.');
-        // The two diffs are independent reads of the same repository, so a
-        // view that shows both rows (the Working Tree view) runs them
-        // together instead of one after the other.
         let (staged_stats, unstaged_stats) = if want_staged_stats && want_unstaged_stats {
             std::thread::scope(|scope| {
                 let staged = scope
@@ -216,8 +199,6 @@ impl Repository {
         })
     }
 
-    /// Changes between two resolved ends. Compare may mix commits with the
-    /// index or the working tree (`docs/spec.md:49`).
     fn resolved_changes(
         &self,
         comparison: &Comparison,
@@ -225,8 +206,6 @@ impl Repository {
     ) -> Result<ChangeList, ChangesError> {
         let runner = self.runner();
         use ResolvedEnd::{Commit, Empty, Index, Worktree};
-        // `git diff` writes the change records and the line counts of one
-        // diff together, so one invocation fills both vectors.
         let (range, reversed) = match (comparison.old, comparison.new) {
             (Commit(old), Commit(new)) => (
                 DiffRange::Commits {
@@ -280,8 +259,6 @@ impl Repository {
         Ok(list)
     }
 
-    /// Adds untracked working-tree files to a commit-to-worktree comparison so
-    /// it matches the Working Tree view (`docs/spec.md:41,44`).
     fn append_untracked(
         &self,
         list: &mut ChangeList,
@@ -327,8 +304,6 @@ impl Repository {
         Ok(())
     }
 
-    /// Every path of one side, as added or deleted. Used when Compare includes
-    /// the empty end.
     fn whole_side_changes(
         &self,
         comparison: &Comparison,
@@ -350,8 +325,6 @@ impl Repository {
                 changes.push(whole_side_change(entry.path, mode, lines, is_binary, added));
             }
         } else {
-            // One batched read of the side: a shared index listing and one
-            // `cat-file --batch` child instead of a read per file.
             let pairs: Vec<VersionPair> = entries
                 .iter()
                 .map(|entry| VersionPair {
@@ -438,13 +411,6 @@ impl Repository {
         }
     }
 
-    /// Mode, line count and binary flag of one working-tree file.
-    ///
-    /// The change list only needs those three facts, so the file is not read
-    /// into memory: the binary probe stops at the first NUL and text is
-    /// counted in fixed-size chunks. The result matches what a full read of
-    /// the same file produces, including the empty counts of a missing or
-    /// too-large file.
     fn worktree_summary(
         &self,
         path: &RepoPath,
@@ -458,7 +424,6 @@ impl Repository {
         let canonical_parent = match fs::canonicalize(parent) {
             Ok(parent) if parent.starts_with(root) => parent,
             Ok(_) => return Err(ContentError::OutsideRoot.into()),
-            // A directory that cannot be resolved contains nothing to count.
             Err(_) => return Ok((FileMode::Regular, 0, false)),
         };
         let Some(name) = full.file_name() else {
@@ -473,8 +438,6 @@ impl Repository {
             return Ok((FileMode::Symlink, 0, false));
         }
         if metadata.is_dir() {
-            // Untracked directories reach the change list only as submodules;
-            // a plain directory has no lines of its own.
             let mode = if full.join(".git").exists() {
                 FileMode::Submodule
             } else {
@@ -495,7 +458,6 @@ impl Repository {
     }
 }
 
-/// Runs one half of a scoped pair of reads without hiding a panic.
 fn join_scoped<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
     match handle.join() {
         Ok(value) => value,
@@ -518,8 +480,6 @@ fn side_version(end: ResolvedEnd, path: &RepoPath) -> VersionRef {
     }
 }
 
-/// One row of a whole-side comparison, which shows every path as added or
-/// deleted.
 fn whole_side_change(
     path: RepoPath,
     mode: FileMode,
@@ -556,8 +516,6 @@ fn whole_side_change(
     }
 }
 
-/// Mode of a working-tree file, using the same executable-bit rule as a full
-/// read of the same file.
 fn worktree_mode(metadata: &fs::Metadata) -> FileMode {
     #[cfg(unix)]
     {
@@ -570,10 +528,6 @@ fn worktree_mode(metadata: &fs::Metadata) -> FileMode {
     FileMode::Regular
 }
 
-/// Counts lines and probes for binary content by streaming `path`.
-///
-/// `None` means the file could not be read; the caller then keeps the empty
-/// counts a failed full read produced.
 fn stream_file_summary(path: &Path, size: u64, limits: &ReadLimits) -> Option<(u32, bool)> {
     let mut file = fs::File::open(path).ok()?;
     let probe_len = limits.binary_probe.min(size as usize);
@@ -732,7 +686,6 @@ fn totals(changes: &[FileChange]) -> (u32, u32) {
     })
 }
 
-/// Number of lines Git would count for a newly added file.
 fn count_lines(bytes: &[u8]) -> u32 {
     if bytes.is_empty() {
         return 0;

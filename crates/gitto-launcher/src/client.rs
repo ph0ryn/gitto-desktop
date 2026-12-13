@@ -1,12 +1,3 @@
-//! Client side of the launcher ↔ GUI protocol.
-//!
-//! One connection carries one request line and one reply line. The launcher
-//! never binds or listens on the endpoint; a socket that nobody listens on
-//! (`ENOENT` / `ECONNREFUSED` on Unix) simply means "the app is not running",
-//! which sends the caller to the GUI startup path. Other connection errors are
-//! environment failures and are reported without trying to start the app
-//! again, so the launcher does not loop on the same failure.
-//!
 //! The first connection attempt has no explicit timer: `std` has no connect
 //! timeout for Unix sockets, and a local connect either succeeds at once or
 //! fails at once with `ENOENT` / `ECONNREFUSED`. The 300 ms budget from the
@@ -21,32 +12,20 @@ use crate::codec::{self, MAX_REPLY_LINE, Reply};
 use crate::endpoint::Endpoint;
 use crate::{REPLY_TIMEOUT, STARTUP_POLL_INTERVAL, STARTUP_TIMEOUT};
 
-/// Why a request could not be delivered.
 #[derive(Debug)]
 pub enum DeliverError {
-    /// The endpoint does not exist, i.e. the GUI is not running.
     NotRunning,
-    /// The endpoint exists but cannot be used (permissions, wrong socket).
     Connect(io::Error),
-    /// The peer closed the connection before answering.
     ClosedEarly,
-    /// The peer did not answer within the reply timeout.
     NoResponse,
-    /// The peer answered with something that is not `ok` / `err <code> [<hex>]`.
     UnexpectedReply,
-    /// The request or reply could not be transferred.
     Io(io::Error),
 }
 
-/// Sends `request` and waits for the reply with the default timeout.
 pub fn deliver(endpoint: &Endpoint, request: &[u8]) -> Result<Reply, DeliverError> {
     deliver_with_timeout(endpoint, request, REPLY_TIMEOUT)
 }
 
-/// Retries while the GUI is starting, then gives up.
-///
-/// The retry loop only swallows [`DeliverError::NotRunning`]; every other
-/// failure is returned immediately.
 pub fn deliver_when_ready(endpoint: &Endpoint, request: &[u8]) -> Result<Reply, DeliverError> {
     deliver_until(endpoint, request, STARTUP_TIMEOUT, STARTUP_POLL_INTERVAL)
 }
@@ -82,7 +61,6 @@ mod platform {
     use super::{DeliverError, MAX_REPLY_LINE, Reply, codec};
     use crate::endpoint::Endpoint;
 
-    /// Sends `request` and reads the reply, with an explicit reply timeout.
     pub fn deliver_with_timeout(
         endpoint: &Endpoint,
         request: &[u8],
@@ -370,9 +348,6 @@ mod tests {
 
     #[test]
     fn a_reset_failure_counts_as_a_closed_connection() {
-        // Linux resets the connection for a peer that closes with unread request
-        // bytes, so the same failure class arrives on the read side where macOS
-        // reports end of file.
         let error = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
         assert!(matches!(
             platform::exchange_error(error),

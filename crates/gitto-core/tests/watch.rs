@@ -36,7 +36,6 @@ fn saving_a_file_signals_the_worktree() {
         })
         .unwrap();
 
-    // Give the platform watcher a moment to start before changing files.
     std::thread::sleep(Duration::from_millis(300));
     repo.write("f.txt", "one\ntwo\n");
 

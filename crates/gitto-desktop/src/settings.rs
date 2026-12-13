@@ -1,16 +1,8 @@
-//! Appearance settings and pane widths, persisted through Rune's `Prefs`.
-//!
-//! Widths are kept as the points the user chose; the split ratios are computed
-//! from the window width each frame, so a resize keeps the side panes at their
-//! size and gives the change to Content (`ui.md`, "レイアウトと共通部品").
-
 use rune::prefs::{Prefs, PrefsError};
 use serde::{Deserialize, Serialize};
 
-/// Preference key of [`Settings`].
 pub const SETTINGS_KEY: &str = "settings";
 
-/// Light, dark, or the system setting.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThemeChoice {
     #[default]
@@ -19,7 +11,6 @@ pub enum ThemeChoice {
     Dark,
 }
 
-/// The strength of the glass effect, stored separately for each appearance.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Transparency {
     Off,
@@ -32,7 +23,6 @@ pub enum Transparency {
     Ultra,
 }
 
-/// Which colours the code and diff surfaces use.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CodeColors {
     #[default]
@@ -41,7 +31,6 @@ pub enum CodeColors {
     Dark,
 }
 
-/// Unified or side-by-side diff.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DiffLayout {
     #[default]
@@ -49,7 +38,6 @@ pub enum DiffLayout {
     Split,
 }
 
-/// Everything the Settings screen writes, applied immediately.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     pub theme: ThemeChoice,
@@ -58,7 +46,6 @@ pub struct Settings {
     #[serde(default)]
     pub dark_transparency: Transparency,
     pub font_size: f32,
-    /// Line height as a multiple of the font size.
     pub line_height: f32,
     pub wrap: bool,
     pub code_colors: CodeColors,
@@ -110,18 +97,14 @@ impl Settings {
     }
 }
 
-/// Standard widths in points (`ui.md`).
 pub const FILES_WIDTH: f32 = 220.0;
 pub const CHANGES_WIDTH: f32 = 260.0;
 pub const COMMITS_WIDTH: f32 = 260.0;
-/// Minimum widths, from the same table.
 pub const FILES_MIN: f32 = 150.0;
 pub const CHANGES_MIN: f32 = 190.0;
 pub const COMMITS_MIN: f32 = 190.0;
-/// Content never goes below this before the viewer scrolls horizontally.
 pub const CONTENT_MIN: f32 = 360.0;
 
-/// Which panes are shown. Content is never hidden.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaneVisibility {
     pub files: bool,
@@ -139,14 +122,12 @@ impl Default for PaneVisibility {
     }
 }
 
-/// The widths the user chose, in points, per pane.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PaneLayout {
     pub files: f32,
     pub changes: f32,
     pub commits: f32,
     pub visibility: PaneVisibility,
-    /// Focus Mode hides the other panes without forgetting their visibility.
     #[serde(default)]
     pub focus: bool,
 }
@@ -163,19 +144,16 @@ impl Default for PaneLayout {
     }
 }
 
-/// Widths for one frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PaneWidths {
     pub files: f32,
     pub content: f32,
     pub changes: f32,
     pub commits: f32,
-    /// The viewer is narrower than its minimum: it scrolls horizontally.
     pub scrolls: bool,
 }
 
 impl PaneWidths {
-    /// Points taken by the panes to the left and right of Content.
     pub fn sides(&self) -> f32 {
         self.files + self.changes + self.commits
     }
@@ -186,7 +164,6 @@ impl PaneWidths {
 }
 
 impl PaneLayout {
-    /// Visible panes after Focus Mode.
     pub fn shown(&self) -> PaneVisibility {
         if self.focus {
             PaneVisibility {
@@ -199,11 +176,6 @@ impl PaneLayout {
         }
     }
 
-    /// Computes the pane widths for a viewer `available` points wide.
-    ///
-    /// The side panes keep their chosen widths while Content stays above its
-    /// minimum; then they shrink to their minimums, and past that the viewer
-    /// keeps its minimum total width and scrolls (`ui.md`: 狭幅時は最小幅→横スクロール).
     pub fn widths(&self, available: f32) -> PaneWidths {
         let shown = self.shown();
         let sides = [
@@ -228,9 +200,6 @@ impl PaneLayout {
                 widths[index] = if *shown { *width } else { 0.0 };
             }
         } else if available - minimum >= CONTENT_MIN {
-            // Each side takes its minimum; the space above the minimums is
-            // shared in proportion to the chosen widths, so a resize moves every
-            // divider by the same rule.
             let free = available - CONTENT_MIN - minimum;
             let over: f32 = sides
                 .iter()
@@ -269,7 +238,6 @@ impl PaneLayout {
         }
     }
 
-    /// Default width of one pane, for the divider double-click.
     pub fn default_width(&self, pane: Pane) -> f32 {
         match pane {
             Pane::Files => FILES_WIDTH,
@@ -303,7 +271,6 @@ impl PaneLayout {
     }
 }
 
-/// A resizable pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
     Files,

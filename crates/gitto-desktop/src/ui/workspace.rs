@@ -1,5 +1,3 @@
-//! The pane layout around the content area.
-
 use super::panes::changes::changes_pane;
 use super::panes::commits::commits_pane;
 use super::panes::content::content_pane;
@@ -8,10 +6,6 @@ use super::theme::{Palette, neutral_kit};
 use crate::app::State;
 use rune::{AnimExt, Color, El, Transition, el, row};
 
-/// A hidden pane's lightweight stand-in: the pane's own key and background
-/// across the full slot, so the fold slide keeps its geometry and the dock's
-/// fade, but no rows, filters, fonts or lists are built while the pane is
-/// not shown (`shown.files/changes/commits == false`, Focus Mode included).
 fn hidden_pane(key: &'static str, fill: Color) -> El {
     el().key(key).w_full().h_full().fill(fill)
 }
@@ -73,8 +67,6 @@ fn dock(
     el().key(host_key).h_full().clip_x().child(body)
 }
 
-// Keep the split geometry intact. The insets on either side expose the
-// shared glass underneath and leave the resize handle clear of the rows.
 fn surface(pane: El, p: &Palette) -> El {
     const RADIUS: f32 = 18.;
     el().w_full().h_full().padding(5.).child(
@@ -249,8 +241,6 @@ fn viewer(state: &State, p: &Palette, widths: crate::settings::PaneWidths, stack
     .build(&kit);
     let mut outer = el().key("viewer").w_full().h_full();
     if widths.scrolls {
-        // Below the minimum widths the whole viewer scrolls rather than crushing
-        // Content (`ui.md`).
         outer = outer.scroll_x().child(
             row()
                 .key("viewer-wide")

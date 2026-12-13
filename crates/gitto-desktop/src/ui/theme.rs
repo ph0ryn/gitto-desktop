@@ -1,5 +1,3 @@
-//! Theme palettes, typography and shared window metrics.
-
 use rune::{Color, TextStyle};
 
 use crate::app::State;
@@ -56,22 +54,9 @@ pub(super) fn palette(
     } else {
         preset as usize as f32
     };
-    // Every overlay surface (modal panels, toasts, floating tools and
-    // context menus) sits directly over other content, so all of them
-    // share one fixed mapping from the transparency level: -0.09 per
-    // step, reaching 0.46 at Ultra rather than deriving the alpha from
-    // the surrounding glass transmission. At Ultra that lands just
-    // above the code pane's own alpha (0.45 in Light, 0.43 in Dark), so
-    // an overlay reads as the same glass floated over the workspace
-    // instead of a far denser slab — the previous -0.055 mapping
-    // reached only 0.67 and looked heavy in both themes. Off (and
-    // reduced transparency, which zeroes `level`) stays fully opaque
-    // at 1.0.
     let menu_alpha = 1. - level * 0.09;
     let strength = match preset {
         _ if reduced_transparency => 0.,
-        // Both the shell and reading pane transmit the same fraction.
-        // Their product increases by five percentage points per step.
         _ if !dark => (level * 0.05).sqrt(),
         Transparency::Off => 0.,
         Transparency::Low => 0.4,
@@ -81,8 +66,6 @@ pub(super) fn palette(
         Transparency::Max => 1.,
         Transparency::Ultra => 1.14,
     };
-    // Scale how much of the material passes through each layer. Text and
-    // selection colours stay fixed, even at maximum transparency.
     let area = |hex, transmission: f32| Color::srgb(hex).alpha(1. - transmission * strength);
     if dark {
         Palette {
@@ -105,15 +88,6 @@ pub(super) fn palette(
             changes: area(0x132036, 0.62),
             header: Color::WHITE.alpha(0.045),
             code: area(0x0C1527, 0.50),
-            // Brighter than the glass areas' own fills (0x152238 and
-            // darker): at Ultra the surrounding glass transmits most of
-            // the material behind the window, so a fill as dark as the
-            // areas themselves leaves the panel far below the scrimmed
-            // surround it sits on. 0x2A3F5F keeps the same hue with
-            // roughly three times the luminance of the former 0x16243A,
-            // which also lifts the panel at every other level and at
-            // Off. The Light fill stays 0xF6FAFF; only the shared alpha
-            // mapping above lightens the density there.
             menu: Color::srgb(0x2A3F5F).alpha(menu_alpha),
             context_menu: Color::srgb(0x2A3F5F).alpha(menu_alpha),
         }

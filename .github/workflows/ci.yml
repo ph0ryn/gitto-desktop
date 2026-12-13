@@ -6,7 +6,6 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# 変更の検査だけを行う。公開権限は release.yml の publish ジョブにだけ与える。
 permissions:
   contents: read
 
@@ -26,8 +25,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # aarch64-darwin と x86_64-linux を代表として回す。aarch64-linux は
-        # release.yml の Cargo ビルドで検証する。
         include:
           - runner: macos-15
           - runner: ubuntu-24.04
@@ -41,7 +38,6 @@ jobs:
         with:
           use-gha-cache: true
           use-flakehub: false
-      # 整形・静的解析・テストは flake の checks にまとめてある。ここで個別に呼ばない。
       - name: nix flake check
         run: nix flake check --print-build-logs
       - name: nix build
@@ -60,8 +56,6 @@ jobs:
           - runner: windows-2025
     steps:
       - uses: actions/checkout@v7.0.1
-      # 開発シェルが暗黙に提供する依存関係の漏れと、各 OS ネイティブ環境での
-      # テスト・ビルドを検証するため、Nix を使わずに Cargo で実行する。
       - name: Install Rust
         run: |
           rustup toolchain install "${{ env.RUST_TOOLCHAIN }}" --profile minimal

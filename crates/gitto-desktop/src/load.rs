@@ -1,12 +1,3 @@
-//! Background reads: comparisons, changes, trees, file contents, history and
-//! search.
-//!
-//! Git runs off the UI thread (`docs/architecture.md:45`). Two workers split the
-//! work: the primary lane serves the view and the selected file, so selecting a
-//! file never waits behind a history page or a search on the auxiliary lane.
-//! Every request carries the tab and the generation it was made for; the app
-//! drops answers that no longer match (`docs/architecture.md:51`).
-
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -15,31 +6,22 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use gitto_core::browse::read_state::RegistrationId;
 use gitto_core::{
-    ChangeList, ChangeRow, ChangeStatus, Comparison, ComparisonKey, ContentState, DiffOptions,
-    DiffOutcome, DiffSide, Endpoint, FileChange, FileVersions, FileView, HistoryPage,
-    HistoryRequest, NonTextReason, ReadKey, ReadLimits, ReadOptions, ReadSession, ReadStamp,
-    RepoPath, Repository, SearchRequest, SearchResults, SideContent, ViewRequest, line_diff,
+    ChangeList, ChangeRow, ChangeStatus, Comparison, ComparisonKey, ContentState, DiffOutcome,
+    DiffSide, Endpoint, FileChange, FileVersions, FileView, HistoryPage, HistoryRequest, LineDiff,
+    NonTextReason, ReadKey, ReadLimits, ReadOptions, ReadSession, ReadStamp, RepoPath, Repository,
+    SearchRequest, SearchResults, SideContent, ViewRequest,
 };
 
 use crate::persist::StoredRead;
 use crate::session::{ChangeId, ConflictSide, Generation, Ticket, worktree_matches_index};
 use rune_kit::diff::{DiffOptions as RuneDiffOptions, FileDiff, FileStatus};
 
-/// What the user selected in the tree or the change list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Selection {
-    /// A change row identified by its comparison and paths, not its position.
     Change(ChangeId),
-    /// A path from the file tree, search results, or a breadcrumb.
     Path(RepoPath),
 }
 
-/// Which changes a change list row compares, as a read-state key.
-///
-/// A working-tree row is narrower than the whole view: a staged row compares
-/// HEAD to the index, an unstaged row the index to the disk, and an untracked
-/// row the empty tree to the disk (`docs/spec.md:42-44`). Keeping one key for
-/// both rows would make reading one mark the other.
 pub fn change_comparison(comparison: &Comparison, change: &FileChange) -> ComparisonKey {
     if comparison.kind == gitto_core::ComparisonKind::WorkingTree {
         match change.row {
@@ -55,7 +37,6 @@ pub fn change_comparison(comparison: &Comparison, change: &FileChange) -> Compar
     }
 }
 
-/// The stable identity of one change row.
 pub fn change_id(comparison: &Comparison, change: &FileChange) -> ChangeId {
     ChangeId {
         comparison: change_comparison(comparison, change),
@@ -64,7 +45,6 @@ pub fn change_id(comparison: &Comparison, change: &FileChange) -> ChangeId {
     }
 }
 
-/// The index of the change a selection names, if it still exists.
 pub fn change_index(comparison: &Comparison, changes: &ChangeList, id: &ChangeId) -> Option<usize> {
     changes
         .changes
@@ -72,12 +52,9 @@ pub fn change_index(comparison: &Comparison, changes: &ChangeList, id: &ChangeId
         .position(|change| change_id(comparison, change) == *id)
 }
 
-/// One view of a tab.
 type LoadedFiles = Vec<(usize, LoadedFile)>;
 type FileFailures = Vec<(usize, String)>;
 
-/// The comparison and change list of one read, shared by the whole view and the
-/// selected file so both use the same snapshot.
 struct ReadSnapshot<'a> {
     repo: &'a Repository,
     registration: u64,
@@ -99,23 +76,14 @@ pub struct LoadedView {
     pub changes: Arc<ChangeList>,
     pub tree: Arc<gitto_core::browse::tree::TreeSnapshot>,
     pub file: Option<LoadedFile>,
-    /// Why the selected file could not be read. Distinguished from no selection
-    /// and from an empty file (`docs/spec.md:59`).
     pub file_error: Option<String>,
-    /// Loaded prefix in change-list order, read when no file is selected so
-    /// the Content pane can scroll one diff of the whole comparison
-    /// (`docs/spec.md:57`). Empty when a single file is selected.
     pub files: LoadedFiles,
     pub(crate) prepared: Vec<FileDiff>,
-    /// Changes whose file could not be read, with the reason.
     pub file_failures: FileFailures,
-    /// Which change rows were read before and still match their content.
     pub read_rows: Vec<bool>,
-    /// Read records confirmed against the current content.
     pub records: Vec<(ReadKey, ReadStamp)>,
 }
 
-/// One file with its versions, contents and diff.
 #[derive(Clone, Debug)]
 pub struct LoadedFile {
     pub versions: FileVersions,
@@ -125,7 +93,6 @@ pub struct LoadedFile {
     pub key: ReadKey,
 }
 
-/// The result of one background request.
 pub enum Outcome {
     DiffPage {
         ticket: Ticket,
@@ -136,7 +103,6 @@ pub enum Outcome {
         ticket: Ticket,
         result: Result<Box<LoadedView>, String>,
     },
-    /// One file of a view that the app already holds, read on its own.
     File {
         ticket: Ticket,
         selection: Selection,
@@ -152,26 +118,18 @@ pub enum Outcome {
         request: SearchRequest,
         result: Result<SearchResults, String>,
     },
-    /// Read marks produced by opening a whole working file.
     FullTextReads {
         ticket: Ticket,
         result: Result<Vec<(ReadKey, ReadStamp)>, String>,
     },
 }
 
-/// The two read lanes.
-///
-/// The primary lane serves the view and the selected file; the auxiliary lane
-/// serves history, search and whole-file reads. A long `git log` or `git grep`
-/// therefore never blocks a file selection (`docs/architecture.md:45`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Lane {
     Primary,
     Aux,
 }
 
-/// What one request reads, used to tell which waiting or running request a new
-/// one replaces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     DiffPage,
@@ -204,8 +162,6 @@ enum Job {
         conflict: Option<ConflictSide>,
         cancel: gitto_core::CancelToken,
     },
-    /// One file of a comparison the app already read, without relisting the
-    /// view it belongs to.
     File {
         ticket: Ticket,
         registration: u64,
@@ -298,13 +254,6 @@ impl Job {
         }
     }
 
-    /// Whether this request makes the waiting `queued` one unnecessary
-    /// (`docs/architecture.md:51`).
-    ///
-    /// A newer generation always wins. Within one generation only a repeated
-    /// request of the same kind replaces its predecessor: the last of a burst of
-    /// file selections is the only one worth reading, and a new search makes
-    /// the waiting query obsolete.
     fn supersedes(&self, queued: &Job) -> bool {
         if queued.tab() != self.tab() {
             return false;
@@ -321,7 +270,6 @@ impl Job {
         }
     }
 
-    /// Whether this request opens a history list at its first page.
     fn starts_history(&self) -> bool {
         match self {
             Job::History { offset, .. } => *offset == 0,
@@ -329,11 +277,6 @@ impl Job {
         }
     }
 
-    /// Whether this request makes the job already running pointless.
-    ///
-    /// A primary read supersedes an older read of its own kind or a
-    /// pending diff page. Selecting a file must leave the initial view
-    /// that the tab is waiting for intact.
     fn cancels(&self, running: &Running) -> bool {
         self.lane() == Lane::Primary
             && (running.kind == self.kind() || running.kind == Kind::DiffPage)
@@ -341,27 +284,20 @@ impl Job {
     }
 }
 
-/// The job a lane runs right now.
 struct Running {
     kind: Kind,
     generation: Generation,
     cancel: gitto_core::CancelToken,
 }
 
-/// The requests waiting for the read workers.
 #[derive(Default)]
 struct Queue {
     jobs: VecDeque<Job>,
-    /// The tab whose requests run first; every other tab's waiting job is
-    /// discarded (`docs/architecture.md:51`).
     active: Option<u64>,
-    /// Cancellation handles of the jobs now running, by lane and tab. The two
-    /// lanes run at the same time, so a tab can have one job on each.
     running: HashMap<(Lane, u64), Running>,
 }
 
 impl Queue {
-    /// Takes `job` unless its tab is asleep, dropping everything it replaces.
     fn accept(&mut self, job: Job) {
         if self.active.is_some() && self.active != Some(job.tab()) {
             job.cancel_token().cancel();
@@ -377,7 +313,6 @@ impl Queue {
         if let Some(running) = self.running.get(&(job.lane(), job.tab()))
             && job.cancels(running)
         {
-            // The worker drops the answer of a cancelled read.
             running.cancel.cancel();
         }
         self.jobs.push_back(job);
@@ -390,7 +325,6 @@ struct SharedQueue {
     wake: Condvar,
 }
 
-/// A worker thread reading repositories for the window.
 pub struct Backend {
     queue: Arc<SharedQueue>,
     rx: Receiver<Outcome>,
@@ -421,20 +355,16 @@ impl Backend {
         }
     }
 
-    /// Gives the worker a way to wake the UI thread when an answer is ready.
     pub fn set_waker(&self, waker: rune::Waker) {
         if let Ok(mut slot) = self.waker.lock() {
             *slot = Some(waker);
         }
     }
 
-    /// Answers that arrived since the last poll.
     pub fn take(&self) -> Vec<Outcome> {
         self.rx.try_iter().collect()
     }
 
-    /// Makes `tab` the only tab whose reads run. Waiting jobs of other tabs are
-    /// discarded and their running reads are cancelled.
     pub fn set_active_tab(&self, tab: Option<u64>) {
         if let Ok(mut state) = self.queue.state.lock() {
             state.active = tab;
@@ -445,8 +375,6 @@ impl Backend {
                 }
                 keep
             });
-            // Every running read belongs to an older generation once the
-            // selection or the point changes, on either lane.
             for running in state.running.values() {
                 running.cancel.cancel();
             }
@@ -522,13 +450,6 @@ impl Backend {
         });
     }
 
-    /// Reads one file of a comparison the app already shows, without reloading
-    /// the whole view.
-    ///
-    /// `change` is the row of a change selection; `has_conflicts` comes from the
-    /// change list, so a conflict-free path needs no `git ls-files` lookup.
-    /// `compute_diff` lets a file-only read skip the line alignment it does not
-    /// display.
     #[allow(clippy::too_many_arguments)]
     pub fn request_file(
         &self,
@@ -601,8 +522,6 @@ impl Default for Backend {
     }
 }
 
-/// Removes and returns the next job of `lane` the active tab asked for,
-/// dropping every waiting job of another tab (`docs/architecture.md:51`).
 fn take_next(shared: &SharedQueue, lane: Lane) -> Option<Job> {
     let Ok(mut state) = shared.state.lock() else {
         return None;
@@ -626,7 +545,6 @@ fn take_next(shared: &SharedQueue, lane: Lane) -> Option<Job> {
     }
 }
 
-/// Read settings, the saved records and the chosen conflict version of one tab.
 #[derive(Clone, Default)]
 pub struct ReadContext {
     pub anchor: Option<RepoPath>,
@@ -636,7 +554,6 @@ pub struct ReadContext {
     pub cancel: gitto_core::CancelToken,
 }
 
-/// Serves one lane until the window is gone.
 fn work(
     queue: &SharedQueue,
     waker: &Mutex<Option<rune::Waker>>,
@@ -855,45 +772,32 @@ fn describe(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-/// Worktrees whose repository one worker keeps open.
-///
-/// Only the active tab reads, so keeping one entry drops the previous
-/// worktree's `cat-file --batch` child and commit-tree cache on tab switch.
 const MAX_CACHED_REPOS: usize = 1;
 
 thread_local! {
     static HISTORY: RefCell<gitto_core::browse::history::HistoryPager> = RefCell::default();
-    /// The repositories this worker thread has open. Each lane runs on its own
-    /// thread, so the lanes cache separately and never share a read session.
     static REPOS: RefCell<WorkerCache> = RefCell::new(WorkerCache::default());
 }
 
-/// A repository and the optional reader that serves it.
 struct CachedRepo {
     repo: Repository,
     session: Option<ReadSession>,
 }
 
 impl CachedRepo {
-    /// Whether the cache entry can still serve reads: the worktree still holds
-    /// its `.git` entry and the Git directory it resolved still exists.
     fn still_present(&self) -> bool {
         let worktree = self.repo.worktree();
         worktree.join(".git").exists() && self.repo.git_dir().exists()
     }
 }
 
-/// The repositories of one worker thread, by worktree.
 #[derive(Default)]
 struct WorkerCache {
     repos: HashMap<PathBuf, CachedRepo>,
 }
 
 impl WorkerCache {
-    /// The repository of `worktree`, discovered on first use and reused after
-    /// that.
     fn entry(&mut self, worktree: &Path) -> Result<&mut CachedRepo, String> {
-        // A deleted or re-cloned worktree has no usable entry.
         if self
             .repos
             .get(worktree)
@@ -921,8 +825,6 @@ impl WorkerCache {
     }
 }
 
-/// Runs `read` with the repository of `worktree` without starting a resident
-/// `ReadSession` (`cat-file --batch` child).
 fn with_repository_only<T>(
     worktree: &Path,
     read: impl FnOnce(&Repository) -> Result<T, String>,
@@ -942,12 +844,6 @@ fn with_repository_only<T>(
     })
 }
 
-/// Runs `read` with the repository and read session of `worktree`.
-///
-/// Reusing both skips the `git rev-parse` group of discovery and keeps the
-/// resident `cat-file --batch` child and the commit tree cache alive between
-/// jobs. A read that failed after its repository went away drops the entry, so
-/// the next job discovers the worktree again instead of failing forever.
 fn with_repository<T>(
     worktree: &Path,
     read: impl FnOnce(&Repository, &mut ReadSession) -> Result<T, String>,
@@ -970,7 +866,6 @@ fn with_repository<T>(
     })
 }
 
-/// Reads a whole view: comparison, changes, tree, and the selected file.
 pub fn load_view(
     registration: u64,
     worktree: PathBuf,
@@ -991,7 +886,6 @@ pub fn load_view(
     })
 }
 
-/// Reads a whole view through an open repository and its read session.
 fn read_view(
     repo: &Repository,
     session: &mut ReadSession,
@@ -1003,7 +897,6 @@ fn read_view(
 ) -> Result<LoadedView, String> {
     let options = ReadOptions::new(context.limits.clone()).with_cancel(context.cancel.clone());
     let comparison = repo.open_view(&request).map_err(describe)?;
-    // Listing the target files does not depend on status or diff statistics.
     let (changes, entries) = std::thread::scope(|scope| {
         let listing = scope.spawn(|| repo.all_files(comparison.new));
         let changes = repo.changes(&comparison, &options);
@@ -1065,8 +958,6 @@ fn read_view(
         failures: file_failures,
         prepared,
     } = page;
-    // Files just read for display already carry their stamps, so confirming
-    // the stored records costs no second read of those sides.
     let mut loaded_stamps: HashMap<ReadKey, ReadStamp> = HashMap::new();
     if let Some(file) = &file {
         loaded_stamps.insert(file.key.clone(), file.stamp.clone());
@@ -1103,10 +994,6 @@ fn read_view(
     })
 }
 
-/// One file of the Kit diff, from core's resolved versions and contents.
-///
-/// Only display rows come from the Kit diff function; which files and which
-/// sides are compared stays with `gitto-core` (`docs/architecture.md`).
 pub(crate) fn diff_file(change: Option<&FileChange>, loaded: &LoadedFile) -> FileDiff {
     let old = side_text(&loaded.view.old).unwrap_or("");
     let new = side_text(&loaded.view.new).unwrap_or("");
@@ -1137,9 +1024,6 @@ pub(crate) fn diff_file(change: Option<&FileChange>, loaded: &LoadedFile) -> Fil
     file
 }
 
-/// Drops the raw file bytes stored inside a whole-comparison [`LoadedFile`]
-/// after its [`FileDiff`] has been built for the UI, keeping read keys, stamps,
-/// versions and non-text classification intact.
 fn release_loaded_bytes(loaded: &mut LoadedFile) {
     release_side_bytes(&mut loaded.view.old.state);
     release_side_bytes(&mut loaded.view.new.state);
@@ -1207,8 +1091,6 @@ fn load_page(
         release_loaded_bytes(&mut file);
         (index, file, diff)
     };
-    // Rendezvous rather than queueing raw file pairs. The reader can also
-    // align a file when the other CPU is busy. Never start a thread per file.
     let ready = std::thread::scope(|scope| {
         let (send, receive) = mpsc::sync_channel(0);
         let parallel =
@@ -1258,7 +1140,6 @@ fn row_key(
     change_read_key(registration, worktree, comparison, change)
 }
 
-/// The read identity of one change row of a comparison.
 pub fn change_read_key(
     registration: u64,
     worktree: &Path,
@@ -1274,12 +1155,6 @@ pub fn change_read_key(
     )
 }
 
-/// Re-checks the stored read records of one comparison against today's content.
-///
-/// Only rows the user read before are checked; every other row stays unread
-/// without running Git for it. Rows just loaded for display reuse their
-/// stamps, and the rest are stamped in one batch that shares its tree and
-/// index listings instead of re-reading both sides of every row.
 fn confirmed_records(
     snapshot: &ReadSnapshot<'_>,
     session: &mut ReadSession,
@@ -1294,8 +1169,6 @@ fn confirmed_records(
             stored_by_key.entry(key).or_insert(record);
         }
     }
-    // One outcome slot per change, in list order; pending rows are stamped
-    // together after the rows already on screen are settled.
     let mut outcomes: Vec<Option<(ReadKey, ReadStamp)>> =
         vec![None; snapshot.changes.changes.len()];
     let mut pending: Vec<(usize, ReadKey, gitto_core::VersionPair)> = Vec::new();
@@ -1337,8 +1210,6 @@ fn confirmed_records(
     outcomes.into_iter().flatten().collect()
 }
 
-/// Reads the selected file of a view from the change list the view already
-/// read.
 fn load_file(
     snapshot: &ReadSnapshot<'_>,
     session: &mut ReadSession,
@@ -1378,16 +1249,11 @@ fn load_file(
     )
 }
 
-/// What one file read resolves: the selection, the change row that identifies
-/// it and the limits to read it under.
 struct FileTarget<'a> {
     registration: u64,
     worktree: &'a Path,
     comparison: &'a Comparison,
-    /// The change row of the selection, when the caller already knows it.
     change: Option<FileChange>,
-    /// Whether the change list has a conflict at all, so a conflict-free path
-    /// needs no `git ls-files` lookup.
     has_conflicts: bool,
     selection: &'a Selection,
     limits: &'a ReadLimits,
@@ -1395,7 +1261,6 @@ struct FileTarget<'a> {
     compute_diff: bool,
 }
 
-/// Reads one file of a comparison into content, diff and stamp.
 fn read_file(
     repo: &Repository,
     session: &mut ReadSession,
@@ -1456,11 +1321,6 @@ fn read_file(
     )
 }
 
-/// Reads one file of a comparison without reloading the whole view.
-///
-/// The caller already holds the view that carries the comparison, so this reads
-/// one file instead of listing every change and file of the view again
-/// (`docs/architecture.md:45`).
 #[allow(clippy::too_many_arguments)]
 pub fn load_file_only(
     registration: u64,
@@ -1492,8 +1352,6 @@ pub fn load_file_only(
     })
 }
 
-/// Points the old side of a conflicted pair at the version the user chose
-/// (`docs/spec.md:47`).
 fn choose_conflict_version(versions: &mut FileVersions, conflict: Option<ConflictSide>) {
     let (Some(choice), Some(conflicts)) = (conflict, versions.conflicts.as_ref()) else {
         return;
@@ -1509,7 +1367,6 @@ fn choose_conflict_version(versions: &mut FileVersions, conflict: Option<Conflic
     }
 }
 
-/// Reads the content, diff and read identity of one resolved pair of versions.
 fn load_versions(
     repo: &Repository,
     session: &mut ReadSession,
@@ -1524,12 +1381,6 @@ fn load_versions(
     finish_loaded_file(repo, versions, key, view, compute_diff)
 }
 
-/// Builds the diff outcome and read identity of an already-read pair of versions.
-///
-/// The display diff is built directly from `view` (`FileDiff::between_with`),
-/// so storing a second full `LineDiff` here would duplicate every text line and
-/// hunk in memory. `fast_diff_outcome` preserves the text / non-text /
-/// unavailable classification in constant time (`docs/spec.md:63`).
 fn finish_loaded_file(
     repo: &Repository,
     versions: FileVersions,
@@ -1551,7 +1402,6 @@ fn finish_loaded_file(
     })
 }
 
-/// The diff of a read that was not asked to align any lines.
 fn fast_diff_outcome(view: &FileView) -> DiffOutcome {
     if let Some(outcome) = side_outcome(&view.old, DiffSide::Old) {
         return outcome;
@@ -1562,7 +1412,6 @@ fn fast_diff_outcome(view: &FileView) -> DiffOutcome {
     empty_diff(view)
 }
 
-/// The outcome for a side that cannot be shown as lines, without diffing.
 fn side_outcome(side: &SideContent, which: DiffSide) -> Option<DiffOutcome> {
     match &side.state {
         ContentState::Unreadable { failure } => Some(DiffOutcome::Unavailable {
@@ -1582,28 +1431,13 @@ fn side_outcome(side: &SideContent, which: DiffSide) -> Option<DiffOutcome> {
     }
 }
 
-/// An empty diff that keeps the paths of both versions.
-///
-/// A [`gitto_core::LineDiff`] can only be built inside the core crate, so the
-/// empty diff is the diff of two absent sides carrying the real versions'
-/// paths: no lines, no hunks and no counts to align. A pane showing a read that
-/// skipped the diff has to render the content, or ask for a read that computes
-/// it.
 fn empty_diff(view: &FileView) -> DiffOutcome {
-    let absent = |side: &SideContent| SideContent {
-        version: side.version.clone(),
-        mode: side.mode,
-        state: ContentState::Absent,
-    };
-    line_diff(
-        &absent(&view.old),
-        &absent(&view.new),
-        DiffOptions::default(),
-    )
+    DiffOutcome::Text(LineDiff::empty(
+        view.old.version.path().clone(),
+        view.new.version.path().clone(),
+    ))
 }
 
-/// Marks produced by showing a whole working file: the unstaged comparison, and
-/// the staged one when the index matches the file on disk (`docs/spec.md:68`).
 pub fn full_text_reads(
     registration: u64,
     worktree: &Path,
@@ -1611,8 +1445,6 @@ pub fn full_text_reads(
     limits: &ReadLimits,
 ) -> Result<Vec<(ReadKey, ReadStamp)>, String> {
     with_repository_only(worktree, |repo| {
-        // Use a short-lived session so the auxiliary lane never keeps a
-        // resident `cat-file --batch` child process alive after the read.
         let mut session = repo.read_session();
         let mut marks = Vec::new();
         let unstaged = repo.open_unstaged().map_err(describe)?;
@@ -1659,7 +1491,6 @@ pub fn full_text_reads(
     })
 }
 
-/// Text of one side, for display.
 pub fn side_text(side: &SideContent) -> Option<&str> {
     match &side.state {
         ContentState::Text { bytes } => std::str::from_utf8(bytes).ok(),
@@ -1823,8 +1654,6 @@ mod tests {
         assert!(confirmed.is_empty(), "new content is unread again");
     }
 
-    /// A file staged, then edited again, so Working Tree has a Staged row and an
-    /// Unstaged row for the same path (`docs/spec.md:63`).
     fn partially_staged_repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -1852,7 +1681,6 @@ mod tests {
         assert_eq!(staged_key.comparison, ComparisonKey::Staged);
         assert_eq!(unstaged_key.comparison, ComparisonKey::Unstaged);
 
-        // Reading only the staged row leaves the unstaged row unread.
         let id = change_id(&whole.comparison, staged);
         let read = load(
             dir.path(),
@@ -1865,8 +1693,6 @@ mod tests {
         let view = load(dir.path(), ViewRequest::WorkingTree, None, stored);
         assert_eq!(view.read_rows, vec![true, false]);
 
-        // Reading the whole working file marks the unstaged row; the index still
-        // differs from the disk, so the staged row stays unread (`docs/spec.md:68`).
         let marks = full_text_reads(
             1,
             dir.path(),
@@ -1959,7 +1785,6 @@ mod tests {
         }
     }
 
-    /// Records `kind` as the job the lane is running, and returns its token.
     fn start_running(
         shared: &SharedQueue,
         lane: Lane,
@@ -2189,7 +2014,6 @@ mod tests {
         assert_eq!(error, "the change no longer exists");
     }
 
-    /// A path whose working version is binary, so its diff cannot be text.
     fn repo_with_binary_change() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();

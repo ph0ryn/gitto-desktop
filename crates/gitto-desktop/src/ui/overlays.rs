@@ -1,5 +1,3 @@
-//! Modal overlays, dialogs and their actions.
-
 use super::settings::settings_panel;
 use super::theme::{Palette, small, strong, ui_font};
 use super::widgets::{PIN, action_button, button, close_footer, tool};
@@ -116,9 +114,6 @@ fn new_tab_panel(state: &State, p: &Palette, query: &rune::TextEdit) -> El {
                     .autofocus()
                     .label("Search repositories")
                     .placeholder("Search repositories", p.muted)
-                    // Centre the glyphs in the h32 field, as the search
-                    // query does: same UI font and height, measured at
-                    // the same baseline offset from the field centre.
                     .pt(8.)
                     .color(p.text)
                     .grow(1.)
@@ -237,9 +232,6 @@ fn revisions_panel(state: &State, p: &Palette, picker: &crate::app::RevisionPick
     let input = rune::text_input(&picker.query, ui_font(state))
         .key("revision-query")
         .autofocus()
-        // Centre the glyphs in the h32 field, as the search query
-        // does: same UI font and height, measured at the same
-        // baseline offset from the field centre.
         .pt(8.)
         .w_full()
         .h(32.)
@@ -359,8 +351,6 @@ fn revision_kind(end: &gitto_core::Endpoint, current: bool) -> &'static str {
     }
 }
 
-/// Search: a query over the browsed version and the hits it found
-/// (`docs/spec.md:63`).
 fn search_panel(state: &State, p: &Palette) -> El {
     let mut panel = col().key("search").w(660.0).gap(8.0);
     panel = panel.child(text("Search").font(strong(state)).color(p.text));

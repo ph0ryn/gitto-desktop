@@ -1,5 +1,3 @@
-//! Reference resolution and commit relationships.
-
 use super::repo::Oid;
 use super::{GitError, GitRunner};
 
@@ -23,12 +21,10 @@ pub(crate) fn resolve_commit(runner: &GitRunner, revision: &str) -> Result<Optio
         .map_err(|error| GitError::parse(format!("invalid object name from rev-parse: {error}")))
 }
 
-/// Resolves `HEAD`, returning `None` for an unborn branch.
 pub(crate) fn resolve_head(runner: &GitRunner) -> Result<Option<Oid>, GitError> {
     if let Some(commit) = resolve_commit(runner, "HEAD")? {
         return Ok(Some(commit));
     }
-    // Distinguish an unborn branch from a ref whose object is missing locally.
     let symbolic = runner.run(&["symbolic-ref", "--quiet", "HEAD"])?;
     if !symbolic.success() {
         return Ok(None);
@@ -49,7 +45,6 @@ pub(crate) fn resolve_head(runner: &GitRunner) -> Result<Option<Oid>, GitError> 
     Ok(None)
 }
 
-/// Resolves a reference, distinguishing a missing ref from a missing object.
 pub(crate) fn resolve_ref(runner: &GitRunner, reference: &str) -> Result<Option<Oid>, GitError> {
     if let Some(commit) = resolve_commit(runner, reference)? {
         return Ok(Some(commit));

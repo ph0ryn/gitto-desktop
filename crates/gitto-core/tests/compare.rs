@@ -73,7 +73,6 @@ fn direct_comparison_shows_both_sides_and_merge_base_shows_only_the_target() {
         },
     )
     .unwrap();
-    // The only merge base is the first commit.
     assert_eq!(merged.old, ResolvedEnd::Commit(base));
     assert_eq!(merged.merge_base, Some(base));
     assert_eq!(merged.new, ResolvedEnd::Commit(mainline));
@@ -246,7 +245,6 @@ fn branches_and_tags_follow_their_references() {
     assert_eq!(from_branch.old, ResolvedEnd::Commit(second));
     assert_eq!(from_branch.new, ResolvedEnd::Index);
 
-    // Same commit behind two comparison kinds keeps distinct keys.
     let working_key = repository.open_working_tree().unwrap().key();
     let commit_key = repository.open_commit(second).unwrap().key();
     assert_ne!(working_key, commit_key);
@@ -329,7 +327,6 @@ fn compare_can_mix_the_worktree_index_and_commits() {
 
     let repository = repo.open();
 
-    // Commit to index: only the staged line.
     let staged = direct(&repository, Endpoint::Commit(head), Endpoint::Index);
     assert_eq!(staged.changes.len(), 1);
     assert_eq!(staged.changes[0].status, gitto_core::ChangeStatus::Modified);
@@ -338,8 +335,6 @@ fn compare_can_mix_the_worktree_index_and_commits() {
         git_numstat(&repository, &["diff", "--cached", "--numstat", "HEAD"])
     );
 
-    // Commit to worktree: both edits plus untracked files, like the Working
-    // Tree view.
     repo.write("untracked.txt", "new file\n");
     let working = direct(&repository, Endpoint::Commit(head), Endpoint::Worktree);
     let untracked = working
@@ -352,8 +347,6 @@ fn compare_can_mix_the_worktree_index_and_commits() {
         Some("untracked.txt".to_owned())
     );
     assert_eq!(untracked.additions, 1);
-    // A Compare row, so no check column — unlike the Working Tree view,
-    // where an untracked row draws the empty check (`docs/spec.md:67`).
     assert_eq!(untracked.stage_check, None);
     // `git diff` does not include untracked files, so compare the tracked part.
     assert_eq!(
@@ -377,14 +370,12 @@ fn compare_can_mix_the_worktree_index_and_commits() {
     assert_eq!(deleted_untracked.deletions, 1);
     repo.remove("untracked.txt");
 
-    // Index to worktree: only the unstaged line.
     let unstaged = direct(&repository, Endpoint::Index, Endpoint::Worktree);
     assert_eq!(
         (unstaged.changes[0].additions, unstaged.changes[0].deletions),
         git_numstat(&repository, &["diff", "--numstat"])
     );
 
-    // Reversed directions swap the sides and the counts.
     let reversed_unstaged = direct(&repository, Endpoint::Worktree, Endpoint::Index);
     assert_eq!(
         (
