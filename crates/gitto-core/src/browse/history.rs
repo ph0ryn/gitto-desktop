@@ -112,6 +112,34 @@ impl Repository {
         request: &HistoryRequest,
         options: &ReadOptions,
     ) -> Result<HistoryPage, HistoryError> {
+        HistoryPager::default().page(self, request, options)
+    }
+}
+
+/// One continuation per history worker. No commit messages or child processes
+/// are retained between pages.
+#[derive(Default)]
+pub struct HistoryPager {
+    next: Option<Continuation>,
+}
+
+struct Continuation {
+    repo: crate::RepositoryId,
+    tip: Oid,
+    path: Option<RepoPath>,
+    offset: usize,
+    total: usize,
+    linear_start: Option<Oid>,
+}
+
+impl HistoryPager {
+    pub fn page(
+        &mut self,
+        repo: &Repository,
+        request: &HistoryRequest,
+        options: &ReadOptions,
+    ) -> Result<HistoryPage, HistoryError> {
+        let previous = self.next.take();
         if options.is_cancelled() {
             return Ok(HistoryPage {
                 commits: Vec::new(),
@@ -120,12 +148,12 @@ impl Repository {
             });
         }
         let end = match &request.from {
-            Endpoint::Head => rev::resolve_head(&self.runner())?.map(ResolvedEnd::Commit),
+            Endpoint::Head => rev::resolve_head(&repo.runner())?.map(ResolvedEnd::Commit),
             Endpoint::Branch(name) => {
-                rev::resolve_ref(&self.runner(), &format!("refs/heads/{name}"))?
+                rev::resolve_ref(&repo.runner(), &format!("refs/heads/{name}"))?
                     .map(ResolvedEnd::Commit)
             }
-            Endpoint::Tag(name) => rev::resolve_ref(&self.runner(), &format!("refs/tags/{name}"))?
+            Endpoint::Tag(name) => rev::resolve_ref(&repo.runner(), &format!("refs/tags/{name}"))?
                 .map(ResolvedEnd::Commit),
             Endpoint::Commit(commit) => Some(ResolvedEnd::Commit(*commit)),
             Endpoint::Empty => None,
@@ -141,29 +169,55 @@ impl Repository {
             });
         };
         if request.limit == 0 {
-            let total = log::count(&self.runner(), &commit.to_hex(), request.path.as_ref())?;
+            let total = log::count(&repo.runner(), &commit.to_hex(), request.path.as_ref())?;
             return Ok(HistoryPage {
                 commits: Vec::new(),
                 next_offset: None,
                 total,
             });
         }
+        let previous = previous.filter(|page| {
+            &page.repo == repo.id()
+                && page.tip == commit
+                && page.path == request.path
+                && page.offset == request.offset
+        });
+        // A linear prefix leaves exactly one pending commit. After a merge
+        // or path simplification Git must reconstruct its own traversal queue.
+        let linear = previous.as_ref().and_then(|page| page.linear_start);
+        let (start, skip) = linear.map_or((commit, request.offset), |id| (id, 0));
         let mut commits = log::log(
-            &self.runner(),
-            &commit.to_hex(),
+            &repo.runner(),
+            &start.to_hex(),
             request.path.as_ref(),
-            request.offset,
+            skip,
             request.limit.saturating_add(1),
         )?;
         let has_more = commits.len() > request.limit;
+        let next = commits.get(request.limit).map(|entry| entry.id);
         commits.truncate(request.limit);
         // A first page that ended before the limit already contains every
         // commit, so counting them again would only repeat `git log`'s answer.
-        let total = if request.offset == 0 && !has_more {
+        let total = if let Some(page) = previous {
+            page.total
+        } else if request.offset == 0 && !has_more {
             commits.len()
         } else {
-            log::count(&self.runner(), &commit.to_hex(), request.path.as_ref())?
+            log::count(&repo.runner(), &commit.to_hex(), request.path.as_ref())?
         };
+        if let Some(next) = next {
+            let linear_prefix = request.path.is_none()
+                && skip == 0
+                && commits.iter().all(|entry| entry.parents.len() == 1);
+            self.next = Some(Continuation {
+                repo: repo.id().clone(),
+                tip: commit,
+                path: request.path.clone(),
+                offset: request.offset + request.limit,
+                total,
+                linear_start: linear_prefix.then_some(next),
+            });
+        }
         Ok(HistoryPage {
             commits,
             next_offset: has_more.then_some(request.offset + request.limit),

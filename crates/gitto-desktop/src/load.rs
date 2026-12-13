@@ -731,11 +731,10 @@ fn run(job: Job) -> Option<Outcome> {
                 limit,
             };
             let result = with_repository_only(&worktree, |repo| {
-                repo.history(
-                    &request,
-                    &ReadOptions::new(limits).with_cancel(cancel.clone()),
-                )
-                .map_err(describe)
+                let options = ReadOptions::new(limits).with_cancel(cancel.clone());
+                HISTORY
+                    .with_borrow_mut(|pager| pager.page(repo, &request, &options))
+                    .map_err(describe)
             });
             if cancel.is_cancelled() {
                 return None;
@@ -784,6 +783,7 @@ fn describe(error: impl std::fmt::Display) -> String {
 const MAX_CACHED_REPOS: usize = 1;
 
 thread_local! {
+    static HISTORY: RefCell<gitto_core::browse::history::HistoryPager> = RefCell::default();
     /// The repositories this worker thread has open. Each lane runs on its own
     /// thread, so the lanes cache separately and never share a read session.
     static REPOS: RefCell<WorkerCache> = RefCell::new(WorkerCache::default());

@@ -411,3 +411,50 @@ fn file_name_filter_is_pure_and_case_aware() {
     let none = gitto_core::filter_file_names(&files, "zzz", true);
     assert!(none.is_empty());
 }
+
+#[test]
+fn sequential_history_matches_git_across_merges_filters_and_new_heads() {
+    let repo = TestRepo::new();
+    repo.write("a", "root");
+    repo.commit_all("root");
+    let original = repo.run(&["branch", "--show-current"]);
+    repo.run(&["checkout", "-qb", "side"]);
+    repo.write("b", "side");
+    repo.commit_all("side");
+    repo.run(&["checkout", "-q", original.trim()]);
+    repo.write("a", "main");
+    repo.commit_all("main");
+    repo.run(&["merge", "--no-ff", "-qm", "merge", "side"]);
+    for i in 0..4 {
+        repo.write("a", format!("change {i}"));
+        repo.commit_all("change");
+    }
+    let repository = repo.open();
+    let mut pager = gitto_core::browse::history::HistoryPager::default();
+    for path in [None, Some(gitto_core::RepoPath::parse(b"a").unwrap()), None] {
+        let mut request = HistoryRequest {
+            path,
+            limit: 2,
+            ..Default::default()
+        };
+        for offset in [0, 2, 4, 6, 1, 3] {
+            request.offset = offset;
+            let options = ReadOptions::default();
+            assert_eq!(
+                pager.page(&repository, &request, &options).unwrap(),
+                repository.history(&request, &options).unwrap()
+            );
+        }
+        repo.write("a", repo.head());
+        repo.commit_all("advance");
+        request.offset = 5;
+        assert_eq!(
+            pager
+                .page(&repository, &request, &ReadOptions::default())
+                .unwrap(),
+            repository
+                .history(&request, &ReadOptions::default())
+                .unwrap()
+        );
+    }
+}
