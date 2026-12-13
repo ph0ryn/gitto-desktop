@@ -358,16 +358,22 @@ impl ReadSession {
         pairs: &[VersionPair],
         limits: &ReadLimits,
     ) -> Vec<Result<FileView, ContentError>> {
+        self.iter_file_views(pairs, limits).collect()
+    }
+
+    /// Stream one comparison at a time while sharing the same index listing.
+    pub fn iter_file_views<'a>(
+        &'a mut self,
+        pairs: &'a [VersionPair],
+        limits: &'a ReadLimits,
+    ) -> impl Iterator<Item = Result<FileView, ContentError>> + 'a {
         let mut sides = self.sides();
-        pairs
-            .iter()
-            .map(|pair| {
-                Ok(FileView {
-                    old: sides.side(&pair.old, limits, Lookup::Listing)?,
-                    new: sides.side(&pair.new, limits, Lookup::Listing)?,
-                })
+        pairs.iter().map(move |pair| {
+            Ok(FileView {
+                old: sides.side(&pair.old, limits, Lookup::Listing)?,
+                new: sides.side(&pair.new, limits, Lookup::Listing)?,
             })
-            .collect()
+        })
     }
 
     /// Stamps many comparisons from the same bytes content display would use,

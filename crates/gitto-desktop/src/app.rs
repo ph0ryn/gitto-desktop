@@ -21,15 +21,12 @@ use gitto_core::{
 use rune::prefs::Prefs;
 use rune::{KeyEvent, TextEdit, Tx, Waker};
 use rune_kit::code_editor::{CodeLayoutHandle, SourceAnchor};
-use rune_kit::diff::{
-    DiffMode, DiffOptions as RuneDiffOptions, DiffState, FileDiff, FileStatus, LineRange, LineRef,
-    Side,
-};
+use rune_kit::diff::{DiffMode, DiffState, FileDiff, LineRange, LineRef, Side};
 
 use crate::ipc::{self, Request, Server};
 use crate::load::{
     Backend, LoadedFile, LoadedView, Outcome, ReadContext, Selection, change_id, change_index,
-    change_read_key,
+    change_read_key, diff_file,
 };
 use crate::persist::{
     SessionSnapshot, StoredClosedTab, StoredRead, StoredReads, StoredTab, StoredView, stored_read,
@@ -448,6 +445,7 @@ pub struct TabData {
     pub conflict: Option<ConflictSide>,
     /// A history page after the first is being read.
     pub history_loading: bool,
+    diff_loading: bool,
 }
 
 impl TabData {
@@ -910,6 +908,61 @@ impl State {
 
     fn apply(&mut self, outcome: Outcome, tx: &mut Tx) -> bool {
         match outcome {
+            Outcome::DiffPage {
+                ticket,
+                offset,
+                result,
+            } => {
+                if self.tabs.active() != Some(ticket.tab)
+                    || self
+                        .tabs
+                        .get(ticket.tab)
+                        .is_none_or(|tab| tab.generation != ticket.generation)
+                    || self.selection.contains_key(&ticket.tab)
+                {
+                    return false;
+                }
+                let Some(data) = self.views.get_mut(&ticket.tab) else {
+                    return false;
+                };
+                let Some(view) = data.view.as_mut() else {
+                    return false;
+                };
+                if !data.diff_loading || view.files.len() + view.file_failures.len() != offset {
+                    return false;
+                }
+                data.diff_loading = false;
+                let page = match result {
+                    Ok(page) => page,
+                    Err(error) => {
+                        self.notify_error(error);
+                        return true;
+                    }
+                };
+                // A working file can change between the initial stamp check
+                // and the user scrolling to this page.
+                let tab = self.tabs.get(ticket.tab).unwrap();
+                for (index, file) in &page.files {
+                    view.read_rows[*index] = tab.reads.is_read(&file.key, &file.stamp);
+                }
+                for (index, _) in &page.failures {
+                    view.read_rows[*index] = false;
+                }
+                let empty = page.files.is_empty();
+                data.diff_changes
+                    .extend(page.files.iter().map(|(index, _)| *index));
+                view.files.extend(page.files);
+                view.file_failures.extend(page.failures);
+                if !empty {
+                    append_diffs(&mut data.diff, page.prepared);
+                } else {
+                    self.request_more_diff();
+                }
+                if self.find.open {
+                    self.recompute_find();
+                }
+                true
+            }
             Outcome::View { ticket, result } => {
                 let Some(tab) = self.tabs.get(ticket.tab) else {
                     return false;
@@ -929,6 +982,7 @@ impl State {
                                 tab.reads.mark(key.clone(), stamp.clone());
                             }
                         }
+                        data.diff_loading = false;
                         data.view = Some(view);
                         if let Some(tab) = self.tabs.get_mut(ticket.tab) {
                             tab.failure = None;
@@ -942,6 +996,9 @@ impl State {
                             self.request_full_text_reads(ticket.tab);
                         }
                         self.rebuild_content(ticket.tab, Some(tx));
+                        if self.active_diff().files().is_empty() {
+                            self.request_more_diff();
+                        }
                         self.load_images(ticket.tab);
                         self.mark_reads_dirty();
                     }
@@ -1431,6 +1488,7 @@ impl State {
             point.request.clone(),
             selection,
             ReadContext {
+                anchor: point.line_file.clone(),
                 limits: self.limits.clone(),
                 stored,
                 conflict,
@@ -3075,12 +3133,23 @@ impl State {
         self.find.matches.get(self.find.current).map(|m| m.line)
     }
 
+    // With no selection the pane shows a diff even if the next selected
+    // file will open in File mode.
+    fn find_mode(&self) -> Option<SourceMode> {
+        let tab = self.tabs.active_tab()?;
+        Some(if self.selection.contains_key(&tab.id) {
+            tab.point().mode
+        } else {
+            SourceMode::Diff
+        })
+    }
+
     /// Re-finds in the content now loaded; called on every query or content change
     /// (`docs/spec.md:63`: content changes re-check the matches).
     pub fn recompute_find(&mut self) {
         let query = self.find.query.text.to_lowercase();
         let mut matches = Vec::new();
-        let mode = self.tabs.active_tab().map(|tab| tab.point().mode);
+        let mode = self.find_mode();
         if !query.is_empty()
             && let Some(mode) = mode
         {
@@ -3137,6 +3206,9 @@ impl State {
                 }
             }
         }
+        if !query.is_empty() && self.find.open {
+            self.request_more_diff();
+        }
         self.find.matches = matches;
         if self.find.current >= self.find.matches.len() {
             self.find.current = 0;
@@ -3168,7 +3240,7 @@ impl State {
             return;
         };
         let side = if found.old_side { Side::Old } else { Side::New };
-        if self.tabs.active_tab().map(|tab| tab.point().mode) == Some(SourceMode::File) {
+        if self.find_mode() == Some(SourceMode::File) {
             let anchor = SourceAnchor::at_line(found.line.saturating_sub(1) as usize);
             if self.code_layout.snapshot().is_some() {
                 self.code_layout.scroll_to_anchor(tx, "file-body", anchor);
@@ -3571,41 +3643,25 @@ impl State {
             data.diff.set_wrap(self.settings.wrap);
             data.diff_signature = Some(signature);
         } else {
-            let (files, changes, release_whole) = {
-                let Some(view) = self.views.get(&tab_id).and_then(|data| data.view.as_ref()) else {
-                    return;
-                };
-                let mut files = Vec::new();
-                let mut changes = Vec::new();
-                if let Some(file) = view.file.as_ref() {
-                    let change = change_for_selection(view, self.selection.get(&tab_id));
-                    files.push(diff_file(change, file));
-                } else {
-                    for (index, file) in &view.files {
-                        files.push(diff_file(view.changes.changes.get(*index), file));
-                        changes.push(*index);
-                    }
-                }
-                (files, changes, view.file.is_none())
-            };
             let data = self.views.entry(tab_id).or_default();
-            data.diff.set_files(files);
+            let Some(view) = data.view.as_mut() else {
+                return;
+            };
+            if let Some(file) = view.file.as_ref() {
+                let change = change_for_selection(view, self.selection.get(&tab_id));
+                data.diff.set_files(vec![diff_file(change, file)]);
+                data.diff_changes.clear();
+            } else if !view.prepared.is_empty() || view.files.is_empty() {
+                data.diff.set_files(std::mem::take(&mut view.prepared));
+                data.diff_changes = view.files.iter().map(|(index, _)| *index).collect();
+            }
             data.diff.set_mode(match self.settings.diff_layout {
                 DiffLayout::Unified => DiffMode::Unified,
                 DiffLayout::Split => DiffMode::Split,
             });
             data.diff.set_wrap(self.settings.wrap);
             data.diff.show_only(if single { Some(0) } else { None });
-            data.diff_changes = changes;
             data.diff_signature = Some(signature);
-            if release_whole && let Some(view) = data.view.as_mut() {
-                // The UI diff now owns the whole-comparison text; drop the raw
-                // bytes from `view.files` while keeping metadata (`key`, `stamp`,
-                // indices) for read tracking and navigation.
-                for (_, file) in &mut view.files {
-                    release_loaded_bytes(file);
-                }
-            }
         }
         // Only a load the user asked for may turn the rows it shows read; a
         // watcher refresh leaves them unread until the next selection
@@ -3724,9 +3780,56 @@ impl State {
         changed
     }
 
+    fn request_more_diff(&mut self) {
+        let Some(tab) = self.tabs.active_tab() else {
+            return;
+        };
+        let Some(data) = self.views.get_mut(&tab.id) else {
+            return;
+        };
+        let Some(view) = data.view.as_ref() else {
+            return;
+        };
+        let offset = view.files.len() + view.file_failures.len();
+        if data.diff_loading
+            || data.loading
+            || self.selection.contains_key(&tab.id)
+            || offset >= view.changes.changes.len()
+            || data
+                .diff_signature
+                .is_none_or(|sig| sig.generation != tab.generation.0 || sig.single)
+        {
+            return;
+        }
+        // Find needs the entire comparison. One streamed pass avoids
+        // repeatedly rebuilding and searching the same prefix.
+        let end = if self.find.open && !self.find.query.text.is_empty() {
+            view.changes.changes.len()
+        } else {
+            offset + crate::load::PAGE_SIZE
+        };
+        data.diff_loading = true;
+        self.backend.request_diff_page(
+            Ticket {
+                tab: tab.id,
+                generation: tab.generation,
+            },
+            tab.registration,
+            &tab.worktree,
+            view.changes.clone(),
+            offset..end,
+            self.limits.clone(),
+        );
+    }
+
     /// Marks the files whose diff rows are on screen read, and follows the
     /// current file in Changes (`docs/spec.md:63`, `docs/spec.md:67`).
     pub fn mark_visible_diff(&mut self, range: std::ops::Range<usize>) -> bool {
+        if !range.is_empty()
+            && range.end.saturating_add(range.len()) >= self.active_diff().row_count()
+        {
+            self.request_more_diff();
+        }
         let Some(tab_id) = self.tabs.active() else {
             return false;
         };
@@ -3945,32 +4048,62 @@ impl DiffSignature {
     }
 }
 
-/// Drops the raw file bytes stored inside a whole-comparison [`LoadedFile`]
-/// after its [`FileDiff`] has been built for the UI, keeping read keys, stamps,
-/// versions and non-text classification intact.
-fn release_loaded_bytes(loaded: &mut LoadedFile) {
-    release_side_bytes(&mut loaded.view.old.state);
-    release_side_bytes(&mut loaded.view.new.state);
-}
-
-fn release_side_bytes(state: &mut gitto_core::ContentState) {
-    use gitto_core::ContentState;
-    match state {
-        ContentState::Text { bytes } => {
-            *bytes = Vec::new();
+/// Preserve interaction with the existing prefix when Rune reindexes rows.
+fn append_diffs(diff: &mut DiffState, page: Vec<FileDiff>) {
+    let cursor = diff.cursor();
+    let selection = diff.selection();
+    let collapsed: Vec<_> = (0..diff.files().len())
+        .filter(|&file| diff.collapsed(file))
+        .collect();
+    // Rune resets gap folds when installing a new file vector. Save only
+    // explicitly revealed ranges, including which end was opened.
+    use rune_kit::diff::{EXPAND_STEP, Expand};
+    let mut reveals = Vec::new();
+    for (i, file) in diff.files().iter().enumerate() {
+        if file.hunks.is_empty() {
+            continue;
         }
-        ContentState::Binary { head, full, .. } => {
-            *head = Vec::new();
-            *full = None;
+        let mut start = 1;
+        for gap in 0..=file.hunks.len() {
+            let end = file
+                .hunks
+                .get(gap)
+                .map_or_else(|| file.old_len().unwrap_or(0) + 1, |h| h.first(Side::Old));
+            let len = end.saturating_sub(start);
+            if let Some(hidden) = diff.hidden(i, gap)
+                && hidden < len
+            {
+                if hidden == 0 {
+                    reveals.push((i, gap, Expand::All));
+                } else {
+                    let mut top = start;
+                    for _ in 0..(len - hidden) / EXPAND_STEP {
+                        let how = if diff.row_of_line(i, Side::Old, top).is_some() {
+                            top += EXPAND_STEP;
+                            Expand::Down
+                        } else {
+                            Expand::Up
+                        };
+                        reveals.push((i, gap, how));
+                    }
+                }
+            }
+            if let Some(h) = file.hunks.get(gap) {
+                start = h.first(Side::Old) + h.old_count;
+            }
         }
-        ContentState::Symlink { target } => {
-            *target = Vec::new();
-        }
-        ContentState::Submodule { .. }
-        | ContentState::Absent
-        | ContentState::TooLarge { .. }
-        | ContentState::Unreadable { .. } => {}
     }
+    let mut files = diff.take_files();
+    files.extend(page);
+    diff.set_files(files);
+    for (file, gap, how) in reveals {
+        diff.expand(file, gap, how);
+    }
+    for file in collapsed {
+        diff.set_collapsed(file, true);
+    }
+    diff.set_cursor(cursor);
+    diff.set_selection(selection);
 }
 
 /// Where a rebuilt Content pane should scroll to.
@@ -3994,40 +4127,6 @@ fn change_for_selection<'a>(
             change.new_path.as_ref() == Some(path) || change.old_path.as_ref() == Some(path)
         }),
     }
-}
-
-/// One file of the Kit diff, from core's resolved versions and contents.
-///
-/// Only display rows come from the Kit diff function; which files and which
-/// sides are compared stays with `gitto-core` (`docs/architecture.md`).
-fn diff_file(change: Option<&FileChange>, loaded: &LoadedFile) -> FileDiff {
-    let old = crate::load::side_text(&loaded.view.old).unwrap_or("");
-    let new = crate::load::side_text(&loaded.view.new).unwrap_or("");
-    let mut file = FileDiff::between_with(
-        loaded.versions.old_path.as_ref().map(RepoPath::display),
-        loaded.versions.new_path.as_ref().map(RepoPath::display),
-        old,
-        new,
-        RuneDiffOptions::new(),
-    );
-    if let Some(change) = change {
-        file.status = match change.status {
-            gitto_core::ChangeStatus::Added | gitto_core::ChangeStatus::Untracked => {
-                FileStatus::Added
-            }
-            gitto_core::ChangeStatus::Deleted => FileStatus::Deleted,
-            gitto_core::ChangeStatus::Renamed => FileStatus::Renamed,
-            gitto_core::ChangeStatus::Copied => FileStatus::Copied,
-            _ => FileStatus::Modified,
-        };
-        if change.is_binary {
-            file.binary = true;
-        }
-    }
-    if matches!(loaded.diff, gitto_core::DiffOutcome::NotText { .. }) {
-        file.binary = true;
-    }
-    file
 }
 
 /// The version of a file the Content pane shows as text: the new side, or the
@@ -6736,6 +6835,85 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         false
+    }
+
+    #[test]
+    fn find_on_a_new_tab_searches_the_visible_overview() {
+        let dir = diff_fixture();
+        let mut state = state();
+        let id = state.tabs.open(
+            1,
+            dir.path().to_owned(),
+            "repo".into(),
+            ViewPoint::file(ViewRequest::WorkingTree),
+        );
+        load_into_state(&mut state, id);
+        state.find.open = true;
+        state.find.query.text = "three".into();
+        state.recompute_find();
+        assert_eq!(state.find.matches.len(), 1);
+        state.find_next(true, &mut Tx::default());
+        assert_eq!(state.active_diff().selection().unwrap().file, 0);
+    }
+
+    #[test]
+    fn appending_a_page_keeps_expanded_context_and_collapsed_files() {
+        let old = (0..200).map(|i| format!("line {i}\n")).collect::<String>();
+        let new = old
+            .replace("line 10\n", "new\n")
+            .replace("line 150\n", "other\n");
+        let file = FileDiff::from_texts("a", &old, &new);
+        let mut diff = DiffState::new(vec![file.clone(), file.clone()]);
+        diff.expand(0, 1, rune_kit::diff::Expand::Up);
+        diff.expand(0, 2, rune_kit::diff::Expand::All);
+        diff.set_collapsed(1, true);
+        let rows = (0..diff.row_count())
+            .map(|i| diff.row_meta(i))
+            .collect::<Vec<_>>();
+        append_diffs(&mut diff, vec![file]);
+        assert!(diff.collapsed(1));
+        for (i, row) in rows.into_iter().enumerate() {
+            assert_eq!(diff.row_meta(i), row);
+        }
+    }
+
+    #[test]
+    fn whole_diff_loads_ordered_pages_on_demand_without_marking_prefetch_read() {
+        let dir = diff_fixture();
+        for i in 0..100 {
+            std::fs::write(dir.path().join(format!("z{i:03}")), format!("unique {i}\n")).unwrap();
+        }
+        let mut state = state();
+        let id = state.tabs.open(
+            1,
+            dir.path().to_owned(),
+            "repo".into(),
+            ViewPoint::diff(ViewRequest::WorkingTree),
+        );
+        load_into_state(&mut state, id);
+        let first = state.active_diff().files().len();
+        assert!(first > 0 && first < 102);
+        state.mark_reads = true;
+        let end = state.active_diff().row_count();
+        state.mark_visible_diff(end - 1..end);
+        assert!(settle_reads(&mut state, |s| s.active_diff().files().len() > first));
+        assert!(!state.active_view().unwrap().read_rows[first]);
+        state.find.open = true;
+        state.find.query.text = "unique 99".into();
+        state.recompute_find();
+        assert!(settle_reads(&mut state, |s| !s.find.matches.is_empty()));
+        assert_eq!(state.find.matches[0].file, 101);
+        assert!(state.diff_changes().iter().copied().eq(0..102));
+        for (i, file) in state.active_diff().files().iter().enumerate().skip(2) {
+            assert_eq!(
+                file.new_path.as_deref(),
+                Some(format!("z{:03}", i - 2).as_str())
+            );
+            assert_eq!(
+                file.hunks[0].lines[0].text.trim(),
+                format!("unique {}", i - 2)
+            );
+        }
     }
 
     #[test]

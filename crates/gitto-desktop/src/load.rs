@@ -23,6 +23,7 @@ use gitto_core::{
 
 use crate::persist::StoredRead;
 use crate::session::{ChangeId, ConflictSide, Generation, Ticket, worktree_matches_index};
+use rune_kit::diff::{DiffOptions as RuneDiffOptions, FileDiff, FileStatus};
 
 /// What the user selected in the tree or the change list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,16 +96,17 @@ impl ReadSnapshot<'_> {
 pub struct LoadedView {
     pub branch: Option<String>,
     pub comparison: Comparison,
-    pub changes: ChangeList,
+    pub changes: Arc<ChangeList>,
     pub tree: Arc<gitto_core::browse::tree::TreeSnapshot>,
     pub file: Option<LoadedFile>,
     /// Why the selected file could not be read. Distinguished from no selection
     /// and from an empty file (`docs/spec.md:59`).
     pub file_error: Option<String>,
-    /// Every change's file in change-list order, read when no file is selected so
+    /// Loaded prefix in change-list order, read when no file is selected so
     /// the Content pane can scroll one diff of the whole comparison
     /// (`docs/spec.md:57`). Empty when a single file is selected.
     pub files: LoadedFiles,
+    pub(crate) prepared: Vec<FileDiff>,
     /// Changes whose file could not be read, with the reason.
     pub file_failures: FileFailures,
     /// Which change rows were read before and still match their content.
@@ -125,6 +127,11 @@ pub struct LoadedFile {
 
 /// The result of one background request.
 pub enum Outcome {
+    DiffPage {
+        ticket: Ticket,
+        offset: usize,
+        result: Result<DiffPage, String>,
+    },
     View {
         ticket: Ticket,
         result: Result<Box<LoadedView>, String>,
@@ -167,6 +174,7 @@ enum Lane {
 /// one replaces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
+    DiffPage,
     View,
     File,
     FullText,
@@ -175,12 +183,22 @@ enum Kind {
 }
 
 enum Job {
+    DiffPage {
+        ticket: Ticket,
+        registration: u64,
+        worktree: PathBuf,
+        changes: Arc<ChangeList>,
+        range: std::ops::Range<usize>,
+        limits: ReadLimits,
+        cancel: gitto_core::CancelToken,
+    },
     View {
         ticket: Ticket,
         registration: u64,
         worktree: PathBuf,
         request: ViewRequest,
         selection: Option<Selection>,
+        anchor: Option<RepoPath>,
         stored: Vec<StoredRead>,
         limits: ReadLimits,
         conflict: Option<ConflictSide>,
@@ -231,7 +249,8 @@ enum Job {
 impl Job {
     fn tab(&self) -> u64 {
         match self {
-            Job::View { ticket, .. }
+            Job::DiffPage { ticket, .. }
+            | Job::View { ticket, .. }
             | Job::File { ticket, .. }
             | Job::FullText { ticket, .. }
             | Job::History { ticket, .. }
@@ -241,7 +260,8 @@ impl Job {
 
     fn cancel_token(&self) -> &gitto_core::CancelToken {
         match self {
-            Job::View { cancel, .. }
+            Job::DiffPage { cancel, .. }
+            | Job::View { cancel, .. }
             | Job::File { cancel, .. }
             | Job::FullText { cancel, .. }
             | Job::History { cancel, .. }
@@ -251,7 +271,8 @@ impl Job {
 
     fn generation(&self) -> Generation {
         match self {
-            Job::View { ticket, .. }
+            Job::DiffPage { ticket, .. }
+            | Job::View { ticket, .. }
             | Job::File { ticket, .. }
             | Job::FullText { ticket, .. }
             | Job::History { ticket, .. }
@@ -261,13 +282,14 @@ impl Job {
 
     fn lane(&self) -> Lane {
         match self {
-            Job::View { .. } | Job::File { .. } => Lane::Primary,
+            Job::DiffPage { .. } | Job::View { .. } | Job::File { .. } => Lane::Primary,
             Job::FullText { .. } | Job::History { .. } | Job::Search { .. } => Lane::Aux,
         }
     }
 
     fn kind(&self) -> Kind {
         match self {
+            Job::DiffPage { .. } => Kind::DiffPage,
             Job::View { .. } => Kind::View,
             Job::File { .. } => Kind::File,
             Job::FullText { .. } => Kind::FullText,
@@ -309,13 +331,12 @@ impl Job {
 
     /// Whether this request makes the job already running pointless.
     ///
-    /// Only the primary lane aborts a running read, and only one of its own
-    /// kind: a newer file selection makes the older file read wasted work, while
-    /// a file selection must never discard the view its tab is still waiting
-    /// for.
+    /// A primary read supersedes an older read of its own kind or a
+    /// pending diff page. Selecting a file must leave the initial view
+    /// that the tab is waiting for intact.
     fn cancels(&self, running: &Running) -> bool {
         self.lane() == Lane::Primary
-            && running.kind == self.kind()
+            && (running.kind == self.kind() || running.kind == Kind::DiffPage)
             && running.generation <= self.generation()
     }
 }
@@ -440,6 +461,26 @@ impl Backend {
         self.queue.wake.notify_all();
     }
 
+    pub(crate) fn request_diff_page(
+        &self,
+        ticket: Ticket,
+        registration: u64,
+        worktree: &Path,
+        changes: Arc<ChangeList>,
+        range: std::ops::Range<usize>,
+        limits: ReadLimits,
+    ) {
+        self.enqueue(Job::DiffPage {
+            ticket,
+            registration,
+            worktree: worktree.to_owned(),
+            changes,
+            range,
+            limits,
+            cancel: gitto_core::CancelToken::new(),
+        });
+    }
+
     pub fn request_view(
         &self,
         ticket: Ticket,
@@ -455,6 +496,7 @@ impl Backend {
             worktree: worktree.to_path_buf(),
             request,
             selection,
+            anchor: context.anchor,
             stored: context.stored,
             limits: context.limits,
             conflict: context.conflict,
@@ -587,6 +629,7 @@ fn take_next(shared: &SharedQueue, lane: Lane) -> Option<Job> {
 /// Read settings, the saved records and the chosen conflict version of one tab.
 #[derive(Clone, Default)]
 pub struct ReadContext {
+    pub anchor: Option<RepoPath>,
     pub limits: ReadLimits,
     pub stored: Vec<StoredRead>,
     pub conflict: Option<ConflictSide>,
@@ -634,12 +677,48 @@ fn run(job: Job) -> Option<Outcome> {
         return None;
     }
     let outcome = match job {
+        Job::DiffPage {
+            ticket,
+            registration,
+            worktree,
+            changes,
+            range,
+            limits,
+            cancel,
+        } => {
+            let options = ReadOptions::new(limits).with_cancel(cancel.clone());
+            let result = with_repository(&worktree, |repo, session| {
+                let snapshot = ReadSnapshot {
+                    repo,
+                    registration,
+                    worktree: &worktree,
+                    comparison: &changes.comparison,
+                    changes: &changes,
+                };
+                Ok(load_page(
+                    &snapshot,
+                    session,
+                    &options,
+                    range.start,
+                    range.end,
+                ))
+            });
+            if cancel.is_cancelled() {
+                return None;
+            }
+            Outcome::DiffPage {
+                ticket,
+                offset: range.start,
+                result,
+            }
+        }
         Job::View {
             ticket,
             registration,
             worktree,
             request,
             selection,
+            anchor,
             stored,
             limits,
             conflict,
@@ -652,6 +731,7 @@ fn run(job: Job) -> Option<Outcome> {
                 request,
                 selection,
                 ReadContext {
+                    anchor,
                     limits: options.limits.clone(),
                     stored,
                     conflict,
@@ -948,7 +1028,7 @@ fn read_view(
         comparison: &comparison,
         changes: &changes,
     };
-    let (file, file_error, files, file_failures) = match selection {
+    let (file, file_error, page) = match selection {
         Some(selection) => {
             match load_file(
                 &snapshot,
@@ -957,16 +1037,34 @@ fn read_view(
                 &context.limits,
                 context.conflict,
             ) {
-                Ok(file) => (Some(file), None, Vec::new(), Vec::new()),
-                Err(error) => (None, Some(error), Vec::new(), Vec::new()),
+                Ok(file) => (Some(file), None, DiffPage::default()),
+                Err(error) => (None, Some(error), DiffPage::default()),
             }
         }
         None => {
-            let (files, failures) = load_all_files(&snapshot, session, &options);
-            (None, None, files, failures)
+            let anchor = context
+                .anchor
+                .as_ref()
+                .and_then(|path| {
+                    changes.changes.iter().position(|change| {
+                        change.new_path.as_ref() == Some(path)
+                            || change.old_path.as_ref() == Some(path)
+                    })
+                })
+                .unwrap_or(0);
+            (
+                None,
+                None,
+                load_page(&snapshot, session, &options, 0, anchor + FIRST_PAGE),
+            )
         }
     };
 
+    let DiffPage {
+        files,
+        failures: file_failures,
+        prepared,
+    } = page;
     // Files just read for display already carry their stamps, so confirming
     // the stored records costs no second read of those sides.
     let mut loaded_stamps: HashMap<ReadKey, ReadStamp> = HashMap::new();
@@ -993,7 +1091,8 @@ fn read_view(
     Ok(LoadedView {
         branch: repo.current_branch().map_err(describe)?,
         comparison,
-        changes,
+        changes: Arc::new(changes),
+        prepared,
         tree,
         file,
         file_error,
@@ -1004,49 +1103,150 @@ fn read_view(
     })
 }
 
-/// Reads every changed file of a comparison for the whole-diff view.
+/// One file of the Kit diff, from core's resolved versions and contents.
 ///
-/// A file that cannot be read is left out of the diff but its reason is kept, so
-/// the pane can tell a failure from an empty file (`docs/spec.md:59`).
-fn load_all_files(
+/// Only display rows come from the Kit diff function; which files and which
+/// sides are compared stays with `gitto-core` (`docs/architecture.md`).
+pub(crate) fn diff_file(change: Option<&FileChange>, loaded: &LoadedFile) -> FileDiff {
+    let old = side_text(&loaded.view.old).unwrap_or("");
+    let new = side_text(&loaded.view.new).unwrap_or("");
+    let mut file = FileDiff::between_with(
+        loaded.versions.old_path.as_ref().map(RepoPath::display),
+        loaded.versions.new_path.as_ref().map(RepoPath::display),
+        old,
+        new,
+        RuneDiffOptions::new(),
+    );
+    if let Some(change) = change {
+        file.status = match change.status {
+            gitto_core::ChangeStatus::Added | gitto_core::ChangeStatus::Untracked => {
+                FileStatus::Added
+            }
+            gitto_core::ChangeStatus::Deleted => FileStatus::Deleted,
+            gitto_core::ChangeStatus::Renamed => FileStatus::Renamed,
+            gitto_core::ChangeStatus::Copied => FileStatus::Copied,
+            _ => FileStatus::Modified,
+        };
+        if change.is_binary {
+            file.binary = true;
+        }
+    }
+    if matches!(loaded.diff, gitto_core::DiffOutcome::NotText { .. }) {
+        file.binary = true;
+    }
+    file
+}
+
+/// Drops the raw file bytes stored inside a whole-comparison [`LoadedFile`]
+/// after its [`FileDiff`] has been built for the UI, keeping read keys, stamps,
+/// versions and non-text classification intact.
+fn release_loaded_bytes(loaded: &mut LoadedFile) {
+    release_side_bytes(&mut loaded.view.old.state);
+    release_side_bytes(&mut loaded.view.new.state);
+}
+
+fn release_side_bytes(state: &mut gitto_core::ContentState) {
+    use gitto_core::ContentState;
+    match state {
+        ContentState::Text { bytes } => {
+            *bytes = Vec::new();
+        }
+        ContentState::Binary { head, full, .. } => {
+            *head = Vec::new();
+            *full = None;
+        }
+        ContentState::Symlink { target } => {
+            *target = Vec::new();
+        }
+        ContentState::Submodule { .. }
+        | ContentState::Absent
+        | ContentState::TooLarge { .. }
+        | ContentState::Unreadable { .. } => {}
+    }
+}
+
+const FIRST_PAGE: usize = 16;
+pub(crate) const PAGE_SIZE: usize = 64;
+
+#[derive(Default)]
+pub struct DiffPage {
+    pub(crate) files: LoadedFiles,
+    pub(crate) failures: FileFailures,
+    pub(crate) prepared: Vec<FileDiff>,
+}
+
+fn load_page(
     snapshot: &ReadSnapshot<'_>,
     session: &mut ReadSession,
     options: &ReadOptions,
-) -> (LoadedFiles, FileFailures) {
-    let mut failures = Vec::new();
-    // Resolve every pair first so the contents can be read in one batch
-    // instead of one Git process group per file.
-    let mut resolved: Vec<(usize, FileVersions, ReadKey)> = Vec::new();
-    for (index, change) in snapshot.changes.changes.iter().enumerate() {
+    start: usize,
+    end: usize,
+) -> DiffPage {
+    let mut page = DiffPage::default();
+    let mut resolved = Vec::new();
+    for (index, change) in snapshot
+        .changes
+        .changes
+        .iter()
+        .enumerate()
+        .take(end)
+        .skip(start)
+    {
         if options.is_cancelled() {
-            break;
+            return page;
         }
         match snapshot.repo.change_versions(snapshot.comparison, change) {
-            Ok(versions) => {
-                let key = snapshot.row_key(change);
-                resolved.push((index, versions, key));
-            }
-            Err(error) => failures.push((index, describe(error))),
+            Ok(versions) => resolved.push((index, versions, snapshot.row_key(change))),
+            Err(error) => page.failures.push((index, describe(error))),
         }
     }
-    let mut files = Vec::new();
-    if !options.is_cancelled() && !resolved.is_empty() {
-        let pairs: Vec<gitto_core::VersionPair> = resolved
-            .iter()
-            .map(|(_, versions, _)| versions.pair.clone())
-            .collect();
-        let views = session.file_views(&pairs, &options.limits);
+    let pairs: Vec<_> = resolved.iter().map(|(_, v, _)| v.pair.clone()).collect();
+    let views = session.iter_file_views(&pairs, &options.limits);
+    let prepare = |(index, mut file): (usize, LoadedFile)| {
+        let diff = diff_file(snapshot.changes.changes.get(index), &file);
+        release_loaded_bytes(&mut file);
+        (index, file, diff)
+    };
+    // Rendezvous rather than queueing raw file pairs. The reader can also
+    // align a file when the other CPU is busy. Never start a thread per file.
+    let ready = std::thread::scope(|scope| {
+        let (send, receive) = mpsc::sync_channel(0);
+        let parallel =
+            pairs.len() > 1 && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1);
+        let worker = parallel
+            .then(|| scope.spawn(move || receive.into_iter().map(prepare).collect::<Vec<_>>()));
+        let mut ready = Vec::new();
         for ((index, versions, key), view) in resolved.into_iter().zip(views) {
-            match view {
-                Ok(view) => match finish_loaded_file(snapshot.repo, versions, key, view, true) {
-                    Ok(file) => files.push((index, file)),
-                    Err(error) => failures.push((index, error)),
-                },
-                Err(error) => failures.push((index, describe(error))),
+            if options.is_cancelled() {
+                break;
+            }
+            let result = view
+                .map_err(describe)
+                .and_then(|view| finish_loaded_file(snapshot.repo, versions, key, view, true));
+            match result {
+                Ok(file) => {
+                    if let Err(
+                        mpsc::TrySendError::Full(job) | mpsc::TrySendError::Disconnected(job),
+                    ) = send.try_send((index, file))
+                    {
+                        ready.push(prepare(job));
+                    }
+                }
+                Err(error) => page.failures.push((index, error)),
             }
         }
+        drop(send);
+        if let Some(worker) = worker {
+            ready.extend(worker.join().expect("diff worker panicked"));
+            ready.sort_unstable_by_key(|entry| entry.0);
+        }
+        ready
+    });
+    for (index, file, diff) in ready {
+        page.files.push((index, file));
+        page.prepared.push(diff);
     }
-    (files, failures)
+    page
 }
 
 fn row_key(
@@ -1326,7 +1526,7 @@ fn load_versions(
 
 /// Builds the diff outcome and read identity of an already-read pair of versions.
 ///
-/// The UI builds its display diff directly from `view` (`FileDiff::between_with`),
+/// The display diff is built directly from `view` (`FileDiff::between_with`),
 /// so storing a second full `LineDiff` here would duplicate every text line and
 /// hunk in memory. `fast_diff_outcome` preserves the text / non-text /
 /// unavailable classification in constant time (`docs/spec.md:63`).
