@@ -238,6 +238,8 @@ impl Repository {
         let is_bare = next("whether the repository is bare")? == "true";
         let object_format_text = next("the object format")?;
 
+        let git_dir = fs::canonicalize(&git_dir).unwrap_or(git_dir);
+
         if is_bare {
             return Err(DiscoverError::BareRepository { git_dir });
         }
