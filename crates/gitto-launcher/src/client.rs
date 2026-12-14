@@ -51,12 +51,10 @@ fn deliver_until(
     }
 }
 
-#[cfg(any(unix, windows))]
 mod platform {
     use std::io::{BufRead, BufReader, Read, Write};
     #[cfg(unix)]
     use std::os::unix::net::UnixStream;
-    use std::path::Path;
     use std::time::Duration;
     #[cfg(windows)]
     use uds_windows::UnixStream;
@@ -69,7 +67,7 @@ mod platform {
         request: &[u8],
         reply_timeout: Duration,
     ) -> Result<Reply, DeliverError> {
-        let mut stream = UnixStream::connect(socket_path(endpoint)).map_err(connect_error)?;
+        let mut stream = UnixStream::connect(endpoint.as_path()).map_err(connect_error)?;
         stream
             .set_read_timeout(Some(reply_timeout))
             .map_err(DeliverError::Io)?;
@@ -98,12 +96,6 @@ mod platform {
             }
             Err(error) if is_timeout(&error) => Err(DeliverError::NoResponse),
             Err(error) => Err(exchange_error(error)),
-        }
-    }
-
-    fn socket_path(endpoint: &Endpoint) -> &Path {
-        match endpoint {
-            Endpoint::Socket(path) => path,
         }
     }
 
@@ -140,7 +132,7 @@ mod platform {
 
 pub use platform::deliver_with_timeout;
 
-#[cfg(all(test, any(unix, windows)))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
@@ -160,7 +152,7 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_file(&path);
-        (Endpoint::Socket(path.clone()), path)
+        (Endpoint::from(path.clone()), path)
     }
 
     fn serve_once(

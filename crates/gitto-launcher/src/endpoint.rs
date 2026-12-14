@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const SOCKET_DIR: &str = "gitto";
 
@@ -11,24 +11,32 @@ pub const SOCKET_FILE: &str = "ipc.sock";
 pub const SUN_PATH_CAPACITY: usize = 104;
 
 /// Size of `sun_path` including the terminating NUL.
-#[cfg(any(all(unix, not(target_os = "macos")), windows))]
+#[cfg(not(target_os = "macos"))]
 pub const SUN_PATH_CAPACITY: usize = 108;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Endpoint {
-    Socket(PathBuf),
+pub struct Endpoint(PathBuf);
+
+impl Endpoint {
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl From<PathBuf> for Endpoint {
+    fn from(path: PathBuf) -> Self {
+        Self(path)
+    }
 }
 
 impl fmt::Display for Endpoint {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Socket(path) => write!(formatter, "{}", path.display()),
-        }
+        write!(formatter, "{}", self.0.display())
     }
 }
 
 pub fn endpoint() -> Result<Endpoint, EndpointError> {
-    socket_path(|name| std::env::var_os(name)).map(Endpoint::Socket)
+    socket_path(|name| std::env::var_os(name)).map(Endpoint)
 }
 
 pub fn socket_path(env: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, EndpointError> {

@@ -4431,11 +4431,6 @@ fn install_windows_launcher_shim(launcher: &Path, bin: &Path) -> Result<PathBuf,
     Ok(shim)
 }
 
-#[cfg(not(any(unix, windows)))]
-fn install_launcher_link(_launcher: &Path, _bin: &Path) -> Result<PathBuf, String> {
-    Err("installing the gitto launcher is not supported on this platform".to_string())
-}
-
 pub fn format_time(at: i64) -> String {
     const SECONDS_PER_DAY: i64 = 86_400;
     const DAYS_FROM_CIVIL_TO_UNIX_EPOCH: i64 = 719_468;

@@ -3,10 +3,8 @@
 //! (`gitto-ipc 1 open <hex-path>` or `gitto-ipc 1 activate -`) and one line
 //! reply (`ok` or `err <code> [<hex-message>]`).
 
-#[cfg(any(unix, windows))]
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
-#[cfg(any(unix, windows))]
 use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -14,7 +12,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
-#[cfg(any(unix, windows))]
 use std::time::Duration;
 
 #[cfg(windows)]
@@ -218,7 +215,6 @@ fn path_from_bytes(bytes: &[u8]) -> PathBuf {
 /// `$TMPDIR`, then `/tmp`; Windows prefers `%LOCALAPPDATA%`, then `%TEMP%`,
 /// then `%TMP%`. A path that does not fit `sun_path` is an error rather than
 /// silently moving elsewhere.
-#[cfg(any(unix, windows))]
 pub fn socket_path(env: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, EndpointError> {
     let base = if cfg!(target_os = "macos") {
         env("TMPDIR").ok_or(EndpointError::MissingEnv("TMPDIR"))?
@@ -243,14 +239,8 @@ pub fn socket_path(env: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, En
     Ok(path)
 }
 
-#[cfg(any(unix, windows))]
 pub fn endpoint() -> Result<PathBuf, EndpointError> {
     socket_path(|name| std::env::var_os(name))
-}
-
-#[cfg(not(any(unix, windows)))]
-pub fn endpoint() -> Result<PathBuf, EndpointError> {
-    Err(EndpointError::Unsupported)
 }
 
 #[cfg(target_os = "macos")]
@@ -258,7 +248,7 @@ fn sun_path_capacity() -> usize {
     104
 }
 
-#[cfg(any(all(unix, not(target_os = "macos")), windows))]
+#[cfg(not(target_os = "macos"))]
 fn sun_path_capacity() -> usize {
     108
 }
@@ -268,7 +258,6 @@ pub enum EndpointError {
     MissingEnv(&'static str),
     NotAbsolute(PathBuf),
     TooLong(PathBuf),
-    Unsupported,
 }
 
 impl std::fmt::Display for EndpointError {
@@ -280,12 +269,6 @@ impl std::fmt::Display for EndpointError {
             }
             EndpointError::TooLong(path) => {
                 write!(formatter, "socket path is too long: {}", path.display())
-            }
-            EndpointError::Unsupported => {
-                write!(
-                    formatter,
-                    "the IPC endpoint is not implemented for this platform"
-                )
             }
         }
     }
@@ -347,41 +330,31 @@ impl Server {
             Ok(()) => {}
             Err(_) => return Err(ServerError::AlreadyRunning),
         }
-        #[cfg(any(unix, windows))]
-        {
-            let _ = std::fs::remove_file(&endpoint);
-            let listener = UnixListener::bind(&endpoint)?;
-            listener.set_nonblocking(true)?;
-            let stop = Arc::new(AtomicBool::new(false));
-            let thread_stop = Arc::clone(&stop);
-            let thread = std::thread::spawn(move || {
-                while !thread_stop.load(Ordering::SeqCst) {
-                    match listener.accept() {
-                        Ok((stream, _)) => {
-                            let _ = stream.set_nonblocking(false);
-                            serve_connection(stream, &handler);
-                        }
-                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(30));
-                        }
-                        Err(_) => break,
+        let _ = std::fs::remove_file(&endpoint);
+        let listener = UnixListener::bind(&endpoint)?;
+        listener.set_nonblocking(true)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let thread = std::thread::spawn(move || {
+            while !thread_stop.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        serve_connection(stream, &handler);
                     }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(30));
+                    }
+                    Err(_) => break,
                 }
-            });
-            Ok(Server {
-                endpoint,
-                stop,
-                thread: Some(thread),
-                _lock: lock,
-            })
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            let _ = handler;
-            Err(ServerError::Io(std::io::Error::other(
-                "the IPC server is not implemented for this platform",
-            )))
-        }
+            }
+        });
+        Ok(Server {
+            endpoint,
+            stop,
+            thread: Some(thread),
+            _lock: lock,
+        })
     }
 
     pub fn endpoint(&self) -> &Path {
@@ -407,7 +380,6 @@ impl Drop for Server {
     }
 }
 
-#[cfg(any(unix, windows))]
 fn serve_connection(mut stream: UnixStream, handler: &impl Fn(Request) -> Result<(), Refusal>) {
     let reply = match read_line(&mut stream) {
         Ok(line) => match parse_request(&line) {
@@ -445,7 +417,6 @@ fn serve_connection(mut stream: UnixStream, handler: &impl Fn(Request) -> Result
     let _ = stream.flush();
 }
 
-#[cfg(any(unix, windows))]
 fn read_line(stream: &mut UnixStream) -> Result<Vec<u8>, Refusal> {
     let mut line = Vec::new();
     let mut byte = [0u8; 1];
@@ -471,7 +442,6 @@ fn read_line(stream: &mut UnixStream) -> Result<Vec<u8>, Refusal> {
     Ok(line)
 }
 
-#[cfg(any(unix, windows))]
 fn validate_directory(path: &Path) -> Result<(), Refusal> {
     let metadata = std::fs::metadata(path).map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => Refusal::NotADirectory,
@@ -487,7 +457,6 @@ fn validate_directory(path: &Path) -> Result<(), Refusal> {
     Ok(())
 }
 
-#[cfg(any(unix, windows))]
 fn has_git_ancestor(path: &Path) -> bool {
     let mut current = Some(path);
     while let Some(directory) = current {
@@ -499,7 +468,6 @@ fn has_git_ancestor(path: &Path) -> bool {
     false
 }
 
-#[cfg(any(unix, windows))]
 pub fn send(endpoint: &Path, line: &[u8]) -> std::io::Result<Reply> {
     let mut stream = UnixStream::connect(endpoint)?;
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
@@ -524,13 +492,6 @@ pub fn send(endpoint: &Path, line: &[u8]) -> std::io::Result<Reply> {
         code: Refusal::Internal,
         message: Some("the running window sent an unreadable reply".to_owned()),
     }))
-}
-
-#[cfg(not(any(unix, windows)))]
-pub fn send(_endpoint: &Path, _line: &[u8]) -> std::io::Result<Reply> {
-    Err(std::io::Error::other(
-        "the IPC client is not implemented for this platform",
-    ))
 }
 
 #[cfg(test)]
@@ -614,7 +575,6 @@ mod tests {
         );
     }
 
-    #[cfg(any(unix, windows))]
     #[test]
     fn socket_paths_follow_the_platform_rule() {
         let path = socket_path(|name| match name {
@@ -659,7 +619,6 @@ mod tests {
         assert_eq!(missing, EndpointError::MissingEnv("LOCALAPPDATA"));
     }
 
-    #[cfg(any(unix, windows))]
     #[test]
     fn the_server_answers_requests_and_refuses_bad_ones() {
         let dir = tempfile::tempdir().unwrap();
@@ -712,7 +671,6 @@ mod tests {
         assert!(!socket.exists());
     }
 
-    #[cfg(any(unix, windows))]
     #[test]
     fn a_second_server_reports_that_another_instance_runs() {
         let dir = tempfile::tempdir().unwrap();
