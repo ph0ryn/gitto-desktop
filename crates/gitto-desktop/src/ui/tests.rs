@@ -1,11 +1,97 @@
 use rune::Color;
 
-use super::chrome::window_titlebar;
+use super::chrome::{
+    PIN_GAP, PIN_MAX_WIDTH, PIN_MIN_WIDTH, fitting_pins, pin_width, window_titlebar,
+};
 use super::panes::commits::relative_time;
 use super::panes::files::status_dot_color;
-use super::theme::{TITLEBAR, palette};
+use super::theme::{TITLEBAR, palette, tab_kit};
+use crate::registry::Registration;
 use crate::settings::{Settings, ThemeChoice, Transparency};
 use gitto_core::ChangeStatus;
+
+fn pinned(id: u64, name: &str) -> Registration {
+    Registration {
+        id,
+        name: name.to_owned(),
+        repository: format!("/repos/{id}/.git").into(),
+        worktree: format!("/work/{id}").into(),
+        pinned: true,
+        last_opened: id,
+    }
+}
+
+#[test]
+fn a_pinned_tab_takes_the_width_its_name_needs() {
+    let p = palette(&Settings::default(), true, false);
+    let kit = tab_kit(&p);
+    let short = pin_width(&kit, "skills");
+    assert!(
+        short < PIN_MAX_WIDTH && short > PIN_MIN_WIDTH,
+        "a short name leaves the maximum width but keeps a readable pill: {short}"
+    );
+    assert_eq!(
+        pin_width(&kit, "long-repository-name"),
+        PIN_MAX_WIDTH,
+        "a long name stops at the maximum"
+    );
+    assert_eq!(
+        pin_width(&kit, "a"),
+        PIN_MIN_WIDTH,
+        "a one-character name does not collapse to the pin alone"
+    );
+}
+
+#[test]
+fn pins_fill_the_width_before_a_count() {
+    let p = palette(&Settings::default(), true, false);
+    let kit = tab_kit(&p);
+    let short: Vec<Registration> = (0..12).map(|i| pinned(i, "skills")).collect();
+    let long: Vec<Registration> = (0..12).map(|i| pinned(i, "long-repository-name")).collect();
+    let budget = 600.;
+    let (short_pins, short_used) = fitting_pins(&short, &kit, budget);
+    let (long_pins, long_used) = fitting_pins(&long, &kit, budget);
+    let fixed = (budget / PIN_MAX_WIDTH) as usize;
+    assert!(
+        short_pins.len() > fixed,
+        "{} `skills` pins fit, against {fixed} at the old fixed width",
+        short_pins.len()
+    );
+    assert!(
+        long_pins.len() < short_pins.len(),
+        "long names take more room: {} against {}",
+        long_pins.len(),
+        short_pins.len()
+    );
+    assert!(short_used <= budget && long_used <= budget);
+    assert!(
+        short_used + PIN_GAP + pin_width(&kit, "skills") > budget,
+        "the pin behind the last one would not fit"
+    );
+    assert!(
+        short_pins.iter().all(|entry| entry.name == "skills"),
+        "the fitting pins keep registry order"
+    );
+}
+
+#[test]
+fn a_hidden_pin_waits_behind_a_longer_one() {
+    let p = palette(&Settings::default(), true, false);
+    let kit = tab_kit(&p);
+    let entries = vec![
+        pinned(1, "long-repository-name"),
+        pinned(2, "skills"),
+        pinned(3, "skills"),
+    ];
+    let budget = pin_width(&kit, "long-repository-name") + PIN_GAP + pin_width(&kit, "skills");
+    let (shown, used) = fitting_pins(&entries, &kit, budget);
+    assert_eq!(
+        shown.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+        vec![1, 2],
+        "the next pin follows the ones before it"
+    );
+    assert_eq!(used, budget, "the two pins use the whole budget");
+}
 
 #[test]
 fn palettes_follow_the_theme_and_transparency_choice() {

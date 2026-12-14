@@ -1,9 +1,10 @@
 use super::theme::tab_kit;
 use rune::{El, TextStyle, col, el, icon, row, text};
 use rune_kit::glyphs as g;
-use rune_kit::shell::{TabItem, TabOrientation, TabReorder, TabStrip};
+use rune_kit::shell::{TabItem, TabOrientation, TabOverflow, TabReorder, TabStrip};
 
 use crate::app::State;
+use crate::registry::Registration;
 use gitto_core::ViewRequest;
 
 use super::theme::{Palette, TITLEBAR, strong, ui_font};
@@ -75,6 +76,65 @@ fn picker(
         .child(icon(&g::CHEVRON_DOWN, 12.).color(p.muted))
 }
 
+/// The widest a pinned tab grows: a longer repository name fades at its end instead.
+pub(super) const PIN_MAX_WIDTH: f32 = 152.;
+/// The narrowest a pinned tab shrinks to: past the kit's 44 point icon-only floor, with room
+/// for the pin and a couple of characters.
+pub(super) const PIN_MIN_WIDTH: f32 = 64.;
+/// The points between two pinned tabs, the strip's own gap.
+pub(super) const PIN_GAP: f32 = 6.;
+
+/// The width a pinned tab takes for `name`: its label in the strip's title font plus the kit's
+/// leading pin, padding and trailing margin, held between [`PIN_MIN_WIDTH`] and
+/// [`PIN_MAX_WIDTH`].
+///
+/// The strip takes the same bounds as its `TabOverflow::Scroll` tab bounds, so the widths
+/// counted here are the widths it lays out.
+pub(super) fn pin_width(kit: &rune_kit::Kit, name: &str) -> f32 {
+    // The kit's `title_font`, `lead_chrome` and `PLAIN_END` (`shell/tab_strip/tab`): 6 points
+    // of padding, the 16 point pin, 6 points of gap, 6 more, and 4 after a title with no
+    // close or status slot.
+    let font = TextStyle {
+        weight: kit.ty.ui_medium.weight,
+        tracking: 0.0,
+        ..kit.ty.ui_compact
+    };
+    let measured = rune::text::measure(name, &[], font, None).0;
+    let label = if measured.is_finite() {
+        measured.max(0.0).ceil()
+    } else {
+        0.0
+    };
+    let chrome = 6.0 + kit.text_size(16.0) + 6.0 + 6.0 + 4.0;
+    (chrome + label).clamp(PIN_MIN_WIDTH, PIN_MAX_WIDTH)
+}
+
+/// The pinned `entries` that fit `budget` points, in registry order, and the points they take
+/// with the gaps between them.
+///
+/// Pins are added while the total plus the next pin and its gap still fits, so how many show
+/// follows the widths their names need rather than a fixed count. The list keeps registry
+/// order: the first pin that does not fit ends it, and a shorter one behind it waits for room
+/// instead of jumping ahead.
+pub(super) fn fitting_pins<'a>(
+    entries: &'a [Registration],
+    kit: &rune_kit::Kit,
+    budget: f32,
+) -> (Vec<&'a Registration>, f32) {
+    let mut shown: Vec<&Registration> = Vec::new();
+    let mut used = 0.0;
+    for entry in entries.iter().filter(|entry| entry.pinned) {
+        let width = pin_width(kit, &entry.name);
+        let needed = width + if shown.is_empty() { 0. } else { PIN_GAP };
+        if used + needed > budget {
+            break;
+        }
+        used += needed;
+        shown.push(entry);
+    }
+    (shown, used)
+}
+
 pub(super) fn titlebar(state: &State, p: &Palette, left_width: Option<f32>) -> El {
     let active = state.tabs.active_tab();
     let mut bar = row()
@@ -140,26 +200,23 @@ pub(super) fn titlebar(state: &State, p: &Palette, left_width: Option<f32>) -> E
             );
         }
     }
-    const PIN_WIDTH: f32 = 152.;
     let side = left_width.unwrap_or(426.) + 30.;
-    let capacity = ((state.window_width - 2. * side) / PIN_WIDTH) as usize;
+    let budget = (state.window_width - 2. * side).max(0.);
+    let kit = tab_kit(p);
+    let (pins, strip_width) = fitting_pins(state.registry.entries(), &kit, budget);
     let mut right = row().gap(6.).center_y().h_full();
-    let entries = state
-        .registry
-        .entries()
-        .iter()
-        .filter(|e| e.pinned)
-        .take(capacity);
-    let count = entries.clone().count();
-    if count > 0 {
+    if !pins.is_empty() {
         let wing = || row().w(0.).min_w(0.).grow(1.).h_full().center_y();
         bar = bar.child(wing().child(left).child(drag_space("drag-left")));
         let selected = active.map(|tab| tab.registration.to_string());
-        let width = count as f32 * PIN_WIDTH;
-        let kit = tab_kit(p);
+        // Content-sized tabs: each pin takes the width its name needs between the bounds, so
+        // short names leave no empty room and long ones fade at the maximum.
         let strip = TabStrip::new("pinned-tabs", TabOrientation::Horizontal)
-            .viewport_width(Some(width))
-            .gap(6.)
+            .viewport_width(Some(strip_width))
+            .overflow(TabOverflow::Scroll { fade_width: 0. })
+            .tab_min_width(PIN_MIN_WIDTH)
+            .tab_max_width(PIN_MAX_WIDTH)
+            .gap(PIN_GAP)
             .row_height(32.)
             .active(selected.as_deref())
             .drag_state(&state.drag, |s: &mut State| &mut s.drag)
@@ -168,7 +225,7 @@ pub(super) fn titlebar(state: &State, p: &Palette, left_width: Option<f32>) -> E
                 s.move_pin(r.from, r.to);
             })
             .fill(rune::Color::TRANSPARENT)
-            .tabs(entries.map(|item| {
+            .tabs(pins.iter().map(|item| {
                 let id = item.id;
                 let targeted = state.tab_context.is_some_and(|(target, _)| target == id);
                 TabItem::new(id.to_string(), item.name.clone())
@@ -187,7 +244,7 @@ pub(super) fn titlebar(state: &State, p: &Palette, left_width: Option<f32>) -> E
                     })
             }))
             .build(&kit);
-        bar = bar.child(el().w(width).h(32.).child(strip));
+        bar = bar.child(el().w(strip_width).h(32.).child(strip));
         right = wing().gap(6.).child(drag_space("drag-right"));
     } else {
         bar = bar.child(left).child(drag_space("drag-left"));

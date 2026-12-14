@@ -1,3 +1,5 @@
+use super::chrome::{PIN_GAP, PIN_MAX_WIDTH, pin_width};
+use super::theme::{palette, tab_kit};
 use super::*;
 use crate::app::{Overlay, Shared, State};
 use crate::load::Selection;
@@ -2936,6 +2938,137 @@ fn visible_pins_are_centered_on_the_window_and_show_longer_names() {
         let (branch, _) = rt.presented("branch-open").unwrap();
         assert!(branch[0] + branch[2] < first[0]);
     }
+}
+
+fn pinned_state(names: &[&str]) -> State {
+    let mut state = State::new(Prefs::memory(), Arc::new(Shared::default()), None);
+    for (index, name) in names.iter().enumerate() {
+        let (id, _) = state.registry.register(
+            &PathBuf::from(format!("/repos/{index}/.git")),
+            &PathBuf::from(format!("/work/{index}")),
+            index as u64,
+        );
+        state.registry.get_mut(id).unwrap().name = (*name).to_owned();
+        state.toggle_pin(id);
+    }
+    state.window_width = 1200.;
+    state
+}
+
+#[test]
+fn pinned_tabs_take_their_names_width_and_fill_the_header() {
+    let window = 1200.;
+    let mut counts = Vec::new();
+    for name in ["skills", "long-repository-name"] {
+        let state = pinned_state(&[name; 10]);
+        let settings = state.settings.clone();
+        let mut rt = Runtime::new(
+            state,
+            view,
+            (window, 800.),
+            Env {
+                system_dark: false,
+                scale: 2.,
+            },
+        );
+        for _ in 0..30 {
+            rt.frame(1. / 60.);
+        }
+        let kit = tab_kit(&palette(&settings, false, false));
+        let expected = pin_width(&kit, name);
+        let mut drawn = Vec::new();
+        for id in 1..=10 {
+            if let Some((rect, _)) = rt.presented(&format!("t-{id}")) {
+                assert!(
+                    (rect[2] - expected).abs() < 0.5,
+                    "pin {id} ({name:?}) draws {} wide, counted {expected}",
+                    rect[2]
+                );
+                drawn.push(rect);
+            }
+        }
+        assert!(!drawn.is_empty(), "{name:?}: no pin draws");
+        let (left, _) = rt
+            .presented("header-left")
+            .expect("the header's left group");
+        let budget = window - 2. * (left[2] + 30.);
+        let total = drawn.iter().map(|rect| rect[2]).sum::<f32>()
+            + PIN_GAP * (drawn.len().saturating_sub(1)) as f32;
+        assert!(total <= budget + 0.5, "{name:?}: {total} in {budget}");
+        if drawn.len() < 10 {
+            assert!(
+                rt.presented(&format!("t-{}", drawn.len() + 1)).is_none(),
+                "{name:?}: the first pin past the budget is not drawn"
+            );
+            assert!(
+                total + PIN_GAP + expected > budget - 0.5,
+                "{name:?}: one more pin would not fit"
+            );
+        }
+        let (strip, _) = rt.presented("pinned-tabs").expect("the pin strip");
+        assert!(
+            (strip[2] - total).abs() < 0.5,
+            "{name:?}: the strip is {total} wide, drawn {}",
+            strip[2]
+        );
+        let last = drawn.last().expect("a drawn pin");
+        assert!(
+            last[0] + last[2] <= strip[0] + strip[2] + 0.5,
+            "{name:?}: the last pin ends {} past the strip",
+            last[0] + last[2] - strip[0] - strip[2]
+        );
+        println!(
+            "{name:?}: {} pins of {expected} points in {budget}, strip {}",
+            drawn.len(),
+            strip[2]
+        );
+        counts.push(drawn.len());
+    }
+    assert!(
+        counts[0] > counts[1],
+        "short names show more pins than long ones: {counts:?}"
+    );
+}
+
+#[test]
+fn pinned_tabs_shrink_to_their_own_names() {
+    let state = pinned_state(&["skills", "long-repository-name"]);
+    let settings = state.settings.clone();
+    let mut rt = Runtime::new(
+        state,
+        view,
+        (1200., 800.),
+        Env {
+            system_dark: false,
+            scale: 2.,
+        },
+    );
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    let kit = tab_kit(&palette(&settings, false, false));
+    let (short, _) = rt.presented("t-1").expect("the short pin");
+    let (long, _) = rt.presented("t-2").expect("the long pin");
+    assert!(
+        (short[2] - pin_width(&kit, "skills")).abs() < 0.01,
+        "the short pin draws {} wide",
+        short[2]
+    );
+    assert!(
+        short[2] < PIN_MAX_WIDTH,
+        "a short name leaves no empty room: {} wide",
+        short[2]
+    );
+    assert_eq!(
+        long[2], PIN_MAX_WIDTH,
+        "a long name takes the maximum and fades"
+    );
+    assert!(
+        (short[0] + short[2] + PIN_GAP - long[0]).abs() < 0.01,
+        "the pins stand one gap apart: {:?} {:?}",
+        short,
+        long
+    );
 }
 
 #[test]
