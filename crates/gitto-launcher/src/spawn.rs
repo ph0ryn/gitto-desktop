@@ -85,11 +85,8 @@ fn start(desktop: &Path) -> Result<(), LaunchError> {
 }
 
 #[cfg(windows)]
-fn start(_desktop: &Path) -> Result<(), LaunchError> {
-    Err(LaunchError::new(
-        "cannot start the app: starting the app on Windows is not implemented yet; \
-         start gitto-desktop yourself",
-    ))
+fn start(desktop: &Path) -> Result<(), LaunchError> {
+    spawn_detached(desktop)
 }
 
 #[cfg(target_os = "macos")]
@@ -144,6 +141,30 @@ fn spawn_detached(executable: &Path) -> Result<(), LaunchError> {
         // A separate process group keeps the GUI out of the terminal's
         // foreground group, so closing the terminal does not signal it.
         .process_group(0)
+        .spawn()
+        .map(|_child| ())
+        .map_err(|error| {
+            LaunchError::new(format!(
+                "cannot start the app: cannot run {}: {error}",
+                executable.display()
+            ))
+        })
+}
+
+#[cfg(windows)]
+fn spawn_detached(executable: &Path) -> Result<(), LaunchError> {
+    use std::os::windows::process::CommandExt;
+
+    // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP keeps the GUI out of the
+    // launching console so closing the terminal does not signal it.
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+    Command::new(executable)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
         .spawn()
         .map(|_child| ())
         .map_err(|error| {
@@ -245,5 +266,17 @@ mod tests {
     fn an_app_directory_elsewhere_in_the_path_is_not_a_bundle() {
         let executable = Path::new("/Users/me/code.app/target/debug/gitto-desktop");
         assert_eq!(bundle_root(executable), None);
+    }
+
+    #[test]
+    fn spawning_a_missing_executable_reports_a_launch_error() {
+        let directory = scratch("missing-exec");
+        let missing = directory.join(DESKTOP_FILE_NAME);
+
+        let error = start(&missing).expect_err("missing executable cannot start");
+        assert!(
+            error.to_string().contains("cannot start the app"),
+            "{error}"
+        );
     }
 }
