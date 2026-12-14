@@ -21,7 +21,7 @@ jobs:
   nix:
     name: nix (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -34,14 +34,40 @@ jobs:
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
-      - uses: DeterminateSystems/magic-nix-cache-action@v15
+      - name: Resolve Crane artifacts
+        id: deps
+        run: |
+          system=$(nix eval --impure --raw --expr builtins.currentSystem)
+          checks=$(nix eval --raw ".#checks.$system.test.cargoArtifacts.outPath")
+          echo "checks=$checks" >> "$GITHUB_OUTPUT"
+          release=$(nix eval --raw .#default.cargoArtifacts.outPath)
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6.1.0
+        id: checks
         with:
-          use-gha-cache: true
-          use-flakehub: false
+          path: ${{ runner.temp }}/crane-checks
+          key: crane-checks-${{ runner.os }}-${{ steps.deps.outputs.checks }}
+      - name: Restore check dependencies
+        if: steps.checks.outputs.cache-hit == 'true'
+        run: nix copy --from "file://$RUNNER_TEMP/crane-checks" --no-check-sigs "${{ steps.deps.outputs.checks }}"
       - name: nix flake check
         run: nix flake check --print-build-logs
+      - name: Export check dependencies
+        if: steps.checks.outputs.cache-hit != 'true'
+        run: nix copy --to "file://$RUNNER_TEMP/crane-checks?compression=zstd" "${{ steps.deps.outputs.checks }}"
+      - uses: actions/cache@v6.1.0
+        id: release
+        with:
+          path: ${{ runner.temp }}/crane-release
+          key: crane-release-${{ runner.os }}-${{ steps.deps.outputs.release }}
+      - name: Restore release dependencies
+        if: steps.release.outputs.cache-hit == 'true'
+        run: nix copy --from "file://$RUNNER_TEMP/crane-release" --no-check-sigs "${{ steps.deps.outputs.release }}"
       - name: nix build
         run: nix build .#default --print-build-logs
+      - name: Export release dependencies
+        if: steps.release.outputs.cache-hit != 'true'
+        run: nix copy --to "file://$RUNNER_TEMP/crane-release?compression=zstd" "${{ steps.deps.outputs.release }}"
 
   cargo:
     name: cargo (${{ matrix.runner }})
