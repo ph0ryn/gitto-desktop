@@ -1,5 +1,5 @@
 {
-  description = "gitto — ローカル Git リポジトリを読むデスクトップアプリ";
+  description = "gitto — A read-only local Git repository viewer";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
