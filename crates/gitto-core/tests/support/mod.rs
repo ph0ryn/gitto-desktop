@@ -52,7 +52,10 @@ impl TestRepo {
         #[cfg(unix)]
         std::os::unix::fs::symlink(target, path).expect("create symlink");
         #[cfg(not(unix))]
-        panic!("symlinks are only used on unix in these tests");
+        {
+            let _ = target;
+            panic!("symlinks are only used on unix in these tests");
+        }
     }
 
     pub fn run(&self, args: &[&str]) -> String {

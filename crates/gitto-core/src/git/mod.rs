@@ -85,7 +85,7 @@ impl GitRunner {
     }
 
     fn build_command(&self, args: &[&OsStr]) -> Command {
-        let mut command = Command::new("git");
+        let mut command = git_command();
         command
             .arg("--no-pager")
             .arg("--no-optional-locks")
@@ -180,7 +180,7 @@ impl GitRunner {
 fn supports_no_lazy_fetch() -> bool {
     static SUPPORTED: OnceLock<bool> = OnceLock::new();
     *SUPPORTED.get_or_init(|| {
-        Command::new("git")
+        git_command()
             .arg("--no-lazy-fetch")
             .arg("--version")
             .stdin(Stdio::null())
@@ -190,6 +190,21 @@ fn supports_no_lazy_fetch() -> bool {
             .map(|status| status.success())
             .unwrap_or(false)
     })
+}
+
+fn git_command() -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut command = Command::new("git");
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("git")
+    }
 }
 
 pub(crate) fn nul_records(bytes: &[u8]) -> Vec<&[u8]> {

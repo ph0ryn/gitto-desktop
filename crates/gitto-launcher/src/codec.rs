@@ -148,6 +148,7 @@ pub fn path_bytes(path: &Path) -> Cow<'_, [u8]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::path::PathBuf;
 
     #[test]
