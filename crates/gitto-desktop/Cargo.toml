@@ -19,5 +19,8 @@ rune-kit.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+[target.'cfg(windows)'.dependencies]
+uds_windows.workspace = true
+
 [dev-dependencies]
 tempfile = "3"

@@ -6,48 +6,32 @@ pub const SOCKET_DIR: &str = "gitto";
 
 pub const SOCKET_FILE: &str = "ipc.sock";
 
-#[cfg(windows)]
-pub const PIPE_NAME: &str = r"\\.\pipe\gitto-ipc";
-
 /// Size of `sun_path` including the terminating NUL.
 #[cfg(target_os = "macos")]
 pub const SUN_PATH_CAPACITY: usize = 104;
 
 /// Size of `sun_path` including the terminating NUL.
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(any(all(unix, not(target_os = "macos")), windows))]
 pub const SUN_PATH_CAPACITY: usize = 108;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Endpoint {
-    #[cfg(unix)]
     Socket(PathBuf),
-    #[cfg(windows)]
-    Pipe(String),
 }
 
 impl fmt::Display for Endpoint {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            #[cfg(unix)]
             Self::Socket(path) => write!(formatter, "{}", path.display()),
-            #[cfg(windows)]
-            Self::Pipe(name) => write!(formatter, "{name}"),
         }
     }
 }
 
-#[cfg(unix)]
 pub fn endpoint() -> Result<Endpoint, EndpointError> {
-    unix_socket_path(|name| std::env::var_os(name)).map(Endpoint::Socket)
+    socket_path(|name| std::env::var_os(name)).map(Endpoint::Socket)
 }
 
-#[cfg(windows)]
-pub fn endpoint() -> Result<Endpoint, EndpointError> {
-    Ok(Endpoint::Pipe(PIPE_NAME.to_owned()))
-}
-
-#[cfg(unix)]
-pub fn unix_socket_path(env: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, EndpointError> {
+pub fn socket_path(env: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, EndpointError> {
     let base = socket_base(&env)?;
     finish(PathBuf::from(base))
 }
@@ -64,7 +48,14 @@ fn socket_base(env: &impl Fn(&str) -> Option<OsString>) -> Result<OsString, Endp
         .unwrap_or_else(|| OsString::from("/tmp")))
 }
 
-#[cfg(unix)]
+#[cfg(windows)]
+fn socket_base(env: &impl Fn(&str) -> Option<OsString>) -> Result<OsString, EndpointError> {
+    env("LOCALAPPDATA")
+        .or_else(|| env("TEMP"))
+        .or_else(|| env("TMP"))
+        .ok_or(EndpointError::MissingEnv("LOCALAPPDATA"))
+}
+
 fn finish(base: PathBuf) -> Result<PathBuf, EndpointError> {
     if !base.is_absolute() {
         return Err(EndpointError::NotAbsolute(base));
@@ -106,17 +97,16 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_puts_the_socket_below_tmpdir() {
-        let path = unix_socket_path(|name| {
-            (name == "TMPDIR").then(|| OsString::from("/var/folders/xy/T/"))
-        })
-        .expect("derive socket path");
+        let path =
+            socket_path(|name| (name == "TMPDIR").then(|| OsString::from("/var/folders/xy/T/")))
+                .expect("derive socket path");
         assert_eq!(path, PathBuf::from("/var/folders/xy/T/gitto/ipc.sock"));
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_requires_tmpdir() {
-        let error = unix_socket_path(|_| None).expect_err("TMPDIR is required");
+        let error = socket_path(|_| None).expect_err("TMPDIR is required");
         assert_eq!(error, EndpointError::MissingEnv("TMPDIR"));
         assert_eq!(error.to_string(), "TMPDIR is not set");
     }
@@ -124,7 +114,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_prefers_xdg_runtime_dir() {
-        let path = unix_socket_path(|name| match name {
+        let path = socket_path(|name| match name {
             "XDG_RUNTIME_DIR" => Some(OsString::from("/run/user/1000")),
             "TMPDIR" => Some(OsString::from("/tmp/ignored")),
             _ => None,
@@ -136,7 +126,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_falls_back_to_tmpdir() {
-        let path = unix_socket_path(|name| (name == "TMPDIR").then(|| OsString::from("/tmp")))
+        let path = socket_path(|name| (name == "TMPDIR").then(|| OsString::from("/tmp")))
             .expect("derive socket path");
         assert_eq!(path, PathBuf::from("/tmp/gitto/ipc.sock"));
     }
@@ -144,11 +134,52 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_falls_back_to_slash_tmp() {
-        let path = unix_socket_path(|_| None).expect("derive socket path");
+        let path = socket_path(|_| None).expect("derive socket path");
         assert_eq!(path, PathBuf::from("/tmp/gitto/ipc.sock"));
     }
 
-    #[cfg(unix)]
+    #[cfg(windows)]
+    #[test]
+    fn windows_prefers_localappdata() {
+        let path = socket_path(|name| match name {
+            "LOCALAPPDATA" => Some(OsString::from(r"C:\Users\me\AppData\Local")),
+            "TEMP" => Some(OsString::from(r"C:\Users\me\AppData\Local\Temp")),
+            _ => None,
+        })
+        .expect("derive socket path");
+        assert_eq!(
+            path,
+            PathBuf::from(r"C:\Users\me\AppData\Local\gitto\ipc.sock")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_falls_back_to_temp_and_tmp() {
+        let temp = socket_path(|name| match name {
+            "TEMP" => Some(OsString::from(r"C:\Users\me\AppData\Local\Temp")),
+            "TMP" => Some(OsString::from(r"C:\Temp")),
+            _ => None,
+        })
+        .expect("fall back to TEMP");
+        assert_eq!(
+            temp,
+            PathBuf::from(r"C:\Users\me\AppData\Local\Temp\gitto\ipc.sock")
+        );
+
+        let tmp = socket_path(|name| (name == "TMP").then(|| OsString::from(r"C:\Temp")))
+            .expect("fall back to TMP");
+        assert_eq!(tmp, PathBuf::from(r"C:\Temp\gitto\ipc.sock"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_requires_an_env_var() {
+        let error = socket_path(|_| None).expect_err("LOCALAPPDATA is required");
+        assert_eq!(error, EndpointError::MissingEnv("LOCALAPPDATA"));
+        assert_eq!(error.to_string(), "LOCALAPPDATA is not set");
+    }
+
     #[test]
     fn relative_bases_are_rejected() {
         let error = finish(PathBuf::from("relative/tmp")).expect_err("relative base rejected");
@@ -158,28 +189,26 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn paths_that_do_not_fit_sun_path_are_rejected() {
-        let base = PathBuf::from(format!("/{}", "a".repeat(200)));
+        let base = if cfg!(windows) {
+            PathBuf::from(format!(r"C:\{}", "a".repeat(200)))
+        } else {
+            PathBuf::from(format!("/{}", "a".repeat(200)))
+        };
         let error = finish(base).expect_err("overlong path rejected");
         assert!(matches!(error, EndpointError::TooLong(_)));
         assert!(error.to_string().contains("too long"));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_short_path_fits() {
-        let path = finish(PathBuf::from("/tmp")).expect("short path fits");
+        let base = if cfg!(windows) {
+            PathBuf::from(r"C:\tmp")
+        } else {
+            PathBuf::from("/tmp")
+        };
+        let path = finish(base).expect("short path fits");
         assert!(crate::codec::path_bytes(&path).len() < SUN_PATH_CAPACITY);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_uses_the_named_pipe() {
-        assert_eq!(
-            endpoint().expect("derive endpoint"),
-            Endpoint::Pipe(r"\\.\pipe\gitto-ipc".to_owned())
-        );
     }
 }

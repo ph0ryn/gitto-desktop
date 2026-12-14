@@ -3,17 +3,22 @@
 //! (`gitto-ipc 1 open <hex-path>` or `gitto-ipc 1 activate -`) and one line
 //! reply (`ok` or `err <code> [<hex-message>]`).
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::time::Duration;
+
+#[cfg(windows)]
+use uds_windows::{UnixListener, UnixStream};
 
 pub const PROTOCOL: &str = "gitto-ipc 1";
 pub const MAX_REQUEST_LINE: usize = 16 * 1024;
@@ -210,12 +215,18 @@ fn path_from_bytes(bytes: &[u8]) -> PathBuf {
 /// Derives the socket path from an environment lookup.
 ///
 /// macOS uses `$TMPDIR`; other Unix systems prefer `$XDG_RUNTIME_DIR`, then
-/// `$TMPDIR`, then `/tmp`. A path that does not fit `sun_path` is an error
-/// rather than silently moving elsewhere.
-#[cfg(unix)]
+/// `$TMPDIR`, then `/tmp`; Windows prefers `%LOCALAPPDATA%`, then `%TEMP%`,
+/// then `%TMP%`. A path that does not fit `sun_path` is an error rather than
+/// silently moving elsewhere.
+#[cfg(any(unix, windows))]
 pub fn socket_path(env: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, EndpointError> {
     let base = if cfg!(target_os = "macos") {
         env("TMPDIR").ok_or(EndpointError::MissingEnv("TMPDIR"))?
+    } else if cfg!(windows) {
+        env("LOCALAPPDATA")
+            .or_else(|| env("TEMP"))
+            .or_else(|| env("TMP"))
+            .ok_or(EndpointError::MissingEnv("LOCALAPPDATA"))?
     } else {
         env("XDG_RUNTIME_DIR")
             .or_else(|| env("TMPDIR"))
@@ -232,12 +243,12 @@ pub fn socket_path(env: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, En
     Ok(path)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub fn endpoint() -> Result<PathBuf, EndpointError> {
     socket_path(|name| std::env::var_os(name))
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn endpoint() -> Result<PathBuf, EndpointError> {
     Err(EndpointError::Unsupported)
 }
@@ -247,7 +258,7 @@ fn sun_path_capacity() -> usize {
     104
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(any(all(unix, not(target_os = "macos")), windows))]
 fn sun_path_capacity() -> usize {
     108
 }
@@ -271,7 +282,10 @@ impl std::fmt::Display for EndpointError {
                 write!(formatter, "socket path is too long: {}", path.display())
             }
             EndpointError::Unsupported => {
-                write!(formatter, "the IPC endpoint is implemented for Unix only")
+                write!(
+                    formatter,
+                    "the IPC endpoint is not implemented for this platform"
+                )
             }
         }
     }
@@ -333,9 +347,8 @@ impl Server {
             Ok(()) => {}
             Err(_) => return Err(ServerError::AlreadyRunning),
         }
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
-            use std::os::unix::net::UnixListener;
             let _ = std::fs::remove_file(&endpoint);
             let listener = UnixListener::bind(&endpoint)?;
             listener.set_nonblocking(true)?;
@@ -362,11 +375,11 @@ impl Server {
                 _lock: lock,
             })
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = handler;
             Err(ServerError::Io(std::io::Error::other(
-                "the IPC server is implemented for Unix only",
+                "the IPC server is not implemented for this platform",
             )))
         }
     }
@@ -394,11 +407,8 @@ impl Drop for Server {
     }
 }
 
-#[cfg(unix)]
-fn serve_connection(
-    mut stream: std::os::unix::net::UnixStream,
-    handler: &impl Fn(Request) -> Result<(), Refusal>,
-) {
+#[cfg(any(unix, windows))]
+fn serve_connection(mut stream: UnixStream, handler: &impl Fn(Request) -> Result<(), Refusal>) {
     let reply = match read_line(&mut stream) {
         Ok(line) => match parse_request(&line) {
             Ok(Request::Open(path)) => match validate_directory(&path) {
@@ -435,8 +445,8 @@ fn serve_connection(
     let _ = stream.flush();
 }
 
-#[cfg(unix)]
-fn read_line(stream: &mut std::os::unix::net::UnixStream) -> Result<Vec<u8>, Refusal> {
+#[cfg(any(unix, windows))]
+fn read_line(stream: &mut UnixStream) -> Result<Vec<u8>, Refusal> {
     let mut line = Vec::new();
     let mut byte = [0u8; 1];
     loop {
@@ -461,7 +471,7 @@ fn read_line(stream: &mut std::os::unix::net::UnixStream) -> Result<Vec<u8>, Ref
     Ok(line)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn validate_directory(path: &Path) -> Result<(), Refusal> {
     let metadata = std::fs::metadata(path).map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => Refusal::NotADirectory,
@@ -477,7 +487,7 @@ fn validate_directory(path: &Path) -> Result<(), Refusal> {
     Ok(())
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn has_git_ancestor(path: &Path) -> bool {
     let mut current = Some(path);
     while let Some(directory) = current {
@@ -489,9 +499,8 @@ fn has_git_ancestor(path: &Path) -> bool {
     false
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub fn send(endpoint: &Path, line: &[u8]) -> std::io::Result<Reply> {
-    use std::os::unix::net::UnixStream;
     let mut stream = UnixStream::connect(endpoint)?;
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
     stream.write_all(line)?;
@@ -517,10 +526,10 @@ pub fn send(endpoint: &Path, line: &[u8]) -> std::io::Result<Reply> {
     }))
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn send(_endpoint: &Path, _line: &[u8]) -> std::io::Result<Reply> {
     Err(std::io::Error::other(
-        "the IPC client is implemented for Unix only",
+        "the IPC client is not implemented for this platform",
     ))
 }
 
@@ -541,7 +550,11 @@ mod tests {
 
     #[test]
     fn requests_round_trip() {
-        let path = PathBuf::from("/Users/me/project");
+        let path = if cfg!(windows) {
+            PathBuf::from(r"C:\Users\me\project")
+        } else {
+            PathBuf::from("/Users/me/project")
+        };
         assert_eq!(parse_request(&open_request(&path)), Ok(Request::Open(path)));
         assert_eq!(parse_request(&activate_request()), Ok(Request::Activate));
     }
@@ -601,29 +614,52 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn socket_paths_follow_the_platform_rule() {
         let path = socket_path(|name| match name {
             "TMPDIR" => Some(OsString::from("/var/folders/x/T/")),
             "XDG_RUNTIME_DIR" => Some(OsString::from("/run/user/1000")),
+            "LOCALAPPDATA" => Some(OsString::from(r"C:\Users\me\AppData\Local")),
+            "TEMP" => Some(OsString::from(r"C:\Users\me\AppData\Local\Temp")),
             _ => None,
         })
         .expect("derive endpoint");
         if cfg!(target_os = "macos") {
             assert_eq!(path, PathBuf::from("/var/folders/x/T/gitto/ipc.sock"));
+        } else if cfg!(windows) {
+            assert_eq!(
+                path,
+                PathBuf::from(r"C:\Users\me\AppData\Local\gitto\ipc.sock")
+            );
         } else {
             assert_eq!(path, PathBuf::from("/run/user/1000/gitto/ipc.sock"));
         }
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     #[test]
-    fn there_is_no_endpoint_without_unix_sockets() {
-        assert_eq!(endpoint(), Err(EndpointError::Unsupported));
+    fn windows_socket_path_falls_back_to_temp_and_tmp() {
+        let temp = socket_path(|name| match name {
+            "TEMP" => Some(OsString::from(r"C:\Users\me\AppData\Local\Temp")),
+            "TMP" => Some(OsString::from(r"C:\Temp")),
+            _ => None,
+        })
+        .expect("fall back to TEMP");
+        assert_eq!(
+            temp,
+            PathBuf::from(r"C:\Users\me\AppData\Local\Temp\gitto\ipc.sock")
+        );
+
+        let tmp = socket_path(|name| (name == "TMP").then(|| OsString::from(r"C:\Temp")))
+            .expect("fall back to TMP");
+        assert_eq!(tmp, PathBuf::from(r"C:\Temp\gitto\ipc.sock"));
+
+        let missing = socket_path(|_| None).expect_err("require an environment variable");
+        assert_eq!(missing, EndpointError::MissingEnv("LOCALAPPDATA"));
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn the_server_answers_requests_and_refuses_bad_ones() {
         let dir = tempfile::tempdir().unwrap();
@@ -676,7 +712,7 @@ mod tests {
         assert!(!socket.exists());
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_second_server_reports_that_another_instance_runs() {
         let dir = tempfile::tempdir().unwrap();

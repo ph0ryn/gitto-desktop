@@ -51,12 +51,15 @@ fn deliver_until(
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod platform {
     use std::io::{BufRead, BufReader, Read, Write};
+    #[cfg(unix)]
     use std::os::unix::net::UnixStream;
     use std::path::Path;
     use std::time::Duration;
+    #[cfg(windows)]
+    use uds_windows::UnixStream;
 
     use super::{DeliverError, MAX_REPLY_LINE, Reply, codec};
     use crate::endpoint::Endpoint;
@@ -114,12 +117,14 @@ mod platform {
     }
 
     /// A peer that hangs up mid-exchange is a closed connection, not a broken
-    /// environment. Linux reports a reset where macOS reports end of file, so
-    /// both the write and the read side map the same failures here.
+    /// environment. Linux and Windows report a reset or abort where macOS
+    /// reports end of file, so both the write and the read side map the same
+    /// failures here.
     pub(super) fn exchange_error(error: std::io::Error) -> DeliverError {
         match error.kind() {
             std::io::ErrorKind::BrokenPipe
             | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
             | std::io::ErrorKind::UnexpectedEof => DeliverError::ClosedEarly,
             _ => DeliverError::Io(error),
         }
@@ -133,78 +138,18 @@ mod platform {
     }
 }
 
-#[cfg(windows)]
-mod platform {
-    use std::fs::OpenOptions;
-    use std::io::{Read, Write};
-    use std::time::Duration;
-
-    use super::{DeliverError, MAX_REPLY_LINE, Reply, codec};
-    use crate::endpoint::Endpoint;
-
-    /// Sends `request` and reads the reply from the named pipe.
-    ///
-    /// The named pipe API in `std` has no read timeout, so `reply_timeout` is
-    /// accepted for symmetry and is not applied here. The GUI server for the
-    /// pipe is not implemented yet, so in practice this only reports that the
-    /// app is not running.
-    pub fn deliver_with_timeout(
-        endpoint: &Endpoint,
-        request: &[u8],
-        _reply_timeout: Duration,
-    ) -> Result<Reply, DeliverError> {
-        let Endpoint::Pipe(name) = endpoint;
-        let mut pipe = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(name)
-            .map_err(|error| match error.kind() {
-                std::io::ErrorKind::NotFound => DeliverError::NotRunning,
-                _ => DeliverError::Connect(error),
-            })?;
-
-        pipe.write_all(request)
-            .map_err(|error| match error.kind() {
-                std::io::ErrorKind::BrokenPipe
-                | std::io::ErrorKind::ConnectionReset
-                | std::io::ErrorKind::UnexpectedEof => DeliverError::ClosedEarly,
-                _ => DeliverError::Io(error),
-            })?;
-
-        let mut line = Vec::new();
-        let mut byte = [0u8; 1];
-        loop {
-            match pipe.read(&mut byte) {
-                Ok(0) => break,
-                Ok(_) => {
-                    if line.len() >= MAX_REPLY_LINE {
-                        return Err(DeliverError::UnexpectedReply);
-                    }
-                    line.push(byte[0]);
-                    if byte[0] == b'\n' {
-                        break;
-                    }
-                }
-                Err(error) => return Err(DeliverError::Io(error)),
-            }
-        }
-
-        if line.last() != Some(&b'\n') {
-            return Err(DeliverError::ClosedEarly);
-        }
-        codec::parse_reply(&line).ok_or(DeliverError::UnexpectedReply)
-    }
-}
-
 pub use platform::deliver_with_timeout;
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
+    #[cfg(unix)]
     use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, Ordering};
+    #[cfg(windows)]
+    use uds_windows::UnixListener;
 
     static NEXT_SOCKET: AtomicU32 = AtomicU32::new(0);
 
