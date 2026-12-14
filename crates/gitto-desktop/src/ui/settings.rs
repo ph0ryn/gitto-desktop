@@ -148,13 +148,13 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
                 ));
         }
         2 => {
+            let note = if cfg!(windows) {
+                "Adds %USERPROFILE%\\.local\\bin\\gitto.cmd pointing at gitto.exe beside this app."
+            } else {
+                "Adds ~/.local/bin/gitto pointing at the gitto launcher beside this app."
+            };
             right = right
-                .child(
-                    text("Adds ~/.local/bin/gitto pointing at the gitto launcher beside this app.")
-                        .font(small(state))
-                        .color(p.muted)
-                        .wrap(),
-                )
+                .child(text(note).font(small(state)).color(p.muted).wrap())
                 .child(launcher_button(state, p));
         }
         _ => {

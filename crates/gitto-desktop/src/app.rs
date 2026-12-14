@@ -2593,6 +2593,9 @@ impl State {
             self.notify_error("could not find the app's directory");
             return;
         };
+        #[cfg(windows)]
+        let launcher = directory.join("gitto.exe");
+        #[cfg(not(windows))]
         let launcher = directory.join("gitto");
         if !launcher.is_file() {
             self.notify_error(format!(
@@ -2601,6 +2604,13 @@ impl State {
             ));
             return;
         }
+        #[cfg(windows)]
+        let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+        else {
+            self.notify_error("USERPROFILE is not set");
+            return;
+        };
+        #[cfg(not(windows))]
         let Some(home) = std::env::var_os("HOME") else {
             self.notify_error("HOME is not set");
             return;
@@ -4362,9 +4372,68 @@ fn install_launcher_link(launcher: &Path, bin: &Path) -> Result<PathBuf, String>
     Ok(link)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn install_launcher_link(launcher: &Path, bin: &Path) -> Result<PathBuf, String> {
+    install_windows_launcher_shim(launcher, bin)
+}
+
+// The Windows shim is compiled everywhere so its behaviour can be tested on any platform.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn install_windows_launcher_shim(launcher: &Path, bin: &Path) -> Result<PathBuf, String> {
+    if !launcher.is_file() {
+        return Err(format!("gitto was not found: {}", launcher.display()));
+    }
+    let Some(launcher_str) = launcher.to_str() else {
+        return Err(format!(
+            "{} is not a valid UTF-8 path, so a launcher cannot be written for it",
+            launcher.display()
+        ));
+    };
+    if launcher_str.contains(['"', '\r', '\n']) {
+        return Err(format!(
+            "{} contains characters that cannot be placed in a Windows launcher",
+            launcher.display()
+        ));
+    }
+    std::fs::create_dir_all(bin).map_err(|error| error.to_string())?;
+    let shim = bin.join("gitto.cmd");
+    match std::fs::symlink_metadata(&shim) {
+        Ok(metadata) => {
+            let managed = metadata.is_file()
+                && std::fs::read_to_string(&shim).is_ok_and(|contents| {
+                    contents
+                        .lines()
+                        .any(|line| line.trim_end_matches('\r') == "rem gitto-launcher")
+                });
+            if !managed {
+                return Err(format!(
+                    "{} already exists and is not this app's gitto launcher. It was left unchanged.",
+                    shim.display()
+                ));
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    let temporary = bin.join(format!(".gitto-install-{}.cmd", std::process::id()));
+    let _ = std::fs::remove_file(&temporary);
+    let contents = format!("@echo off\r\nrem gitto-launcher\r\n\"{launcher_str}\" %*\r\n");
+    if let Err(error) = std::fs::write(&temporary, contents) {
+        return Err(error.to_string());
+    }
+    if let Err(error) = std::fs::rename(&temporary, &shim) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!(
+            "could not install {}: {error}. The existing entry was left unchanged.",
+            shim.display()
+        ));
+    }
+    Ok(shim)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn install_launcher_link(_launcher: &Path, _bin: &Path) -> Result<PathBuf, String> {
-    Err("installing the gitto launcher is only supported on Unix".to_string())
+    Err("installing the gitto launcher is not supported on this platform".to_string())
 }
 
 pub fn format_time(at: i64) -> String {
@@ -6196,6 +6265,67 @@ mod tests {
         assert_eq!(std::fs::read_link(&link).unwrap(), launcher);
         assert_eq!(install_launcher_link(&launcher, &bin).unwrap(), link);
         assert_eq!(std::fs::read_link(&link).unwrap(), launcher);
+    }
+
+    #[test]
+    fn the_windows_launcher_shim_never_replaces_a_foreign_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let launcher = dir.path().join("gitto.exe");
+        std::fs::write(&launcher, b"launcher").unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let shim = bin.join("gitto.cmd");
+        let script = "@echo off\r\necho user script\r\n";
+        std::fs::write(&shim, script).unwrap();
+
+        assert!(install_windows_launcher_shim(&launcher, &bin).is_err());
+        assert_eq!(std::fs::read_to_string(&shim).unwrap(), script);
+    }
+
+    #[test]
+    fn the_windows_launcher_shim_calls_the_launcher_and_updates_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let launcher = dir.path().join("gitto.exe");
+        std::fs::write(&launcher, b"launcher").unwrap();
+        let updated = dir.path().join("gitto-updated.exe");
+        std::fs::write(&updated, b"launcher").unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let shim = bin.join("gitto.cmd");
+        let expected = |launcher: &Path| {
+            format!(
+                "@echo off\r\nrem gitto-launcher\r\n\"{}\" %*\r\n",
+                launcher.display()
+            )
+        };
+
+        assert_eq!(
+            install_windows_launcher_shim(&launcher, &bin).unwrap(),
+            shim
+        );
+        assert_eq!(std::fs::read_to_string(&shim).unwrap(), expected(&launcher));
+        assert_eq!(
+            install_windows_launcher_shim(&launcher, &bin).unwrap(),
+            shim
+        );
+        assert_eq!(std::fs::read_to_string(&shim).unwrap(), expected(&launcher));
+        assert_eq!(install_windows_launcher_shim(&updated, &bin).unwrap(), shim);
+        assert_eq!(
+            std::fs::read_to_string(&shim).unwrap(),
+            expected(&updated),
+            "a shim this app wrote is updated in place"
+        );
+    }
+
+    #[test]
+    fn the_windows_launcher_shim_requires_the_launcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+
+        let error = install_windows_launcher_shim(&dir.path().join("gitto.exe"), &bin).unwrap_err();
+        assert!(error.contains("gitto was not found"), "{error}");
+        assert!(!bin.join("gitto.cmd").exists());
     }
 
     #[test]
