@@ -3,13 +3,16 @@
 //! (`gitto-ipc 1 open <hex-path>` or `gitto-ipc 1 activate -`) and one line
 //! reply (`ok` or `err <code> [<hex-message>]`).
 
+#[cfg(unix)]
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
+#[cfg(unix)]
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
+#[cfg(unix)]
 use std::time::Duration;
 
 pub const PROTOCOL: &str = "gitto-ipc 1";
@@ -234,6 +237,11 @@ pub fn endpoint() -> Result<PathBuf, EndpointError> {
     socket_path(|name| std::env::var_os(name))
 }
 
+#[cfg(not(unix))]
+pub fn endpoint() -> Result<PathBuf, EndpointError> {
+    Err(EndpointError::Unsupported)
+}
+
 #[cfg(target_os = "macos")]
 fn sun_path_capacity() -> usize {
     104
@@ -249,6 +257,7 @@ pub enum EndpointError {
     MissingEnv(&'static str),
     NotAbsolute(PathBuf),
     TooLong(PathBuf),
+    Unsupported,
 }
 
 impl std::fmt::Display for EndpointError {
@@ -260,6 +269,9 @@ impl std::fmt::Display for EndpointError {
             }
             EndpointError::TooLong(path) => {
                 write!(formatter, "socket path is too long: {}", path.display())
+            }
+            EndpointError::Unsupported => {
+                write!(formatter, "the IPC endpoint is implemented for Unix only")
             }
         }
     }
@@ -449,6 +461,7 @@ fn read_line(stream: &mut std::os::unix::net::UnixStream) -> Result<Vec<u8>, Ref
     Ok(line)
 }
 
+#[cfg(unix)]
 fn validate_directory(path: &Path) -> Result<(), Refusal> {
     let metadata = std::fs::metadata(path).map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => Refusal::NotADirectory,
@@ -464,6 +477,7 @@ fn validate_directory(path: &Path) -> Result<(), Refusal> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn has_git_ancestor(path: &Path) -> bool {
     let mut current = Some(path);
     while let Some(directory) = current {
@@ -601,6 +615,12 @@ mod tests {
         } else {
             assert_eq!(path, PathBuf::from("/run/user/1000/gitto/ipc.sock"));
         }
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn there_is_no_endpoint_without_unix_sockets() {
+        assert_eq!(endpoint(), Err(EndpointError::Unsupported));
     }
 
     #[cfg(unix)]
