@@ -2,9 +2,14 @@
   description = "gitto — A read-only local Git repository viewer";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+  inputs.crane.url = "github:ipetkov/crane";
 
   outputs =
-    { self, nixpkgs }:
+    {
+      self,
+      nixpkgs,
+      crane,
+    }:
     let
       inherit (nixpkgs) lib;
 
@@ -56,15 +61,18 @@
         in
         pkgs.runCommand "cargo-vendor-dir" { } ''
           mkdir -p $out
-          cp -L ${vendor}/Cargo.lock $out/Cargo.lock
-          cp -rL ${vendor}/.cargo $out/.cargo
+          substitute ${vendor}/.cargo/config.toml "$out/config.toml" \
+            --replace-fail 'directory = "cargo-vendor-dir"' "directory = \"$out\""
           for crate in ${vendor}/*; do
             [ -d "$crate" ] || continue
             name=$(basename "$crate")
             if [ -e "$crate/.cargo-config" ]; then
               name=''${name%-*}
+              # build.rs の作業ディレクトリから .. が vendor 内を指すようにする。
+              cp -rL "$crate" "$out/$name"
+            else
+              ln -s "$crate" "$out/$name"
             fi
-            ln -s "$crate" "$out/$name"
           done
         '';
 
@@ -78,48 +86,62 @@
           wayland
         ];
 
+      cargoArgs = pkgs: {
+        pname = "gitto";
+        inherit version;
+        src = self;
+        cargoVendorDir = mkCargoVendorDir pkgs;
+        cargoExtraArgs = "--locked --workspace";
+        nativeBuildInputs = [ pkgs.pkg-config ];
+        strictDeps = true;
+      };
+
       mkGitto =
         pkgs:
-        assert lib.versionAtLeast pkgs.rustc.version "1.99";
-        pkgs.rustPlatform.buildRustPackage {
-          pname = "gitto";
-          inherit version;
-          src = self;
-          cargoDeps = mkCargoVendorDir pkgs;
-          cargoBuildFlags = [
-            "--locked"
-            "--workspace"
-          ];
-          doCheck = false;
-          nativeBuildInputs = [
-            pkgs.pkg-config
-          ]
-          ++ lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.makeWrapper;
-          postInstall =
-            lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
-              app_dir="$out/Applications/gitto.app"
-              mkdir -p "$app_dir/Contents/MacOS" "$app_dir/Contents/Resources"
-              mv "$out/bin/gitto-desktop" "$app_dir/Contents/MacOS/gitto-desktop"
-              mv "$out/bin/gitto" "$app_dir/Contents/MacOS/gitto"
-              substitute packaging/macos/Info.plist.in "$app_dir/Contents/Info.plist" \
-                --replace-fail "@VERSION@" "${version}"
-              ln -s ../Applications/gitto.app/Contents/MacOS/gitto "$out/bin/gitto"
-            ''
-            + lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-              install -Dm644 packaging/linux/dev.gitto.gitto.desktop \
-                "$out/share/applications/dev.gitto.gitto.desktop"
-            '';
-          postFixup = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-            wrapProgram $out/bin/gitto-desktop \
-              --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath (linuxRuntimeLibs pkgs)}
-          '';
-          passthru.runeRev = runeRev;
-          meta = {
-            description = "A read-only local git repository viewer";
-            mainProgram = "gitto";
-            platforms = systems;
+        let
+          craneLib = crane.mkLib pkgs;
+          args = (cargoArgs pkgs) // {
+            doCheck = false;
           };
-        };
+        in
+        assert lib.versionAtLeast pkgs.rustc.version "1.99";
+        craneLib.buildPackage (
+          args
+          // {
+            cargoArtifacts = craneLib.buildDepsOnly (
+              args
+              // {
+                buildPhaseCargoCommand = "cargoWithProfile build ${args.cargoExtraArgs}";
+              }
+            );
+            nativeBuildInputs =
+              args.nativeBuildInputs ++ lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.makeWrapper;
+            postInstall =
+              lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
+                app_dir="$out/Applications/gitto.app"
+                mkdir -p "$app_dir/Contents/MacOS" "$app_dir/Contents/Resources"
+                mv "$out/bin/gitto-desktop" "$app_dir/Contents/MacOS/gitto-desktop"
+                mv "$out/bin/gitto" "$app_dir/Contents/MacOS/gitto"
+                substitute packaging/macos/Info.plist.in "$app_dir/Contents/Info.plist" \
+                  --replace-fail "@VERSION@" "${version}"
+                ln -s ../Applications/gitto.app/Contents/MacOS/gitto "$out/bin/gitto"
+              ''
+              + lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+                install -Dm644 packaging/linux/dev.gitto.gitto.desktop \
+                  "$out/share/applications/dev.gitto.gitto.desktop"
+              '';
+            postFixup = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+              wrapProgram $out/bin/gitto-desktop \
+                --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath (linuxRuntimeLibs pkgs)}
+            '';
+            passthru.runeRev = runeRev;
+            meta = {
+              description = "A read-only local git repository viewer";
+              mainProgram = "gitto";
+              platforms = systems;
+            };
+          }
+        );
     in
     {
       overlays.default = final: _prev: {
@@ -156,43 +178,34 @@
       checks = eachSystem (
         { pkgs, ... }:
         let
-          cargoEnv = {
-            src = self;
-            cargoDeps = mkCargoVendorDir pkgs;
-            nativeBuildInputs = with pkgs; [
-              cargo
-              rustc
-              clippy
-              rustfmt
-              git
-              pkg-config
-              pkgs.rustPlatform.cargoSetupHook
-            ];
-            strictDeps = true;
+          craneLib = crane.mkLib pkgs;
+          args = (cargoArgs pkgs) // {
+            CARGO_PROFILE = "dev";
           };
-          mkCheck =
-            name: command:
-            pkgs.stdenv.mkDerivation (
-              {
-                pname = "gitto-${name}";
-                inherit version;
-                buildPhase = ''
-                  runHook preBuild
-                  ${command}
-                  runHook postBuild
-                '';
-                installPhase = ''
-                  mkdir -p $out
-                  touch $out/passed
-                '';
+          checkArgs = args // {
+            cargoArtifacts = craneLib.buildDepsOnly (
+              args
+              // {
+                buildPhaseCargoCommand = "cargoWithProfile check ${args.cargoExtraArgs} --all-targets";
               }
-              // cargoEnv
             );
+            doInstallCargoArtifacts = false;
+          };
         in
         {
-          fmt = mkCheck "fmt" "cargo fmt --all -- --check";
-          clippy = mkCheck "clippy" "cargo clippy --workspace --all-targets --locked -- -D warnings";
-          test = mkCheck "test" "cargo test --workspace --locked";
+          fmt = craneLib.cargoFmt (args // { cargoExtraArgs = "--all"; });
+          clippy = craneLib.cargoClippy (
+            checkArgs
+            // {
+              cargoClippyExtraArgs = "--all-targets -- -D warnings";
+            }
+          );
+          test = craneLib.cargoTest (
+            checkArgs
+            // {
+              nativeBuildInputs = args.nativeBuildInputs ++ [ pkgs.git ];
+            }
+          );
         }
       );
 
