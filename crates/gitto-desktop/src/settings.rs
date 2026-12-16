@@ -1,9 +1,42 @@
-use rune::prefs::{Prefs, PrefsError};
-use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
 
-pub const SETTINGS_KEY: &str = "settings";
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
+use serde::{Deserialize, Serialize, Serializer};
+use thiserror::Error;
+
+pub const SETTINGS_FILE_NAME: &str = "gitto-desktop.toml";
+pub const FONT_SIZE_MIN: f32 = 10.0;
+pub const FONT_SIZE_MAX: f32 = 20.0;
+pub const LINE_HEIGHT_MIN: f32 = 1.0;
+pub const LINE_HEIGHT_MAX: f32 = 2.4;
+
+#[derive(Debug, Error)]
+pub enum SettingsError {
+    #[error("failed to read settings file {path}: {source}")]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("failed to write settings file {path}: {source}")]
+    Write {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("failed to parse settings TOML: {0}")]
+    Parse(#[from] toml::de::Error),
+    #[error("failed to format settings TOML: {0}")]
+    Format(#[from] toml::ser::Error),
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ThemeChoice {
     #[default]
     System,
@@ -12,7 +45,9 @@ pub enum ThemeChoice {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Transparency {
+    #[serde(rename = "none")]
     Off,
     Low,
     Mid,
@@ -24,6 +59,7 @@ pub enum Transparency {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CodeColors {
     #[default]
     FollowTheme,
@@ -32,68 +68,234 @@ pub enum CodeColors {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DiffLayout {
     #[default]
     Unified,
     Split,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Settings {
-    pub theme: ThemeChoice,
-    #[serde(default)]
-    pub light_transparency: Transparency,
-    #[serde(default)]
-    pub dark_transparency: Transparency,
-    pub font_size: f32,
-    pub line_height: f32,
-    pub wrap: bool,
-    pub code_colors: CodeColors,
-    pub diff_layout: DiffLayout,
+fn round_tenths(value: f32) -> f32 {
+    (value * 10.0).round() / 10.0
 }
 
-impl Default for Settings {
+fn serialize_tenths<S: Serializer>(value: &f32, serializer: S) -> Result<S::Ok, S::Error> {
+    let rounded = ((*value as f64) * 10.0).round() / 10.0;
+    serializer.serialize_f64(rounded)
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppearanceSettings {
+    pub theme: ThemeChoice,
+    pub light_transparency: Transparency,
+    pub dark_transparency: Transparency,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CodeSettings {
+    #[serde(serialize_with = "serialize_tenths")]
+    pub font_size: f32,
+    #[serde(serialize_with = "serialize_tenths")]
+    pub line_height: f32,
+    pub wrap: bool,
+    pub colors: CodeColors,
+}
+
+impl Default for CodeSettings {
     fn default() -> Self {
         Self {
-            theme: ThemeChoice::System,
-            light_transparency: Transparency::default(),
-            dark_transparency: Transparency::default(),
             font_size: 13.0,
             line_height: 1.5,
             wrap: false,
-            code_colors: CodeColors::FollowTheme,
-            diff_layout: DiffLayout::Unified,
+            colors: CodeColors::FollowTheme,
         }
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiffSettings {
+    pub layout: DiffLayout,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub appearance: AppearanceSettings,
+    pub code: CodeSettings,
+    pub diff: DiffSettings,
+}
+
 impl Settings {
-    pub fn load(prefs: &Prefs) -> Settings {
-        prefs.get(SETTINGS_KEY).unwrap_or_default()
+    pub fn sanitized(mut self) -> Self {
+        let defaults = CodeSettings::default();
+        self.code.font_size = if self.code.font_size.is_finite() {
+            round_tenths(self.code.font_size.clamp(FONT_SIZE_MIN, FONT_SIZE_MAX))
+        } else {
+            defaults.font_size
+        };
+        self.code.line_height = if self.code.line_height.is_finite() {
+            round_tenths(
+                self.code
+                    .line_height
+                    .clamp(LINE_HEIGHT_MIN, LINE_HEIGHT_MAX),
+            )
+        } else {
+            defaults.line_height
+        };
+        self
     }
 
-    pub fn save(&self, prefs: &mut Prefs) -> Result<(), PrefsError> {
-        prefs.set(SETTINGS_KEY, self)
+    pub fn parse_toml(text: &str) -> Result<Settings, SettingsError> {
+        let parsed: Settings = toml::from_str(text)?;
+        Ok(parsed.sanitized())
+    }
+
+    pub fn to_toml(&self) -> Result<String, SettingsError> {
+        let normalized = self.clone().sanitized();
+        Ok(toml::to_string_pretty(&normalized)?)
+    }
+
+    pub fn load_from_path(path: &Path) -> Result<Settings, SettingsError> {
+        match fs::read_to_string(path) {
+            Ok(text) => Self::parse_toml(&text),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Settings::default()),
+            Err(source) => Err(SettingsError::Read {
+                path: path.to_path_buf(),
+                source,
+            }),
+        }
+    }
+
+    pub fn save_to_path(&self, path: &Path) -> Result<(), SettingsError> {
+        let body = self.to_toml()?;
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent).map_err(|source| SettingsError::Write {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let file_name = path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .unwrap_or(SETTINGS_FILE_NAME);
+        let tmp_path = parent.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
+        fs::write(&tmp_path, &body).map_err(|source| SettingsError::Write {
+            path: tmp_path.clone(),
+            source,
+        })?;
+        match fs::rename(&tmp_path, path) {
+            Ok(()) => Ok(()),
+            Err(rename_err) => {
+                let _ = fs::remove_file(&tmp_path);
+                if cfg!(windows) {
+                    fs::write(path, &body).map_err(|source| SettingsError::Write {
+                        path: path.to_path_buf(),
+                        source,
+                    })
+                } else {
+                    Err(SettingsError::Write {
+                        path: path.to_path_buf(),
+                        source: rename_err,
+                    })
+                }
+            }
+        }
     }
 
     pub fn code_is_dark(&self, system_dark: bool) -> bool {
-        match self.code_colors {
-            CodeColors::FollowTheme => match self.theme {
-                ThemeChoice::System => system_dark,
-                ThemeChoice::Light => false,
-                ThemeChoice::Dark => true,
-            },
+        match self.code.colors {
+            CodeColors::FollowTheme => self.dark(system_dark),
             CodeColors::Light => false,
             CodeColors::Dark => true,
         }
     }
 
     pub fn dark(&self, system_dark: bool) -> bool {
-        match self.theme {
+        match self.appearance.theme {
             ThemeChoice::System => system_dark,
             ThemeChoice::Light => false,
             ThemeChoice::Dark => true,
         }
+    }
+}
+
+pub fn default_settings_path() -> Option<PathBuf> {
+    let xdg = std::env::var_os("XDG_CONFIG_HOME");
+    let home = std::env::var_os("HOME");
+    let userprofile = std::env::var_os("USERPROFILE");
+    settings_path_from(xdg.as_deref(), home.as_deref(), userprofile.as_deref())
+}
+
+fn settings_path_from(
+    xdg: Option<&OsStr>,
+    home: Option<&OsStr>,
+    userprofile: Option<&OsStr>,
+) -> Option<PathBuf> {
+    if let Some(dir) = xdg.filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(dir).join(SETTINGS_FILE_NAME));
+    }
+    if let Some(dir) = home.filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(dir).join(".config").join(SETTINGS_FILE_NAME));
+    }
+    if let Some(dir) = userprofile.filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(dir).join(".config").join(SETTINGS_FILE_NAME));
+    }
+    None
+}
+
+pub struct SettingsWatcher {
+    _watcher: RecommendedWatcher,
+    rx: mpsc::Receiver<()>,
+}
+
+impl SettingsWatcher {
+    pub fn start(
+        path: &Path,
+        wake: impl Fn() + Send + 'static,
+    ) -> Result<Option<Self>, notify::Error> {
+        let Some(parent) = path.parent() else {
+            return Ok(None);
+        };
+        if !parent.is_dir() {
+            return Ok(None);
+        }
+        let target_name = path.file_name().map(OsStr::to_os_string);
+        let (tx, rx) = mpsc::channel();
+        let mut watcher =
+            notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+                let Ok(event) = result else {
+                    return;
+                };
+                if matches!(event.kind, EventKind::Access(_)) {
+                    return;
+                }
+                let matches_target = event.paths.is_empty()
+                    || event
+                        .paths
+                        .iter()
+                        .any(|p| p.file_name() == target_name.as_deref());
+                if matches_target {
+                    let _ = tx.send(());
+                    wake();
+                }
+            })?;
+        watcher.watch(parent, RecursiveMode::NonRecursive)?;
+        Ok(Some(Self {
+            _watcher: watcher,
+            rx,
+        }))
+    }
+
+    pub fn take_changed(&self) -> bool {
+        let mut changed = false;
+        while self.rx.try_recv().is_ok() {
+            changed = true;
+        }
+        changed
     }
 }
 
@@ -341,39 +543,152 @@ mod tests {
     }
 
     #[test]
-    fn previous_settings_keep_their_theme_and_text_size() {
-        let mut prefs = Prefs::memory();
-        prefs
-            .set(
-                SETTINGS_KEY,
-                &serde_json::json!({
-                    "theme":"Light","font_size":16.0,"line_height":1.5,"wrap":true,
-                    "code_colors":"FollowTheme","diff_layout":"Unified"
-                }),
+    fn settings_path_prefers_xdg_config_home_then_home_config() {
+        assert_eq!(
+            settings_path_from(
+                Some(OsStr::new("/tmp/xdg")),
+                Some(OsStr::new("/tmp/home")),
+                None,
+            ),
+            Some(PathBuf::from("/tmp/xdg/gitto-desktop.toml"))
+        );
+        assert_eq!(
+            settings_path_from(Some(OsStr::new("")), Some(OsStr::new("/tmp/home")), None,),
+            Some(PathBuf::from("/tmp/home/.config/gitto-desktop.toml"))
+        );
+        assert_eq!(
+            settings_path_from(None, None, Some(OsStr::new("C:\\Users\\me"))),
+            Some(
+                PathBuf::from("C:\\Users\\me")
+                    .join(".config")
+                    .join(SETTINGS_FILE_NAME)
             )
-            .unwrap();
-        let loaded = Settings::load(&prefs);
-        assert_eq!(loaded.theme, ThemeChoice::Light);
-        assert_eq!(loaded.font_size, 16.);
-        assert_eq!(loaded.light_transparency, Transparency::High);
-        assert_eq!(loaded.dark_transparency, Transparency::High);
+        );
+        assert_eq!(settings_path_from(None, None, None), None);
     }
 
     #[test]
-    fn settings_round_trip_through_prefs() {
-        let mut prefs = Prefs::memory();
+    fn partial_toml_fills_unspecified_fields_with_defaults() {
+        let loaded = Settings::parse_toml(
+            r#"
+            [appearance]
+            theme = "light"
+
+            [code]
+            font_size = 16
+            wrap = true
+            "#,
+        )
+        .unwrap();
+        assert_eq!(loaded.appearance.theme, ThemeChoice::Light);
+        assert_eq!(loaded.code.font_size, 16.0);
+        assert!(loaded.code.wrap);
+        assert_eq!(loaded.appearance.light_transparency, Transparency::High);
+        assert_eq!(loaded.appearance.dark_transparency, Transparency::High);
+        assert_eq!(loaded.code.line_height, 1.5);
+        assert_eq!(loaded.code.colors, CodeColors::FollowTheme);
+        assert_eq!(loaded.diff.layout, DiffLayout::Unified);
+    }
+
+    #[test]
+    fn default_toml_uses_grouped_tables() {
+        let raw = Settings::default().to_toml().unwrap();
+        assert_eq!(
+            raw,
+            concat!(
+                "[appearance]\n",
+                "theme = \"system\"\n",
+                "light_transparency = \"high\"\n",
+                "dark_transparency = \"high\"\n",
+                "\n",
+                "[code]\n",
+                "font_size = 13.0\n",
+                "line_height = 1.5\n",
+                "wrap = false\n",
+                "colors = \"follow_theme\"\n",
+                "\n",
+                "[diff]\n",
+                "layout = \"unified\"\n",
+            )
+        );
+    }
+
+    #[test]
+    fn settings_round_trip_through_toml_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join(SETTINGS_FILE_NAME);
         let settings = Settings {
-            theme: ThemeChoice::Dark,
-            light_transparency: Transparency::Low,
-            dark_transparency: Transparency::Max,
-            wrap: true,
-            font_size: 15.0,
-            ..Settings::default()
+            appearance: AppearanceSettings {
+                theme: ThemeChoice::Dark,
+                light_transparency: Transparency::Off,
+                dark_transparency: Transparency::Max,
+            },
+            code: CodeSettings {
+                font_size: 15.0,
+                line_height: 1.6,
+                wrap: true,
+                colors: CodeColors::Light,
+            },
+            diff: DiffSettings {
+                layout: DiffLayout::Split,
+            },
         };
-        settings.save(&mut prefs).unwrap();
-        let loaded = Settings::load(&prefs);
+        settings.save_to_path(&path).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(
+            raw.contains(
+                "[appearance]\ntheme = \"dark\"\nlight_transparency = \"none\"\ndark_transparency = \"max\""
+            ),
+            "{raw}"
+        );
+        assert!(
+            raw.contains(
+                "[code]\nfont_size = 15.0\nline_height = 1.6\nwrap = true\ncolors = \"light\""
+            ),
+            "{raw}"
+        );
+        assert!(raw.contains("[diff]\nlayout = \"split\""), "{raw}");
+
+        let loaded = Settings::load_from_path(&path).unwrap();
         assert_eq!(loaded, settings);
-        assert!(loaded.dark(true));
-        assert!(loaded.code_is_dark(false));
+        assert!(loaded.dark(false));
+        assert!(!loaded.code_is_dark(true));
+    }
+
+    #[test]
+    fn missing_settings_file_loads_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE_NAME);
+        assert_eq!(
+            Settings::load_from_path(&path).unwrap(),
+            Settings::default()
+        );
+    }
+
+    #[test]
+    fn invalid_toml_returns_parse_error_and_out_of_range_numbers_clamp() {
+        assert!(Settings::parse_toml("[appearance]\ntheme = [broken").is_err());
+        let clamped = Settings::parse_toml("[code]\nfont_size = 99\nline_height = 0.2\n").unwrap();
+        assert_eq!(clamped.code.font_size, FONT_SIZE_MAX);
+        assert_eq!(clamped.code.line_height, LINE_HEIGHT_MIN);
+    }
+
+    #[test]
+    fn settings_watcher_detects_external_file_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE_NAME);
+        let (wake_tx, wake_rx) = mpsc::channel();
+        let watcher = SettingsWatcher::start(&path, move || {
+            let _ = wake_tx.send(());
+        })
+        .unwrap()
+        .expect("watcher started for existing parent directory");
+
+        fs::write(&path, "[appearance]\ntheme = \"dark\"\n").unwrap();
+        wake_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("watcher wakes on settings edit");
+        assert!(watcher.take_changed());
+        assert!(!watcher.take_changed());
     }
 }

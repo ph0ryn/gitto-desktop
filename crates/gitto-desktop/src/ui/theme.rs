@@ -45,9 +45,9 @@ pub(super) fn palette(
 ) -> Palette {
     let dark = settings.dark(system_dark);
     let preset = if dark {
-        settings.dark_transparency
+        settings.appearance.dark_transparency
     } else {
-        settings.light_transparency
+        settings.appearance.light_transparency
     };
     let level = if reduced_transparency {
         0.
@@ -119,24 +119,24 @@ pub(super) fn palette(
 }
 
 pub(super) fn ui_font(state: &State) -> TextStyle {
-    TextStyle::new(state.settings.font_size, 400.0)
+    TextStyle::new(state.settings.code.font_size, 400.0)
 }
 
 pub(super) fn strong(state: &State) -> TextStyle {
-    TextStyle::new(state.settings.font_size, 600.0)
+    TextStyle::new(state.settings.code.font_size, 600.0)
 }
 
 pub(super) fn heading(state: &State) -> TextStyle {
-    TextStyle::new(state.settings.font_size + 2., 650.)
+    TextStyle::new(state.settings.code.font_size + 2., 650.)
 }
 
 pub(super) fn small(state: &State) -> TextStyle {
-    TextStyle::new((state.settings.font_size - 1.).max(11.), 400.0)
+    TextStyle::new((state.settings.code.font_size - 1.).max(11.), 400.0)
 }
 
 pub(super) fn code_font(state: &State) -> TextStyle {
-    TextStyle::new(state.settings.font_size, 400.0)
-        .lh(state.settings.font_size * state.settings.line_height)
+    TextStyle::new(state.settings.code.font_size, 400.0)
+        .lh(state.settings.code.font_size * state.settings.code.line_height)
 }
 
 pub(super) fn badge_font() -> TextStyle {

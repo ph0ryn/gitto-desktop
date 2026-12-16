@@ -16,8 +16,8 @@ pub(super) fn diff_panel(state: &State, p: &Palette) -> El {
     let single = state.active_diff().only().is_some();
     let header_top = if single { 0. } else { 36. };
     let diff_style = TextStyle {
-        size: state.settings.font_size,
-        line_height: state.settings.font_size * state.settings.line_height,
+        size: state.settings.code.font_size,
+        line_height: state.settings.code.font_size * state.settings.code.line_height,
         ..kit.ty.mono
     };
     let diff_view = rune_kit::diff::DiffView::new(
@@ -49,7 +49,7 @@ pub(super) fn diff_panel(state: &State, p: &Palette) -> El {
     // size and ink match the file view's shared style.
     let style = content_scroll_bar(p);
     let strip = style.strip();
-    let wrap = state.settings.wrap;
+    let wrap = state.settings.code.wrap;
     let lanes = if state.active_diff().mode() == rune_kit::diff::DiffMode::Unified {
         2
     } else {

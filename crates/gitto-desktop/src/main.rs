@@ -29,16 +29,21 @@ fn main() {
     };
 
     let prefs = rune::prefs::Prefs::open(APP_ID);
-    let state = State::new(prefs, shared, server);
+    let state = State::with_settings_path(
+        prefs,
+        shared,
+        server,
+        gitto_desktop::settings::default_settings_path(),
+    );
 
     let spec = AppSpec::<State> {
         min_size: Some((760.0, 420.0)),
         scenes: &[
             ("dark", |state: &mut State| {
-                state.settings.theme = ThemeChoice::Dark;
+                state.settings.appearance.theme = ThemeChoice::Dark;
             }),
             ("light", |state: &mut State| {
-                state.settings.theme = ThemeChoice::Light;
+                state.settings.appearance.theme = ThemeChoice::Light;
             }),
             ("focus", |state: &mut State| {
                 state.layout.focus = true;
@@ -48,7 +53,7 @@ fn main() {
                 state.overlay = gitto_desktop::app::Overlay::Settings;
             }),
             ("split", |state: &mut State| {
-                state.settings.diff_layout = DiffLayout::Split;
+                state.settings.diff.layout = DiffLayout::Split;
             }),
             ("compare", |state: &mut State| {
                 state.open_compare();

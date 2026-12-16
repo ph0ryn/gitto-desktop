@@ -32,7 +32,7 @@
 
 左から File Tree、Content、Changes、Commits の順に並べる。各ペインは独立してスクロールできる。境界のドラッグで幅を変え、ダブルクリックで既定幅に戻せる。Content 以外は個別に隠せる。開閉はフッター両端のアイコンから切り替える。Focus Mode は Content を一時的に広げ、解除時に幅と表示状態を復元する。
 
-Settings では外観、文字サイズ、行間、折り返し、コードの配色を変更できる。設定は表示中の内容にも反映する。
+Settings では Appearance（外観と透過）、Code（文字サイズ、行間、折り返し、配色）、Diff（レイアウト）を変更できる。設定は表示中の内容にも反映する。設定は `$XDG_CONFIG_HOME/gitto-desktop.toml`（未設定時は `~/.config/gitto-desktop.toml`）に TOML で保存し、ファイルを直接編集した場合も即座に反映する。
 
 **Appearance** の **Transparency** には Light と Dark のスライダーを常に並べ、透過の強さをそれぞれ none、low、mid、high、xhigh、max、ultra の7段階で保存する。System では現在の外観に対応する値を使う。OS で透明度を下げている間は、保存した値を保ったまま背景を不透明にする。
 

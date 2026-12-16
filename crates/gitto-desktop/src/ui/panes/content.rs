@@ -236,7 +236,7 @@ fn diff_tools(state: &State, p: &Palette) -> Option<El> {
     if !showing_diff(state) {
         return None;
     }
-    let split = state.settings.diff_layout == DiffLayout::Split;
+    let split = state.settings.diff.layout == DiffLayout::Split;
     const TRACK_PAD: f32 = 3.0;
     const TRACK_GAP: f32 = 2.0;
     const SEG_H: f32 = 24.0;
@@ -315,7 +315,7 @@ fn layout_segment(
         .checked(active)
         .cursor(rune::Cursor::Pointer)
         .on_press(move |s: &mut State| {
-            s.settings.diff_layout = layout;
+            s.settings.diff.layout = layout;
             s.save_settings();
         })
         .child(text(label.to_owned()).font(small(state)).color(if active {
@@ -402,7 +402,7 @@ fn file_surface(state: &State, p: &Palette, file: &crate::load::LoadedFile) -> E
     }
     let path = side.version.path().display();
     let language = rune_kit::syntax::lang_for_path(&path).map(str::to_owned);
-    let wrap = state.settings.wrap;
+    let wrap = state.settings.code.wrap;
     let mut kit = neutral_kit(p);
     kit.c.layer_01 = Color::TRANSPARENT;
     let gutter_border = kit.c.border_muted;

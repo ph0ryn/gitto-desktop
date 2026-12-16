@@ -26,7 +26,7 @@ use crate::persist::{
 };
 use crate::registry::{OpenPlan, Registry, plan_open};
 use crate::session::{ConflictSide, Navigation, SourceMode, Tabs, Ticket, VersionSide, ViewPoint};
-use crate::settings::{DiffLayout, PaneLayout, Settings};
+use crate::settings::{DiffLayout, PaneLayout, Settings, SettingsWatcher};
 
 #[derive(Default)]
 pub struct Shared {
@@ -406,6 +406,8 @@ pub struct State {
     pub tabs: Tabs,
     pub layout: PaneLayout,
     pub settings: Settings,
+    settings_path: Option<PathBuf>,
+    settings_watcher: Option<SettingsWatcher>,
     pub reads: StoredReads,
     pub views: HashMap<u64, TabData>,
     pub history: HashMap<u64, HistoryPage>,
@@ -466,7 +468,22 @@ pub struct State {
 
 impl State {
     pub fn new(prefs: Prefs, shared: Arc<Shared>, server: Option<Server>) -> State {
-        let settings = Settings::load(&prefs);
+        Self::with_settings_path(prefs, shared, server, None)
+    }
+
+    pub fn with_settings_path(
+        prefs: Prefs,
+        shared: Arc<Shared>,
+        server: Option<Server>,
+        settings_path: Option<PathBuf>,
+    ) -> State {
+        let (settings, settings_error) = match settings_path.as_deref() {
+            Some(path) => match Settings::load_from_path(path) {
+                Ok(settings) => (settings, None),
+                Err(error) => (Settings::default(), Some(error.to_string())),
+            },
+            None => (Settings::default(), None),
+        };
         let registry: Registry = prefs.get(crate::persist::REGISTRY_KEY).unwrap_or_default();
         let reads = StoredReads::load(&prefs);
         let snapshot = SessionSnapshot::load(&prefs);
@@ -479,6 +496,8 @@ impl State {
             tabs: Tabs::default(),
             layout,
             settings,
+            settings_path,
+            settings_watcher: None,
             reads,
             views: HashMap::new(),
             history: HashMap::new(),
@@ -542,6 +561,9 @@ impl State {
             .map(|closed| (closed.registration, closed.clone()))
             .collect();
         state.restore(snapshot);
+        if let Some(error) = settings_error {
+            state.notify_error(error);
+        }
         state
     }
 
@@ -551,6 +573,46 @@ impl State {
         self.image_cache = Some(rune::ImageCache::new(waker.clone()));
         if let Ok(mut slot) = self.shared.waker.lock() {
             *slot = Some(waker);
+        }
+        self.start_settings_watch();
+    }
+
+    fn start_settings_watch(&mut self) {
+        if self.settings_watcher.is_some() {
+            return;
+        }
+        let Some(path) = self.settings_path.as_deref() else {
+            return;
+        };
+        let shared = Arc::clone(&self.shared);
+        match SettingsWatcher::start(path, move || {
+            if let Some(waker) = shared.waker.lock().ok().and_then(|slot| slot.clone()) {
+                waker();
+            }
+        }) {
+            Ok(watcher) => self.settings_watcher = watcher,
+            Err(error) => self.notify_error(format!("cannot watch settings file: {error}")),
+        }
+    }
+
+    pub fn reload_settings(&mut self) -> bool {
+        let Some(path) = self.settings_path.as_deref() else {
+            return false;
+        };
+        match Settings::load_from_path(path) {
+            Ok(loaded) => {
+                if loaded != self.settings {
+                    self.settings = loaded;
+                    self.pending_restore = true;
+                    true
+                } else {
+                    false
+                }
+            }
+            Err(error) => {
+                self.notify_error(error.to_string());
+                true
+            }
         }
     }
 
@@ -683,6 +745,13 @@ impl State {
             if self.apply(outcome, tx) {
                 changed = true;
             }
+        }
+        if self
+            .settings_watcher
+            .as_ref()
+            .is_some_and(SettingsWatcher::take_changed)
+        {
+            changed |= self.reload_settings();
         }
         if let Some((_, rx)) = &self.watcher {
             let events: Vec<WatchEvent> = rx.try_iter().collect();
@@ -2212,13 +2281,19 @@ impl State {
 
     fn persist_all(&mut self) {
         let _ = self.prefs.set(crate::persist::REGISTRY_KEY, &self.registry);
-        let _ = self.settings.save(&mut self.prefs);
         self.persist_reads();
         self.persist_session();
     }
 
     pub fn save_settings(&mut self) {
-        let _ = self.settings.save(&mut self.prefs);
+        self.settings = self.settings.clone().sanitized();
+        if let Some(path) = self.settings_path.clone() {
+            if let Err(error) = self.settings.save_to_path(&path) {
+                self.notify_error(error.to_string());
+            } else {
+                self.start_settings_watch();
+            }
+        }
         self.pending_restore = true;
         self.persist_session();
     }
@@ -2228,7 +2303,7 @@ impl State {
             self.pending_anchor = self.code_layout.read_anchor();
             self.anchor_wait = 2;
         }
-        self.settings.wrap = !self.settings.wrap;
+        self.settings.code.wrap = !self.settings.code.wrap;
         self.save_settings();
     }
 
@@ -2951,7 +3026,7 @@ impl State {
             if self.code_layout.snapshot().is_some() {
                 self.code_layout.scroll_to_anchor(tx, "file-body", anchor);
             } else {
-                let line_h = self.settings.font_size * self.settings.line_height;
+                let line_h = self.settings.code.font_size * self.settings.code.line_height;
                 tx.scroll_to_y("file-body", found.line.saturating_sub(1) as f32 * line_h);
             }
         } else {
@@ -3286,8 +3361,8 @@ impl State {
             generation: tab.generation.0,
             mode: tab.point().mode,
             single,
-            layout: self.settings.diff_layout,
-            wrap: self.settings.wrap,
+            layout: self.settings.diff.layout,
+            wrap: self.settings.code.wrap,
         };
         let prev_signature = self.views.get(&tab_id).and_then(|data| data.diff_signature);
         if prev_signature == Some(signature) {
@@ -3311,11 +3386,11 @@ impl State {
         let same_source = prev_signature.is_some_and(|prev| prev.same_source(&signature));
         if same_source {
             let data = self.views.entry(tab_id).or_default();
-            data.diff.set_mode(match self.settings.diff_layout {
+            data.diff.set_mode(match self.settings.diff.layout {
                 DiffLayout::Unified => DiffMode::Unified,
                 DiffLayout::Split => DiffMode::Split,
             });
-            data.diff.set_wrap(self.settings.wrap);
+            data.diff.set_wrap(self.settings.code.wrap);
             data.diff_signature = Some(signature);
         } else {
             let data = self.views.entry(tab_id).or_default();
@@ -3330,11 +3405,11 @@ impl State {
                 data.diff.set_files(std::mem::take(&mut view.prepared));
                 data.diff_changes = view.files.iter().map(|(index, _)| *index).collect();
             }
-            data.diff.set_mode(match self.settings.diff_layout {
+            data.diff.set_mode(match self.settings.diff.layout {
                 DiffLayout::Unified => DiffMode::Unified,
                 DiffLayout::Split => DiffMode::Split,
             });
-            data.diff.set_wrap(self.settings.wrap);
+            data.diff.set_wrap(self.settings.code.wrap);
             data.diff.show_only(if single { Some(0) } else { None });
             data.diff_signature = Some(signature);
         }
@@ -3386,7 +3461,7 @@ impl State {
                 if self.code_layout.snapshot().is_some() {
                     self.code_layout.scroll_to_anchor(tx, "file-body", anchor);
                 } else {
-                    let line_h = self.settings.font_size * self.settings.line_height;
+                    let line_h = self.settings.code.font_size * self.settings.code.line_height;
                     tx.scroll_to_y("file-body", line.saturating_sub(1) as f32 * line_h);
                 }
             }
@@ -5157,10 +5232,10 @@ mod tests {
     #[test]
     fn the_split_setting_reaches_the_diff_model() {
         let (mut state, id, _dir) = state_with_file_view(false);
-        state.settings.diff_layout = DiffLayout::Split;
+        state.settings.diff.layout = DiffLayout::Split;
         state.rebuild_diff(id, None);
         assert_eq!(state.active_diff().mode(), DiffMode::Split);
-        state.settings.diff_layout = DiffLayout::Unified;
+        state.settings.diff.layout = DiffLayout::Unified;
         state.rebuild_diff(id, None);
         assert_eq!(state.active_diff().mode(), DiffMode::Unified);
     }
@@ -6068,13 +6143,13 @@ mod tests {
         );
         assert!(!state.active_diff().files()[0].hunks.is_empty());
 
-        state.settings.diff_layout = DiffLayout::Split;
+        state.settings.diff.layout = DiffLayout::Split;
         state.rebuild_diff(id, None);
         assert_eq!(state.active_diff().mode(), DiffMode::Split);
         assert!(!state.active_diff().files()[0].hunks.is_empty());
 
-        state.settings.wrap = !state.settings.wrap;
-        let expected_wrap = state.settings.wrap;
+        state.settings.code.wrap = !state.settings.code.wrap;
+        let expected_wrap = state.settings.code.wrap;
         state.rebuild_diff(id, None);
         assert_eq!(state.active_diff().wrap(), expected_wrap);
         assert!(!state.active_diff().files()[0].hunks.is_empty());
@@ -6697,5 +6772,88 @@ mod tests {
         state.flush_persistence();
         assert!(state.session_dirty.is_none(), "the debounce wrote it");
         assert_eq!(SessionSnapshot::load(&state.prefs).tabs[0].line, 9);
+    }
+
+    #[test]
+    fn settings_file_loads_saves_and_hot_reloads() {
+        use crate::settings::{SETTINGS_FILE_NAME, ThemeChoice};
+        use std::sync::mpsc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE_NAME);
+        std::fs::write(
+            &path,
+            "[appearance]\ntheme = \"light\"\n\n[code]\nwrap = true\n",
+        )
+        .unwrap();
+
+        let mut state = State::with_settings_path(
+            Prefs::memory(),
+            Arc::new(Shared::default()),
+            None,
+            Some(path.clone()),
+        );
+        assert_eq!(state.settings.appearance.theme, ThemeChoice::Light);
+        assert!(state.settings.code.wrap);
+
+        state.settings.code.font_size = 16.0;
+        state.save_settings();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("[code]\nfont_size = 16.0"), "{saved}");
+        assert!(saved.contains("[appearance]\ntheme = \"light\""), "{saved}");
+
+        let (wake_tx, wake_rx) = mpsc::channel();
+        state.setup(Arc::new(move || {
+            let _ = wake_tx.send(());
+        }));
+        while wake_rx.try_recv().is_ok() {}
+
+        let mut tx = Tx::default();
+        let wait_poll = |state: &mut State, wake_rx: &mpsc::Receiver<()>, tx: &mut Tx, t: f64| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if state.poll(t, tx) {
+                    return true;
+                }
+                let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                    return false;
+                };
+                if wake_rx.recv_timeout(rem).is_err() {
+                    return false;
+                }
+            }
+        };
+
+        std::fs::write(
+            &path,
+            "[appearance]\ntheme = \"dark\"\n\n[diff]\nlayout = \"split\"\n",
+        )
+        .unwrap();
+        assert!(
+            wait_poll(&mut state, &wake_rx, &mut tx, 0.1),
+            "settings watcher reloads external edit"
+        );
+        assert_eq!(state.settings.appearance.theme, ThemeChoice::Dark);
+        assert_eq!(state.settings.diff.layout, DiffLayout::Split);
+        assert!(!state.settings.code.wrap);
+
+        while wake_rx.try_recv().is_ok() {}
+        std::fs::write(&path, "[appearance]\ntheme = [broken").unwrap();
+        assert!(
+            wait_poll(&mut state, &wake_rx, &mut tx, 0.2),
+            "settings watcher surfaces parse error on invalid edit"
+        );
+        assert_eq!(
+            state.settings.appearance.theme,
+            ThemeChoice::Dark,
+            "invalid TOML keeps previous settings"
+        );
+        assert!(
+            state
+                .toasts
+                .iter()
+                .any(|toast| toast.severity == ToastSeverity::Error),
+            "invalid TOML surfaces an error toast"
+        );
     }
 }

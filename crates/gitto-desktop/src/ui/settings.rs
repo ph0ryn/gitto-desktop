@@ -1,14 +1,17 @@
 use rune::{Color, El, ScrollSpec, col, row, text};
 
 use crate::app::State;
-use crate::settings::{CodeColors, ThemeChoice, Transparency};
+use crate::settings::{
+    CodeColors, DiffLayout, FONT_SIZE_MAX, FONT_SIZE_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN,
+    ThemeChoice, Transparency,
+};
 
 use super::theme::{Palette, slider_kit, small, strong, ui_font};
 use super::widgets::close_footer;
 use rune_kit::headless::{Segmented, SegmentedItem, Switch};
 
 pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
-    let categories = ["Appearance", "Text & Code", "Launcher", "Shortcuts"];
+    let categories = ["Appearance", "Code", "Diff", "Launcher", "Shortcuts"];
     let mut left = col()
         .key("settings-categories")
         .w(168.0)
@@ -63,9 +66,9 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
                 p,
                 "Theme",
                 &["System", "Light", "Dark"],
-                theme_index(state.settings.theme),
+                theme_index(state.settings.appearance.theme),
                 |s, index| {
-                    s.settings.theme =
+                    s.settings.appearance.theme =
                         [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark][index];
                     s.save_settings();
                 },
@@ -88,15 +91,15 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
                     state,
                     p,
                     "Light",
-                    state.settings.light_transparency,
-                    |s| &mut s.settings.light_transparency,
+                    state.settings.appearance.light_transparency,
+                    |s| &mut s.settings.appearance.light_transparency,
                 ))
                 .child(transparency_slider(
                     state,
                     p,
                     "Dark",
-                    state.settings.dark_transparency,
-                    |s| &mut s.settings.dark_transparency,
+                    state.settings.appearance.dark_transparency,
+                    |s| &mut s.settings.appearance.dark_transparency,
                 ));
         }
         1 => {
@@ -105,10 +108,11 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
                     state,
                     p,
                     "Font size",
-                    state.settings.font_size,
+                    state.settings.code.font_size,
                     1.0,
                     |s, by| {
-                        s.settings.font_size = (s.settings.font_size + by).clamp(10.0, 20.0);
+                        s.settings.code.font_size =
+                            (s.settings.code.font_size + by).clamp(FONT_SIZE_MIN, FONT_SIZE_MAX);
                         s.save_settings();
                     },
                 ))
@@ -116,10 +120,11 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
                     state,
                     p,
                     "Line height",
-                    state.settings.line_height,
+                    state.settings.code.line_height,
                     0.1,
                     |s, by| {
-                        s.settings.line_height = (s.settings.line_height + by).clamp(1.0, 2.4);
+                        s.settings.code.line_height = (s.settings.code.line_height + by)
+                            .clamp(LINE_HEIGHT_MIN, LINE_HEIGHT_MAX);
                         s.save_settings();
                     },
                 ))
@@ -127,27 +132,43 @@ pub(super) fn settings_panel(state: &State, p: &Palette) -> El {
                     state,
                     p,
                     "Wrap long lines",
-                    state.settings.wrap,
+                    state.settings.code.wrap,
                     |s| s.toggle_wrap(),
                 ))
                 .child(choice_row(
                     state,
                     p,
-                    "Code colours",
+                    "Colors",
                     &["Follow theme", "Light", "Dark"],
-                    match state.settings.code_colors {
+                    match state.settings.code.colors {
                         CodeColors::FollowTheme => 0,
                         CodeColors::Light => 1,
                         CodeColors::Dark => 2,
                     },
                     |s, index| {
-                        s.settings.code_colors =
+                        s.settings.code.colors =
                             [CodeColors::FollowTheme, CodeColors::Light, CodeColors::Dark][index];
                         s.save_settings();
                     },
                 ));
         }
         2 => {
+            right = right.child(choice_row(
+                state,
+                p,
+                "Layout",
+                &["Unified", "Split"],
+                match state.settings.diff.layout {
+                    DiffLayout::Unified => 0,
+                    DiffLayout::Split => 1,
+                },
+                |s, index| {
+                    s.settings.diff.layout = [DiffLayout::Unified, DiffLayout::Split][index];
+                    s.save_settings();
+                },
+            ));
+        }
+        3 => {
             let note = if cfg!(windows) {
                 "Adds %USERPROFILE%\\.local\\bin\\gitto.cmd pointing at gitto.exe beside this app."
             } else {

@@ -121,7 +121,7 @@ fn palettes_follow_the_theme_and_transparency_choice() {
         }
     }
     let mut forced = settings;
-    forced.theme = ThemeChoice::Light;
+    forced.appearance.theme = ThemeChoice::Light;
     assert!(!palette(&forced, true, false).dark);
 }
 
@@ -168,8 +168,11 @@ fn file_tree_dots_reuse_the_palette_tokens_for_each_kind() {
 #[test]
 fn transparency_scales_the_material_but_not_the_ink() {
     let settings_at = |amount| Settings {
-        light_transparency: amount,
-        dark_transparency: amount,
+        appearance: crate::settings::AppearanceSettings {
+            light_transparency: amount,
+            dark_transparency: amount,
+            ..Default::default()
+        },
         ..Settings::default()
     };
     for dark in [true, false] {
@@ -196,8 +199,11 @@ fn overlay_surfaces_share_one_uniform_alpha_mapping() {
         let mut previous: Option<f32> = None;
         for preset in levels {
             let settings = Settings {
-                light_transparency: preset,
-                dark_transparency: preset,
+                appearance: crate::settings::AppearanceSettings {
+                    light_transparency: preset,
+                    dark_transparency: preset,
+                    ..Default::default()
+                },
                 ..Settings::default()
             };
             let p = palette(&settings, dark, false);
@@ -229,8 +235,11 @@ fn overlay_surfaces_share_one_uniform_alpha_mapping() {
 #[test]
 fn light_ultra_glass_is_more_transparent_than_overlays() {
     let settings = Settings {
-        light_transparency: Transparency::Ultra,
-        dark_transparency: Transparency::Ultra,
+        appearance: crate::settings::AppearanceSettings {
+            light_transparency: Transparency::Ultra,
+            dark_transparency: Transparency::Ultra,
+            ..Default::default()
+        },
         ..Settings::default()
     };
     let light = palette(&settings, false, false);
@@ -260,8 +269,11 @@ fn dark_overlay_fill_stays_clear_of_the_glass_it_sits_on() {
         [c.r, c.g, c.b]
     }
     let at = |amount| Settings {
-        dark_transparency: amount,
-        light_transparency: amount,
+        appearance: crate::settings::AppearanceSettings {
+            dark_transparency: amount,
+            light_transparency: amount,
+            ..Default::default()
+        },
         ..Settings::default()
     };
 
@@ -307,7 +319,10 @@ fn light_glass_steps_evenly_through_both_layers() {
     let mut previous = 0.;
     for preset in [Off, Low, Mid, High, XHigh, Max, Ultra] {
         let settings = Settings {
-            light_transparency: preset,
+            appearance: crate::settings::AppearanceSettings {
+                light_transparency: preset,
+                ..Default::default()
+            },
             ..Settings::default()
         };
         let p = palette(&settings, false, false);

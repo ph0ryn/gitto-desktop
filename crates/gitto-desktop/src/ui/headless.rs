@@ -697,12 +697,8 @@ fn clicking_a_pin_selects_it() {
 #[test]
 fn legacy_settings_keep_panes_without_tab_strips() {
     let mut state = state_with_tabs();
-    let mut prefs = Prefs::memory();
-    let mut legacy = serde_json::to_value(&state.settings).unwrap();
-    legacy["tabs_hidden"] = true.into();
-    legacy["wrap"] = true.into();
-    prefs.set(crate::settings::SETTINGS_KEY, &legacy).unwrap();
-    state.settings = crate::settings::Settings::load(&prefs);
+    state.settings =
+        crate::settings::Settings::parse_toml("tabs_hidden = true\n[code]\nwrap = true\n").unwrap();
     let mut rt = Runtime::new(
         state,
         view,
@@ -713,7 +709,7 @@ fn legacy_settings_keep_panes_without_tab_strips() {
         },
     );
     rt.frame(0.);
-    assert!(rt.state.settings.wrap);
+    assert!(rt.state.settings.code.wrap);
     assert!(rt.find("tab-menu").is_none());
     assert!(rt.find("files-pane").is_some());
 
@@ -723,7 +719,7 @@ fn legacy_settings_keep_panes_without_tab_strips() {
 #[test]
 fn the_whole_diff_and_the_find_bar_draw() {
     let (mut state, id, _dir) = loaded_state(false, false);
-    state.settings.diff_layout = DiffLayout::Split;
+    state.settings.diff.layout = DiffLayout::Split;
     state.rebuild_diff(id, None);
     let mut rt = Runtime::new(
         state,
@@ -899,13 +895,13 @@ fn the_mode_button_and_floating_diff_tools_switch_the_content() {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.settings.diff_layout, DiffLayout::Split);
+    assert_eq!(rt.state.settings.diff.layout, DiffLayout::Split);
 
     let (x, y) = rt.find("diff-tools-unified").expect("the Unified segment");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.settings.diff_layout, DiffLayout::Unified);
+    assert_eq!(rt.state.settings.diff.layout, DiffLayout::Unified);
 
     let (x, y) = rt.find("mode-diff").expect("the Diff button");
     rt.pointer_down(x, y);
@@ -990,7 +986,7 @@ fn the_diff_tools_have_one_pill_that_slides_behind_the_active_segment() {
                 travelled = true;
             }
         }
-        assert_eq!(rt.state.settings.diff_layout, DiffLayout::Split);
+        assert_eq!(rt.state.settings.diff.layout, DiffLayout::Split);
         assert!(
             travelled,
             "dark={system_dark}: the pill slides through intermediate positions instead of jumping"
@@ -1007,7 +1003,7 @@ fn the_diff_tools_have_one_pill_that_slides_behind_the_active_segment() {
         for _ in 0..120 {
             rt.frame(1.0 / 60.0);
         }
-        assert_eq!(rt.state.settings.diff_layout, DiffLayout::Unified);
+        assert_eq!(rt.state.settings.diff.layout, DiffLayout::Unified);
         settle(&rt, "diff-tools-unified");
     }
 }
@@ -1771,7 +1767,7 @@ fn the_wrapped_file_view_has_only_a_vertical_scroll_bar() {
     let committed: String = (1..=300).map(|line| format!("line {line}\n")).collect();
     let working = format!("{committed}line 301\n");
     let (mut state, _id, _dir) = loaded_state_with_texts(false, true, &committed, &working);
-    state.settings.wrap = true;
+    state.settings.code.wrap = true;
     state.set_mode(SourceMode::File);
     let mut rt = Runtime::new(
         state,
@@ -1806,7 +1802,7 @@ fn the_unwrapped_file_view_has_a_horizontal_scroll_bar_outside_the_code() {
     let committed: String = (1..=300).map(|line| format!("line {line}\n")).collect();
     let working = format!("{committed}line 301 config: {}\n", "x".repeat(400));
     let (mut state, _id, _dir) = loaded_state_with_texts(false, true, &committed, &working);
-    state.settings.wrap = false;
+    state.settings.code.wrap = false;
     state.set_mode(SourceMode::File);
     let mut rt = Runtime::new(
         state,
@@ -1920,8 +1916,8 @@ fn the_diff_view_scroll_bars_sit_outside_the_viewport_like_the_file_view() {
         (false, false, true, false, false),
     ] {
         let (mut state, id, _dir) = loaded_state_with_texts(false, single, &committed, &working);
-        state.settings.wrap = wrap;
-        state.settings.diff_layout = if split {
+        state.settings.code.wrap = wrap;
+        state.settings.diff.layout = if split {
             DiffLayout::Split
         } else {
             DiffLayout::Unified
@@ -3094,7 +3090,7 @@ fn pane_surfaces_leave_room_for_the_resize_handles() {
 #[test]
 fn appearance_sliders_snap_to_seven_levels_independently() {
     let mut rt = overlay_runtime(State::open_settings);
-    let theme = rt.state.settings.theme;
+    let theme = rt.state.settings.appearance.theme;
     for (label, dark) in [("Light", false), ("Dark", true)] {
         let other = palette(&rt.state.settings, !dark, false).side;
         let mut previous = 1.1;
@@ -3120,14 +3116,14 @@ fn appearance_sliders_snap_to_seven_levels_independently() {
         click(&mut rt, x + w / 2., y);
         assert_eq!(preview, palette(&rt.state.settings, dark, false).side);
     }
-    assert_eq!(rt.state.settings.theme, theme);
+    assert_eq!(rt.state.settings.appearance.theme, theme);
 }
 
 #[test]
 fn glass_keeps_the_diff_content_at_full_opacity() {
     for layout in [DiffLayout::Unified, DiffLayout::Split] {
         let (mut state, id, _dir) = loaded_state(false, false);
-        state.settings.diff_layout = layout;
+        state.settings.diff.layout = layout;
         state.rebuild_diff(id, None);
         let mut rt = Runtime::new(
             state,
@@ -3232,7 +3228,7 @@ fn glass_overlays_land_at_full_opacity_on_their_first_opening_frame() {
 #[test]
 fn glass_overlays_are_opaque_from_the_first_frame_when_transparency_is_off() {
     let (mut state, _id, _dir) = loaded_state(false, false);
-    state.settings.light_transparency = Transparency::Off;
+    state.settings.appearance.light_transparency = Transparency::Off;
     assert_eq!(palette(&state.settings, false, false).menu.a, 1.);
     let mut rt = Runtime::new(
         state,
@@ -3391,7 +3387,7 @@ fn the_file_gutter_column_continues_below_the_last_line() {
     for wrap in [false, true] {
         for dark in [false, true] {
             let (mut state, _id, _dir) = loaded_state_with_texts(false, true, &committed, &working);
-            state.settings.wrap = wrap;
+            state.settings.code.wrap = wrap;
             state.set_mode(SourceMode::File);
             let mut rt = Runtime::new(
                 state,
@@ -3518,7 +3514,7 @@ fn the_diff_strip_paints_in_the_normal_row_colour() {
 fn a_single_file_diff_has_no_fixed_gutter_column_and_starts_at_the_root() {
     for wrap in [false, true] {
         let (mut state, _id, _dir) = loaded_state(false, true);
-        state.settings.wrap = wrap;
+        state.settings.code.wrap = wrap;
         let mut rt = Runtime::new(
             state,
             view,
@@ -3589,7 +3585,7 @@ fn the_file_gutter_is_five_digits_wide_and_grows_at_six() {
         );
         for &wrap in wraps {
             let (mut state, _id, _dir) = loaded_state_with_texts(false, true, &committed, &working);
-            state.settings.wrap = wrap;
+            state.settings.code.wrap = wrap;
             state.set_mode(SourceMode::File);
             let mut rt = Runtime::new(
                 state,
@@ -3706,7 +3702,7 @@ fn a_single_file_diff_gutter_is_the_kit_natural_width_and_rows_start_at_the_root
 fn the_diff_follows_the_text_size_setting() {
     let measure = |font_size: f32| {
         let (mut state, _id, _dir) = loaded_state(false, true);
-        state.settings.font_size = font_size;
+        state.settings.code.font_size = font_size;
         state.set_mode(SourceMode::Diff);
         let mut rt = Runtime::new(
             state,
@@ -3779,7 +3775,7 @@ fn search_exposes_every_returned_hit() {
 fn theme_options_support_arrow_navigation() {
     use crate::settings::ThemeChoice;
     let (mut state, _, _dir) = loaded_state(false, false);
-    state.settings.theme = ThemeChoice::System;
+    state.settings.appearance.theme = ThemeChoice::System;
     state.open_settings();
     let mut rt = Runtime::new(
         state,
@@ -3798,13 +3794,13 @@ fn theme_options_support_arrow_navigation() {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.02);
-    assert_eq!(rt.state.settings.theme, ThemeChoice::Light);
+    assert_eq!(rt.state.settings.appearance.theme, ThemeChoice::Light);
     rt.key(KeyEvent {
         key: Key::Right,
         mods: Mods::NONE,
     });
     rt.frame(0.02);
-    assert_eq!(rt.state.settings.theme, ThemeChoice::Dark);
+    assert_eq!(rt.state.settings.appearance.theme, ThemeChoice::Dark);
 }
 
 #[test]
