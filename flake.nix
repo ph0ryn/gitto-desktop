@@ -148,6 +148,11 @@
         gitto = mkGitto final;
       };
 
+      homeManagerModules = {
+        gitto-desktop = import ./nix/home-manager-module.nix self;
+        default = self.homeManagerModules.gitto-desktop;
+      };
+
       packages = eachSystem (
         { pkgs, ... }:
         let
@@ -206,6 +211,88 @@
               nativeBuildInputs = args.nativeBuildInputs ++ [ pkgs.git ];
             }
           );
+          home-manager-module =
+            let
+              hmStub = {
+                options = {
+                  home.packages = lib.mkOption {
+                    type = lib.types.listOf lib.types.package;
+                    default = [ ];
+                  };
+                  xdg.configFile = lib.mkOption {
+                    type = lib.types.attrsOf (
+                      lib.types.submodule {
+                        options.source = lib.mkOption {
+                          type = lib.types.path;
+                        };
+                      }
+                    );
+                    default = { };
+                  };
+                };
+              };
+              evalModule =
+                moduleConfig:
+                (lib.evalModules {
+                  specialArgs = {
+                    inherit pkgs;
+                  };
+                  modules = [
+                    hmStub
+                    self.homeManagerModules.default
+                    moduleConfig
+                  ];
+                }).config;
+              disabled = evalModule {
+                programs.gitto-desktop.enable = false;
+              };
+              emptySettings = evalModule {
+                programs.gitto-desktop = {
+                  enable = true;
+                  package = null;
+                };
+              };
+              withSettings = evalModule {
+                programs.gitto-desktop = {
+                  enable = true;
+                  package = null;
+                  settings = {
+                    appearance = {
+                      theme = "dark";
+                      light_transparency = "none";
+                      dark_transparency = "max";
+                    };
+                    code = {
+                      font_size = 14.0;
+                      line_height = 1.6;
+                      wrap = true;
+                      colors = "follow_theme";
+                    };
+                    diff = {
+                      layout = "split";
+                    };
+                  };
+                };
+              };
+              generated = withSettings.xdg.configFile."gitto-desktop.toml".source;
+            in
+            assert disabled.home.packages == [ ];
+            assert disabled.xdg.configFile == { };
+            assert emptySettings.xdg.configFile == { };
+            pkgs.runCommand "check-home-manager-module" { } ''
+              grep -q '^\[appearance\]$' "${generated}"
+              grep -q '^theme = "dark"$' "${generated}"
+              grep -q '^light_transparency = "none"$' "${generated}"
+              grep -q '^dark_transparency = "max"$' "${generated}"
+              grep -q '^\[code\]$' "${generated}"
+              grep -q '^font_size = 14\.0$' "${generated}"
+              grep -q '^line_height = 1\.6$' "${generated}"
+              grep -q '^wrap = true$' "${generated}"
+              grep -q '^colors = "follow_theme"$' "${generated}"
+              grep -q '^\[diff\]$' "${generated}"
+              grep -q '^layout = "split"$' "${generated}"
+              touch "$out"
+            '';
         }
       );
 

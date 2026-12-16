@@ -40,6 +40,37 @@ nixpkgs.overlays = [ gitto-desktop.overlays.default ];
 home.packages = [ pkgs.gitto ];
 ```
 
+Home Manager ではモジュール経由でパッケージと設定ファイル（`$XDG_CONFIG_HOME/gitto-desktop.toml`）をまとめて管理できる。
+
+```nix
+# inputs
+gitto-desktop.url = "github:ph0ryn/gitto-desktop";
+gitto-desktop.inputs.nixpkgs.follows = "nixpkgs";
+
+# Home Manager module
+imports = [ gitto-desktop.homeManagerModules.default ];
+
+programs.gitto-desktop = {
+  enable = true;
+  settings = {
+    appearance = {
+      theme = "system";
+      light_transparency = "high";
+      dark_transparency = "high";
+    };
+    code = {
+      font_size = 13.0;
+      line_height = 1.5;
+      wrap = false;
+      colors = "follow_theme";
+    };
+    diff = {
+      layout = "unified";
+    };
+  };
+};
+```
+
 ### Build from source
 
 Rust 1.99.1 が必要。Linux では `pkg-config` と実行時ライブラリ（`fontconfig`、`libxkbcommon`、`vulkan-loader`、`wayland`）を用意する。
@@ -71,10 +102,12 @@ cargo build --release --locked --workspace
 
 ## Configuration
 
-ヘッダー右端の **Settings** から外観や表示を変更できる。変更は表示中の内容に反映される。
+ヘッダー右端の **Settings** から外観や表示を変更できる。設定は `$XDG_CONFIG_HOME/gitto-desktop.toml`（未設定時は `~/.config/gitto-desktop.toml`）に TOML で保存され、ファイルを直接編集した場合も表示中の内容に即座に反映される。
 
 - **Appearance** — **Theme**（System / Light / Dark）と、Light・Dark それぞれの **Transparency**
-- **Text & Code** — **Font size**、**Line height**、**Wrap long lines**、**Code colours**
+- **Code** — **Font size**、**Line height**、**Wrap long lines**、**Colors**
+- **Diff** — **Layout**（Unified / Split）
+- **Launcher** — ターミナルランチャーの導入
 - **Shortcuts** — キーボードショートカットの一覧確認
 
 ## Integrations
